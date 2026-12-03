@@ -208,12 +208,20 @@ Doris : TCP 连通性 → JDBC 认证 + SELECT 1 → FE HTTP 端口(/api/health)
 curl -s -X POST http://127.0.0.1:8080/api/v1/datasources \
   -H 'Content-Type: application/json' \
   -d '{"name":"demo-mysql","type":"MYSQL","host":"127.0.0.1","port":3306,
-       "database":"demo","username":"reader","password":"***"}'
+       "database":"demo","username":"reader","password":"***","timeZone":"GMT+08:00"}'
 
 # 2) 用已保存凭据测试
 curl -s -X POST http://127.0.0.1:8080/api/v1/datasources/ds_xxx/test \
   -H 'Content-Type: application/json' -d '{}'
 ```
+
+**`timeZone`（可选，仅 MySQL 有意义）**
+
+- 源库服务器时区，必须与 MySQL 实际偏移一致：Debezium 会强校验，不一致时 CDC 作业
+  启动即抛 `ValidationException` 并无限重启（2026-12-03 现场事故，见 ADR-0054）；
+- 留空（或空串）= 提交时自动探测（输出 `GMT+08:00` 这类数字偏移）；
+- 保存时用 `ZoneId` 校验，`CST` 这类有歧义的缩写返回 400；
+- 优先级：数据源配置 > `DATAARK_ENGINE_SOURCE_TIME_ZONE` > 自动探测 > UTC。
 
 **主机校验（SSRF 收敛）**
 
@@ -251,6 +259,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/datasources/ds_xxx/test \
 |---|---|---|
 | GET | `/api/v1/datasources/{id}/tables` | 默认库的表/视图列表 |
 | GET | `/api/v1/datasources/{id}/schema?table=xxx` | 指定表的列、索引或 Doris Key 模型 |
+| POST | `/api/v1/datasources/{id}/bounds` | 单列 MIN/MAX 区间（补数/核对「一键填充」，左闭右开建议值） |
 
 **约束**
 
@@ -341,6 +350,7 @@ Doris 表结构响应片段：
 | GET | `/api/v1/tasks` | 任务列表 |
 | POST | `/api/v1/tasks` | 新建任务（产生 v1） |
 | POST | `/api/v1/tasks/validate` | **草稿**试校验：不落库，返回问题与脱敏 YAML |
+| POST | `/api/v1/tasks/schema-check` | 建任务前结构体检：源表 vs 目标表（缺列/窄列/非 UNIQUE KEY/Key 列不一致/无主键） |
 | GET | `/api/v1/tasks/{id}` | 任务详情 |
 | PUT | `/api/v1/tasks/{id}` | 修改任务：**追加新版本**，历史版本只读 |
 | DELETE | `/api/v1/tasks/{id}` | 删除任务（级联删除历史版本） |
@@ -404,7 +414,7 @@ transform:
 | GET | `/api/v1/runs/{runId}` | 运行详情 |
 | POST | `/api/v1/runs/{runId}/refresh` | 刷新单个运行状态 |
 | POST | `/api/v1/runs/{runId}/stop` | 优雅停止（触发保存点） |
-| POST | `/api/v1/runs/{runId}/cancel` | 立即取消（不等保存点） |
+| POST | `/api/v1/runs/{runId}/cancel` | 立即取消（不等保存点；**STOPPING 时也允许**，即「强制取消」） |
 
 ### 7.1 运行状态
 
@@ -474,10 +484,10 @@ dataark:
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/v1/tasks/{id}/backfills` | 补数作业列表（倒序） |
-| POST | `/api/v1/tasks/{id}/backfills` | 创建（只规划分片，`status=PLANNED`） |
+| POST | `/api/v1/tasks/{id}/backfills` | 创建（只规划分片，`status=PLANNED`）；**同任务不同表可排队**，同表重复建 409 |
 | GET | `/api/v1/backfills/{jobId}` | 作业详情（含进度） |
 | GET | `/api/v1/backfills/{jobId}/shards` | 分片列表（predicate/状态/行数/错误） |
-| POST | `/api/v1/backfills/{jobId}/start` | 开始或继续（跳过已成功分片） |
+| POST | `/api/v1/backfills/{jobId}/start` | 开始或继续（跳过已成功分片）；该任务已有 RUNNING 时 409（自动排队中） |
 | POST | `/api/v1/backfills/{jobId}/cancel` | 取消（未执行分片 `SKIPPED`，已完成不回滚） |
 | POST | `/api/v1/backfills/{jobId}/retry-failed` | 只重试失败分片 |
 

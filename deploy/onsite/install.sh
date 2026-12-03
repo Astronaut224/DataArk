@@ -38,6 +38,11 @@ MODE="install"
 # 必须可覆盖：同一台机器装第二套、或该端口被别的服务占用时，
 # compose 里写死的默认值会让 up 直接失败（实测 "port is already allocated"）。
 FLINK_UI_PORT="${DATAARK_FLINK_UI_PORT:-}"
+# Flink Web UI 绑定地址：默认只绑 127.0.0.1（UI 没有鉴权，不该默认暴露）。
+# 现场确需从自己电脑打开时显式 --flink-ui-public，或直接设 DATAARK_FLINK_UI_BIND=0.0.0.0。
+FLINK_UI_HOST="${DATAARK_FLINK_UI_BIND:-127.0.0.1}"
+FLINK_UI_HOST_SET=0
+[ -n "${DATAARK_FLINK_UI_BIND:-}" ] && FLINK_UI_HOST_SET=1
 
 die()  { echo "[错误] $*" >&2; exit 1; }
 log()  { echo "[dataark] $*"; }
@@ -60,6 +65,7 @@ usage() {
   --api-port 8081      后端直连端口，仅排障用（默认 8081）
   --project dataark    compose 项目名，同机装多套时用它隔离
   --flink-ui-port N    Flink Web UI 端口，默认自动挑空闲（仅绑 127.0.0.1）
+  --flink-ui-public    把 Flink Web UI 绑到 0.0.0.0（无鉴权，仅内网可信时使用）
   --no-cdc             不启动 Flink（没有实时同步需求时）
 
 说明：
@@ -77,6 +83,7 @@ while [ $# -gt 0 ]; do
     --api-port) API_PORT="${2:?}"; API_SET=1; shift 2 ;;
     --project)  PROJECT="${2:?}"; shift 2 ;;
     --flink-ui-port) FLINK_UI_PORT="${2:?}"; FLINK_SET=1; shift 2 ;;
+    --flink-ui-public) FLINK_UI_HOST="0.0.0.0"; FLINK_UI_HOST_SET=1; shift ;;
     --no-cdc)   WITH_CDC=0; shift ;;
     -h|--help)  usage; exit 0 ;;
     *) die "未知参数：$1（--help 查看用法）" ;;
@@ -406,21 +413,30 @@ do_install() {
   if [ "$WITH_CDC" -eq 1 ] && [ -z "$FLINK_UI_PORT" ]; then
     # 升级时要**沿用 .env 里已记的端口**：每次都重新挑会让 Flink 容器无谓重建，
     # 而且运维记住的排障地址会变。只有该端口确实被外人占了才重新挑。
-    local saved
-    # .env 里存的是 "127.0.0.1:18084"，取端口时要先剥掉主机部分
-    saved="$(bare_port "$(env_get DATAARK_COMPOSE_FLINK_UI_PORT)")"
+    local saved saved_full saved_host
+    # .env 里存的是 "127.0.0.1:18084" 或 "0.0.0.0:18084"，取端口时要先剥掉主机部分
+    saved_full="$(env_get DATAARK_COMPOSE_FLINK_UI_PORT)"
+    saved="$(bare_port "$saved_full")"
+    # 没显式要求 public 时，沿用 .env 里已有的绑定地址——
+    # 否则一次普通升级会把运维特意打开的对外访问悄悄改回仅本机。
+    if [ "$FLINK_UI_HOST_SET" -eq 0 ]; then
+      saved_host="${saved_full%%:*}"
+      case "$saved_host" in
+        0.0.0.0|127.0.0.1) FLINK_UI_HOST="$saved_host" ;;
+      esac
+    fi
     # 注意：端口"被占用"时还要看占用者是不是**自己这套**（升级时 JM 容器还在跑，
     # 它占着这个端口）。只判 port_in_use 会导致每次升级都换端口（实测 18086→18084）。
     if [ -n "$saved" ] && { ! port_in_use "$saved" || port_held_by_self "$saved"; }; then
       FLINK_UI_PORT="$saved"
-      log "Flink Web UI 沿用端口 127.0.0.1:${FLINK_UI_PORT}（仅排障用）"
+      log "Flink Web UI 沿用端口 ${FLINK_UI_HOST}:${FLINK_UI_PORT}（仅排障用）"
     else
       FLINK_UI_PORT="$(pick_free_port 18083 18092)"
-      log "Flink Web UI 使用端口 127.0.0.1:${FLINK_UI_PORT}（仅排障用）"
+      log "Flink Web UI 使用端口 ${FLINK_UI_HOST}:${FLINK_UI_PORT}（仅排障用）"
     fi
   fi
-  # 统一写成"只绑本机"：Flink UI 没有鉴权，不该暴露到网络
-  [ "$WITH_CDC" -eq 1 ] && set_env DATAARK_COMPOSE_FLINK_UI_PORT "127.0.0.1:$(bare_port "${FLINK_UI_PORT:-18083}")"
+  # 默认只绑本机（Flink UI 没有鉴权）；确需对外时用 --flink-ui-public 显式打开
+  [ "$WITH_CDC" -eq 1 ] && set_env DATAARK_COMPOSE_FLINK_UI_PORT "${FLINK_UI_HOST}:$(bare_port "${FLINK_UI_PORT:-18083}")"
 
   log "启动容器"
   local profile_args=()

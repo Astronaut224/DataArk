@@ -10,9 +10,19 @@
 
 FROM node:22-alpine AS build
 
+# npm 镜像源：容器内直连 registry.npmjs.org 在国内网络常被 reset（实测 ECONNRESET）。
+# 默认用 npmmirror；需要内网私服时 --build-arg NPM_REGISTRY=... 覆盖。
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+ENV NPM_CONFIG_REGISTRY=${NPM_REGISTRY} \
+    COREPACK_NPM_REGISTRY=${NPM_REGISTRY}
+
 WORKDIR /app
 
-RUN corepack enable
+# 只设 env 不够：实测 pnpm 仍会直连 registry.npmjs.org（1644 次 ECONNRESET）。
+# 必须落成 .npmrc —— npm/pnpm/corepack 都读这个文件。
+RUN corepack enable \
+ && printf 'registry=%s\n' "$NPM_REGISTRY" > /root/.npmrc \
+ && pnpm config set registry "$NPM_REGISTRY" --global
 
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \

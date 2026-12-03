@@ -116,6 +116,7 @@ docker build --platform "$PLATFORM" \
 
 log "构建前端镜像 $WEB_IMG"
 docker build --platform "$PLATFORM" \
+  --build-arg "NPM_REGISTRY=${DATAARK_NPM_REGISTRY-https://registry.npmmirror.com}" \
   -f deploy/docker/web/Dockerfile \
   -t "$WEB_IMG" .
 

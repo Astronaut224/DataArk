@@ -60,6 +60,21 @@ LABEL org.opencontainers.image.title="dataark-server-cdc" \
 # gettext-base：提供 envsubst，Flink 官方入口处理 FLINK_PROPERTIES 时要用
 # gosu：官方入口 exec 到目标用户时要用（缺了会报 `exec: gosu: not found`）
 # curl/procps：健康检查与排障
+ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
+
+# 官方源在国内构建机常不可达（实测 apt-get update exit 100，整个镜像构建失败）。
+# 统一换成可配置的镜像源；企业内网可用 --build-arg APT_MIRROR=<私服> 覆盖。
+RUN set -eux; \
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do \
+      if [ -f "$f" ]; then \
+        sed -i \
+          -e "s|http://archive.ubuntu.com/ubuntu|http://${APT_MIRROR}/ubuntu|g" \
+          -e "s|http://security.ubuntu.com/ubuntu|http://${APT_MIRROR}/ubuntu|g" \
+          -e "s|http://ports.ubuntu.com/ubuntu-ports|http://${APT_MIRROR}/ubuntu-ports|g" \
+          "$f" || true; \
+      fi; \
+    done
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends bsdextrautils gettext-base gosu curl procps \
     && rm -rf /var/lib/apt/lists/* \

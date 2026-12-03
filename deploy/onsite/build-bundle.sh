@@ -39,6 +39,8 @@ ARCH="${DATAARK_ARCH:-amd64}"
 OUT_BASE="${DATAARK_BUNDLE_DIR:-$ROOT_DIR/dist-bundle}"
 WITH_CDC=1
 MAVEN_MIRROR="${DATAARK_MAVEN_MIRROR-https://maven.aliyun.com/repository/public}"
+# npm 镜像源：容器内直连 registry.npmjs.org 在国内网络常被 reset（实测 ECONNRESET）
+NPM_REGISTRY="${DATAARK_NPM_REGISTRY-https://registry.npmmirror.com}"
 
 # Flink CDC 发行版必须来自本机已有目录（现场无外网，构建期也不联网下载 Flink）
 CDC_DIST="${DATAARK_CDC_DIST:-}"
@@ -120,6 +122,10 @@ if [ -n "$MAVEN_MIRROR" ]; then
   log "Maven 镜像源：$MAVEN_MIRROR"
   build_args+=(--build-arg "MAVEN_MIRROR=$MAVEN_MIRROR")
 fi
+# Debian/Ubuntu 官方源在国内构建机常不可达（实测 apt-get exit 100）
+APT_MIRROR="${DATAARK_APT_MIRROR:-mirrors.tuna.tsinghua.edu.cn}"
+build_args+=(--build-arg "APT_MIRROR=$APT_MIRROR")
+log "apt 镜像源：$APT_MIRROR"
 
 log "构建平台镜像 $SERVER_IMG（首次 5~10 分钟，需联网下载 Maven 依赖）"
 docker build --platform "$PLATFORM" ${build_args[@]+"${build_args[@]}"} \
@@ -127,6 +133,7 @@ docker build --platform "$PLATFORM" ${build_args[@]+"${build_args[@]}"} \
 
 log "构建前端镜像 $WEB_IMG"
 docker build --platform "$PLATFORM" \
+  --build-arg "NPM_REGISTRY=$NPM_REGISTRY" \
   -f deploy/docker/web/Dockerfile -t "$WEB_IMG" "$ROOT_DIR"
 
 IMAGES=("$SERVER_IMG" "$WEB_IMG")

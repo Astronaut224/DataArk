@@ -369,7 +369,9 @@ prepare_env() {
 
     # Flink Web UI 端口：共享主机上端口很紧张（实测 18081/18082/18091/18092 都被别人占用，
     # 一旦撞上会让整个部署失败）。所以这里自动挑一个空闲端口，并且只绑 127.0.0.1。
-    local ui_port cur_ui
+    local ui_port cur_ui ui_bind
+    # 默认只绑 127.0.0.1；现场要从自己电脑打开时设 DATAARK_FLINK_UI_BIND=0.0.0.0（UI 无鉴权）
+    ui_bind="${DATAARK_FLINK_UI_BIND:-127.0.0.1}"
     cur_ui="$(grep -E '^DATAARK_COMPOSE_FLINK_UI_PORT=' "$ENV_FILE" | head -1 | cut -d= -f2- || true)"
     if [ -z "$cur_ui" ]; then
       ui_port=""
@@ -377,8 +379,8 @@ prepare_env() {
         if ! port_busy "$p"; then ui_port="$p"; break; fi
       done
       if [ -n "$ui_port" ]; then
-        set_env DATAARK_COMPOSE_FLINK_UI_PORT "127.0.0.1:$ui_port" "$ENV_FILE"
-        log "Flink Web UI 映射到 127.0.0.1:$ui_port（仅本机可看，可用 SSH 隧道访问）"
+        set_env DATAARK_COMPOSE_FLINK_UI_PORT "${ui_bind}:$ui_port" "$ENV_FILE"
+        log "Flink Web UI 映射到 ${ui_bind}:$ui_port（默认仅本机可看，可用 SSH 隧道访问）"
       else
         warn "找不到空闲端口给 Flink Web UI，将不做端口映射（不影响 CDC 提交）"
       fi

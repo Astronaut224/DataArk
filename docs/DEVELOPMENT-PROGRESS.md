@@ -131,8 +131,8 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 
 | 范围 | 数量 | 说明 |
 |---|---|---|
-| 后端 | 549 | server 477 + engine 36 + migrator 36 |
-| 前端 | 175（20 个文件） | Vitest 组件与工具函数用例 |
+| 后端 | 612 | server 537 + engine 40 + migrator 35 |
+| 前端 | 238（25 个文件） | Vitest 组件与工具函数用例 |
 | 浏览器 E2E | 8 条断言 | 真实浏览器 + 真实后端 + 假引擎（不证明真实同步） |
 | 鉴权冒烟 | 30 项断言 | 真实进程 |
 | 真实 MySQL→Doris E2E | 83 项断言 | 需 Doris 环境 |
@@ -143,9 +143,9 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 
 | 检查 | 命令 | 结果 |
 |---|---|---|
-| 后端测试 + 打包 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS，`Tests run: 549, Failures: 0` |
+| 后端测试 + 打包 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS，`Tests run: 612, Failures: 0` |
 | 前端类型检查 | `cd frontend && pnpm typecheck` | 通过（无错误输出） |
-| 前端单元测试 | `cd frontend && pnpm test` | 20 个文件 / 175 个用例通过 |
+| 前端单元测试 | `cd frontend && pnpm test` | 25 个文件 / 239 个用例通过 |
 | 前端生产构建 | `cd frontend && pnpm build` | 通过 |
 | 浏览器 E2E | `bash tests/e2e-browser/run.sh` | 登录→启动→RUNNING→停止→STOPPED + 截图（需 Docker） |
 | 鉴权冒烟 | `bash tests/auth-smoke/run.sh` | 30 项断言 |
@@ -215,6 +215,58 @@ L2 未完成时，对外只能说"已按 L1 验证平台侧能力"，不得给�
 | P2 | 体验与工程化小项 | 见附录 A 台账（B13/B15/B17/B19/B26/B28/B30–B36/B38–B40 等） |
 
 ## 7. 变更记录
+
+### 2026-12-03 运行状态可诊断（重启中可见 / 根因上浮）
+
+现场事故：源库账号缺 `REPLICATION CLIENT` → 作业无限 `RESTARTING`，而平台把 RESTARTING 归入
+RUNNING，页面显示「运行中、无失败」，根因只在 JobManager 日志里。
+
+| 项 | 改动 |
+|---|---|
+| 原始状态 | `sync_task_run` 增加 `flink_state`（V029）；平台状态机不变（避免重建受外键引用的表） |
+| 根因 | 新增 `FlinkRestClient.jobRootCause`（`/jobs/{id}/exceptions` 取最内层 `Caused by`），重启/失败时写入 run.message |
+| 界面 | 运行记录额外显示「重启中」标签；重启中直接给「强制取消」；轮询覆盖重启中 |
+| 证据 | `RunStatusConvergenceTest.restartingSurfacesRootCause` + 前端 `task-list.spec.ts` 重启中用例（239 例） |
+
+### 2026-12-03 补数排队（多表一次排好，自动接续）
+
+现场反馈：补数按表串行，但一条任务只允许一条进行中的补数，多张表只能"跑完一张、再回来建下一张"。
+
+| 项 | 改动 |
+|---|---|
+| 约束 | `ux_backfill_job_active`（task 唯一）→ `ux_backfill_job_running`（仅 `status='RUNNING'` 唯一），PLANNED 可多条（V028） |
+| 队列 | 新增 `BackfillQueueScheduler`（3 秒一轮，`dataark.backfill.queue-enabled` 可关）调用 `drainQueue()`：每任务拉起最早的 PLANNED |
+| 语义 | 同任务不同表可排队；**同表重复建仍 409**（避免同一段数据灌两遍）；手动 `start` 排队作业 409 并说明会自动开始；前一个失败不堵队列 |
+| 前端 | 补数弹窗表选择改多选：一次建 N 个作业，第一个执行、其余排队；`PLANNED` 文案改为「排队中」 |
+| 证据 | `BackfillQueueApiTest` 4 例（排队/推进/失败继续/并发启动 409）+ `BackfillApiTest` 10 例 + 迁移指纹 28 |
+
+### 2026-12-03 现场易用性补强（结构体检 / 区间探测）
+
+现场反馈：目标表是人工预建的，只能逐表去 MySQL 查是否"符合同步标准"；补数/核对的区间
+还要去数据库写 SQL 查 `min(id)/max(id)`。两项都做成平台内一键操作。
+
+| 项 | 能力 | 实现 | 证据 |
+|---|---|---|---|
+| 建任务前结构体检 | 「检查表结构」逐表比对源/目标：缺列、窄列/类型不兼容、非 UNIQUE KEY、Key 列 ≠ 源主键、源表无主键、目标多余非空列 | `SchemaCompatibility`（纯函数）+ `SchemaCheckService` + `POST /v1/tasks/schema-check`；前端任务弹窗展示分级问题 | `SchemaCompatibilityTest` 10 例 + 契约测试 |
+| 区间一键探测 | 补数/核对弹窗「探测区间」：`SELECT MIN(col), MAX(col)`，按左闭右开回填（整数 +1、时间 +1 秒） | `TableBounds` + `BoundSuggestions`（纯函数）+ `POST /v1/datasources/{id}/bounds` | `BoundSuggestionsTest` 5 例 + 契约测试 |
+
+> 目标表少列不等于绝对不能同步：取消该列映射 + 部分列更新也能跑，但那几列在 Doris 永远是默认值；
+> 体检会把两种选择的后果都写清楚，而不是简单判死。
+
+### 2026-12-03 现场事故修复（源库时区 / 强制取消 / Flink UI 可达性）
+
+现场（内部部署机）反馈三件事：CDC 作业反复重启、平台卡在「停止中」只能去服务器取消、Flink UI 外部访问不到。
+三者同源：`server-time-zone` 被写死成 `UTC`，源库是 `+08:00`，Debezium 强校验失败 → 作业启动即崩溃 →
+保存点永远拿不到 → 平台 STOPPING 直到超时。
+
+| 项 | 根因 | 修复 | 证据 |
+|---|---|---|---|
+| 作业 RESTARTING | `TaskSpecAssembler` 把 `server-time-zone` 硬编码为 `UTC`；源库 `+08:00` 时 Debezium 抛 `ValidationException` | 提交时从源库探测偏移（`SourceTimeZones`，输出 `GMT+08:00`）；**数据源页面新增「服务器时区」**（`sync_datasource.time_zone`，留空=探测，保存时校验并拒绝 `CST`）；`DATAARK_ENGINE_SOURCE_TIME_ZONE` 作兜底（ADR-0054） | `SourceTimeZonesTest` 6 例 + `DataSourceApiTest` 2 例 + `DataSourceRepositoryTest` 时区回读 + `mvn verify` |
+| 卡 STOPPING | 保存点失败时作业仍在，平台按设计保持 STOPPING；`cancel` 在 STOPPING 被 409，只能等 10 分钟超时 | `POST /runs/{id}/cancel` 允许 STOPPING（强制取消，不生成保存点）；作业 404 时直接收敛 CANCELED；前端任务列表/详情/运行面板新增「强制取消」 | `RunStatusConvergenceTest` 新增 2 例 + 前端用例 |
+| Flink UI 打不开 | 默认只绑 `127.0.0.1`（UI 无鉴权，属安全默认） | 新增显式开关：`install.sh --flink-ui-public` / `DATAARK_FLINK_UI_BIND=0.0.0.0`；默认行为不变 | RUNBOOK §6.6.7；`bash -n` 校验 |
+
+> 未闭环：修复后的镜像尚未在现场源库（+08:00）上复跑“提交 → RUNNING → 停止 → CANCELED”。
+> 需按 RUNBOOK §6.6.5 / §6.6.6 验证一次后，才能把本项从“未验证”改为“已验证”。
 
 ### V0.3.0 变更说明（运行总览与运维中心整合）
 

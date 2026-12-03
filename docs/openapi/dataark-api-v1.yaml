@@ -415,6 +415,169 @@ paths:
         '502':
           $ref: '#/components/responses/MetadataReadError'
 
+  /v1/tasks/schema-check:
+    post:
+      tags: [task]
+      operationId: checkTaskSchema
+      summary: 建任务前的结构体检（源表 vs 目标表，只读）
+      description: |
+        比对源表（MySQL）与目标表（Doris），把"建任务时就能发现"的问题一次列出来：
+
+        * 目标表缺列 / 列更窄 / 类型不兼容（`SINK_COLUMN_MISSING`、`SINK_TYPE_MISMATCH`）；
+        * 目标不是 UNIQUE KEY（`SINK_NOT_UNIQUE_KEY`）或 Key 列与源主键不一致（`SINK_KEY_MISMATCH`）；
+        * 源表没有主键（`SOURCE_NO_PRIMARY_KEY`）；
+        * 目标多余列（NOT NULL 无默认 → WARN）。
+
+        逐表返回；某张表读取失败只影响该表的报告（`SCHEMA_READ_FAILED`），不会整体失败。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sourceDatasourceId, sinkDatasourceId, tables]
+              properties:
+                sourceDatasourceId:
+                  type: string
+                sinkDatasourceId:
+                  type: string
+                tables:
+                  type: array
+                  items:
+                    type: object
+                    required: [sourceTable, sinkTable]
+                    properties:
+                      sourceTable:
+                        type: string
+                        example: hg_data.t_order_master
+                      sinkTable:
+                        type: string
+                        example: huanggang.t_order_master
+                      columns:
+                        type: array
+                        description: 列映射；为空表示按同名全列比对
+                        items:
+                          type: object
+                          properties:
+                            sourceColumn:
+                              type: string
+                            sinkColumn:
+                              type: string
+      responses:
+        '200':
+          description: 逐表报告（ok=false 表示存在 ERROR，按当前配置同步一定会失败或错数据）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        sourceTable:
+                          type: string
+                        sinkTable:
+                          type: string
+                        ok:
+                          type: boolean
+                        issues:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              severity:
+                                type: string
+                                enum: [ERROR, WARN, INFO]
+                              code:
+                                type: string
+                              column:
+                                type: string
+                                nullable: true
+                              message:
+                                type: string
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/datasources/{id}/bounds:
+    parameters:
+      - $ref: '#/components/parameters/DataSourceId'
+    post:
+      tags: [datasource]
+      operationId: readTableBounds
+      summary: 单列取值区间（补数/核对一键填充）
+      description: |
+        只读执行 `SELECT MIN(col), MAX(col)`，并按**左闭右开**给出建议起止值
+        （整数 +1、时间 +1 秒），免得人工填 MAX 漏掉最后一行。
+        表名/列名经白名单校验，不接受任意 SQL。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [table, column]
+              properties:
+                table:
+                  type: string
+                  example: t_order_master
+                column:
+                  type: string
+                  example: id
+      responses:
+        '200':
+          description: 区间（空表返回 400）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  traceId:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      table:
+                        type: string
+                      column:
+                        type: string
+                      kind:
+                        type: string
+                        enum: [NUMBER, TIME, OTHER]
+                      min:
+                        type: string
+                        nullable: true
+                      max:
+                        type: string
+                        nullable: true
+                      suggestedStart:
+                        type: string
+                        nullable: true
+                      suggestedEnd:
+                        type: string
+                        nullable: true
+                      rowCount:
+                        type: integer
+                        format: int64
+                        nullable: true
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /v1/datasources/{id}/schema:
     parameters:
       - $ref: '#/components/parameters/DataSourceId'
@@ -864,7 +1027,12 @@ paths:
     post:
       tags: [run]
       operationId: cancelRun
-      summary: 立即取消（不等保存点）
+      summary: 立即取消（不等保存点；STOPPING 时也允许，作为强制取消）
+      description: |
+        走 Flink `PATCH /jobs/{id}?mode=cancel`，不生成保存点。
+        与 `/stop` 的区别：`/stop` 是优雅停止（drain + 保存点），在 `STOPPING` 状态会 409；
+        本接口在 `STOPPING` 也允许，用于保存点失败/作业崩溃重启时的强制出口。
+        作业已不在 Flink（404）时直接收敛为 `CANCELED`。
       responses:
         '200':
           description: 已请求取消
@@ -2518,6 +2686,14 @@ components:
         description:
           type: string
           nullable: true
+        timeZone:
+          type: string
+          nullable: true
+          description: |
+            源库服务器时区（如 `GMT+08:00`、`Asia/Shanghai`）。
+            为空表示提交 CDC 任务时自动探测（`SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW())`）；
+            显式配置则不再探测。必须与源库一致，否则 Debezium 强校验失败、作业启动即崩溃。
+          example: GMT+08:00
         createdAt:
           type: string
           format: date-time
@@ -2597,6 +2773,12 @@ components:
         description:
           type: string
           maxLength: 500
+        timeZone:
+          type: string
+          maxLength: 64
+          description: |
+            源库服务器时区；留空 = 提交时自动探测。示例 `GMT+08:00`、`Asia/Shanghai`。
+            不接受 `CST` 这类有歧义的缩写（会被 400 拒绝）。
     UpdateDataSourceRequest:
       allOf:
         - $ref: '#/components/schemas/CreateDataSourceRequest'
@@ -3135,6 +3317,13 @@ components:
         status:
           type: string
           enum: [QUEUED, SUBMITTING, RUNNING, STOPPING, STOPPED, CANCELED, FAILED, FINISHED]
+        flinkState:
+          type: string
+          nullable: true
+          description: |
+            Flink **原始**作业状态（RUNNING / RESTARTING / FAILING …）。
+            `status` 把 RESTARTING 归入 RUNNING，页面据此单独标出「重启中」；
+            崩溃重启时 `message` 会带上 Flink 的异常首因（如源库账号缺 REPLICATION CLIENT）。
         trigger:
           type: string
           enum: [SUBMIT, RESUME]
@@ -4253,7 +4442,7 @@ components:
           nullable: true
         inUse:
           type: boolean
-          description: 正被活跃运行（QUEUED/SUBMITTING/RUNNING/STOPPING）引用——此时禁止删除
+          description: 正被活跃运行（QUEUED/SUBMITTING/RUNNING/RESTARTING/STOPPING）引用——此时禁止删除
     SavepointListEnvelope:
       type: object
       required: [code, message, data, traceId]

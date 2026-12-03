@@ -337,15 +337,153 @@ curl -s -X POST $API/tasks/$TASK/resume   -H 'Content-Type: application/json'   
 | `已有活跃运行`（409） | 上一 run 仍活跃 | 先 stop/cancel，或 refresh 确认已收敛 |
 | 提交超时 | 集群慢/网络问题 | 提高 `submit-timeout-seconds`，确认 `flink-rest-url` 可达 |
 
+### 6.6.5 源库时区：CDC 启动即崩溃（2026-12-03 现场事故）
+
+**现象**：提交后作业反复 `RESTARTING`，JobManager 日志出现：
+
+```text
+ValidationException: The MySQL server has a timezone offset (28800 seconds ahead of UTC)
+which does not match the configured timezone UTC.
+```
+
+随后点「停止」拿不到保存点（source 不在运行），平台卡在 `STOPPING` 直到 10 分钟超时。
+
+**原因**：`server-time-zone` 是 Debezium 的强校验项，必须等于源库服务器偏移；
+早期版本把它写死成 `UTC`。这是**配置缺陷**，与表结构、补数无关。
+
+**现在的行为**：优先级 **数据源页面配置 > `DATAARK_ENGINE_SOURCE_TIME_ZONE` > 自动探测 > UTC**。
+探测语句 `SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW())`，格式化为 `GMT+08:00`（ADR-0054）。
+
+**推荐做法：在「数据源」页面填「服务器时区」**（不需要登录服务器改环境变量）：
+
+| 位置 | 值 | 说明 |
+|---|---|---|
+| 数据源 → 编辑 → 服务器时区 | `GMT+08:00` | 留空 = 自动探测；保存时校验，`CST` 会被 400 拒绝 |
+| `.env`（可选兜底） | `DATAARK_ENGINE_SOURCE_TIME_ZONE=GMT+08:00` | 数据源没填时生效 |
+
+**自查源库真实偏移**：
+
+```sql
+SELECT @@global.time_zone, @@system_time_zone, TIMEDIFF(NOW(), UTC_TIMESTAMP());
+-- 08:00:00 → GMT+08:00；不要填 CST（Java 会解析成美国中部时间）
+```
+
+**验证**：提交后 `jobs/overview` 应为 `RUNNING`；JM 日志不再出现 `timezone` 关键字。
+
+> 补数不受该缺陷影响（走 JDBC 会话时区），修复前可以先用补数把数据同步过去。
+
+### 6.6.6 停止卡在 STOPPING：用「强制取消」
+
+**什么时候发生**：作业处于失败重启中，`POST /jobs/{id}/stop`（drain）要触发保存点，
+但 source 任务没在跑 → `CheckpointException: Not all required tasks are currently running`。
+保存点失败后平台**不会**把 run 判死（作业还在），状态保持 `STOPPING`，10 分钟后才超时判 `FAILED`。
+
+**处理（平台内完成，不必登录服务器）**：
+
+1. 任务列表 / 任务详情 / 运行面板点「强制取消」；
+2. 等价 API：`POST /api/v1/runs/{runId}/cancel`（`STOPPING` 也允许，这是较新行为）；
+3. 平台走 Flink `PATCH /jobs/{id}?mode=cancel`（**不生成保存点**），巡检 30 秒内收敛为 `CANCELED`；
+4. 若作业已不在 Flink（404），直接收敛为 `CANCELED`，不用等超时。
+
+**代价**：没有保存点 → 不能 `resume`，下次「启动」会重新做全量快照。
+
+**不要再点一次「停止」**：会重复要保存点，后端直接 409 并提示改用强制取消。
+
+### 6.6.7 Flink Web UI 访问（默认只绑本机）
+
+Flink UI 没有鉴权，部署默认映射到 `127.0.0.1:18083`，从外部打不开是**预期行为**。
+三种访问方式：
+
+```bash
+# 1) SSH 隧道（推荐）
+ssh -L 18083:127.0.0.1:18083 <user>@<服务器>
+#    浏览器打开 http://127.0.0.1:18083
+
+# 2) 服务器本机（不开端口）
+curl -s http://127.0.0.1:18083/overview
+docker exec <flink-jm容器> curl -s http://localhost:8081/jobs/overview
+```
+
+**确实需要浏览器直连时**（仅内网可信环境）：
+
+```bash
+# .env：去掉主机前缀即绑 0.0.0.0
+DATAARK_COMPOSE_FLINK_UI_PORT=18083
+# 或安装时：bash install.sh --flink-ui-public
+docker compose --profile cdc up -d --force-recreate flink-jobmanager
+```
+
+> 重建 JobManager **会杀掉正在跑的作业**；请在没有作业运行时操作。
+> 平台侧的「强制取消」已能覆盖停机场景，UI 仅用于排障。
+
+### 6.6.8 结构体检与区间探测（建任务/补数/核对必看）
+
+**建任务前：检查表结构**（任务弹窗底部「检查表结构」）逐表比对源表（MySQL）与目标表（Doris），
+把这些"提交后才炸"或"静默错数据"的问题提前暴露：
+
+| 级别 | 编码 | 含义 / 处理 |
+|---|---|---|
+| ERROR | `SINK_COLUMN_MISSING` | 目标表少列 → 在 Doris `ALTER TABLE ADD COLUMN`，或取消该列映射 |
+| ERROR | `SINK_TYPE_MISMATCH` | 目标列更窄（`varchar(10)<varchar(64)`、`bigint→int`、`text→varchar`）→ 改宽/改类型 |
+| ERROR | `SINK_NOT_UNIQUE_KEY` | 目标不是 UNIQUE KEY → 重建表；否则更新/删除落不了库、重跑会翻倍 |
+| ERROR | `SINK_KEY_MISMATCH` | 目标 Key 列 ≠ 源主键 → 不同源行会被当成同一行覆盖 |
+| ERROR | `SOURCE_NO_PRIMARY_KEY` | 源表无主键 → CDC 无法定位 UPDATE/DELETE，需加主键或改同步方式 |
+| WARN | `SINK_EXTRA_NOT_NULL_NO_DEFAULT` | 目标多出 NOT NULL 无默认列 → 写入会失败 |
+| INFO | `SINK_EXTRA_COLUMN` | 目标多余列，保持默认值/NULL |
+
+> 目标表少列**并非一定不能同步**：把缺失列从映射里取消（并开启部分列更新）也能跑，
+> 但那几列在 Doris 里就永远是默认值——要数据完整还是建议补列。
+
+**补数/核对前：探测区间**（弹窗里「探测区间」/「探测边界」）让平台跑一次
+`SELECT MIN(col), MAX(col)`，直接填好**左闭右开**的起止值（整数 +1、时间 +1 秒），
+不用再去数据库写 SQL 查 `max(id)` / `max(create_date)`。
+非数字/非时间列只回原始 MIN/MAX，不给建议值——避免给出错区间。
+
+### 6.6.9 作业「在重启 / 已失败」怎么一眼看到原因
+
+2026-12-03 现场：源库账号缺 `REPLICATION CLIENT`，作业在 Flink 侧无限 `RESTARTING`，
+平台状态却是「运行中」——只能登服务器翻 JobManager 日志才发现。
+
+现在平台做了两件事：
+
+1. **单独标出「重启中」**：运行记录里除「运行中」外多一个黄色「重启中」标签
+   （`flinkState=RESTARTING`）；此状态下「强制取消」直接可用（重启中的作业取不到保存点）。
+2. **根因写进「说明」列**：重启/失败时平台会拉 Flink 的 `/jobs/{id}/exceptions`，
+   把最内层 `Caused by` 写进运行记录，例如：
+
+   ```
+   集群侧重启中（Flink: RESTARTING）：java.sql.SQLSyntaxErrorException:
+   Access denied; you need (at least one of) the SUPER, REPLICATION CLIENT privilege(s)
+   ```
+
+常见根因与处置：
+
+| 说明里出现 | 处置 |
+|---|---|
+| `Access denied ... REPLICATION CLIENT` | 源库账号补权限：`GRANT SELECT, RELOAD, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO ...` |
+| `Cannot read the binlog filename and position` | 同上（多为缺权限或 `log_bin=OFF`） |
+| `server has a timezone offset ... does not match` | 数据源填「服务器时区 = GMT+08:00」 |
+| `Table ... doesn't exist` | 目标表没建，或表名/库名配错 |
+
+> 附加观察：`flinkState` 只在作业活跃时有值；进入终态后清空（避免历史记录误导）。
+
 ## 6.7 历史补数使用与验证
 
 ### 6.7.1 使用顺序（重要）
 
 1. **先停实时任务**（或确认该表当前无 CDC 写入）——补数与实时并发写会互相覆盖（DEVELOPMENT-PROGRESS.md 附录 A B07）；
-2. 在任务页打开「补数」，选表、模式、分片列、区间、分片数；
-3. 「创建并执行」：先落分片（PLANNED），再按片执行；
+2. 在任务页打开「补数」，**表可以多选**（一次把多张表排进队列），再填模式、分片列、区间、分片数；
+3. 「创建并执行」：每张表各建一个作业；**第一个立即执行，其余排队**（`PLANNED`/排队中），
+   前一个结束后由调度器（3 秒一轮）自动拉起下一个——不用再"跑完一张、回来建下一张"；
 4. 进度看分片表：状态/尝试次数/读写行数/错误；
 5. 部分失败时点「重试失败分片」，已成功分片不会重跑（label 幂等，不会重复写）。
+
+> 队列规则：同一任务同时只允许 **一条 RUNNING**；**同一张表**不允许有两条未结束的补数
+> （重复建会把同一段数据灌两遍，DUPLICATE KEY 表直接翻倍）。
+> 前一个作业失败不会卡住队列，后面的表继续跑，失败的留在 `FAILED` 等你决定是否重试。
+>
+> 平台进程在补数中途重启时，作业可能停在 `RUNNING`：先「取消」（未执行分片置 SKIPPED），
+> 队列即恢复推进；需要的话再对该作业「重试失败分片」。
 
 ### 6.7.2 参数经验值
 
