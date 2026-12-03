@@ -279,9 +279,11 @@ class AuthApiTest {
     @Test
     @DisplayName("会话表不落库：登录只在内存里增加会话")
     void sessionsAreInMemoryOnly() throws Exception {
-        int before = sessionStore.size();
-        login(ADMIN, PASSWORD);
-        assertThat(sessionStore.size()).isGreaterThan(before);
+        // 不能断言「总数变大」：单用户并发会话有上限（MAX_SESSIONS_PER_USER），
+        // 本上下文里前面的用例可能已经把该用户填满，登录会淘汰旧会话、总数不变。
+        // 这里断言「刚拿到的 token 能解析出会话」，与用例本意一致且与执行顺序无关。
+        String token = login(ADMIN, PASSWORD);
+        assertThat(sessionStore.resolve(token)).isPresent();
         // 没有任何会话表
         Integer tables = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE '%session%'",
