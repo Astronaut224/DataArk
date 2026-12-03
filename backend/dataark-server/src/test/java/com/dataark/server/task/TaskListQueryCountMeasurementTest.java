@@ -105,7 +105,9 @@ class TaskListQueryCountMeasurementTest {
         return new TaskService(taskRepository, datasourceRepository,
                 new TaskSpecAssembler(), new com.fasterxml.jackson.databind.ObjectMapper(),
                 new com.dataark.server.common.audit.AuditLogRepository(jdbcTemplate),
-                new com.dataark.server.task.TaskProperties(true));
+                new com.dataark.server.task.TaskProperties(true),
+                new com.dataark.server.config.EngineProperties(null, null, null, null, null, null,
+                        null, null, null, null, null, null, null, null, null, null, null));
     }
 
     private int countListStatements(CountingDataSource counting) {

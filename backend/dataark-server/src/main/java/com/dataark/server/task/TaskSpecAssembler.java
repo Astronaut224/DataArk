@@ -65,6 +65,26 @@ public class TaskSpecAssembler {
             DataSourceRecord sink,
             String sourcePassword,
             String sinkPassword) {
+        return assemble(pipelineName, serverId, document, source, sink,
+                sourcePassword, sinkPassword, null);
+    }
+
+    /**
+     * @param sourceTimeZone 源库服务器时区；{@code null}/空表示按 UTC（历史行为）。
+     *                       必须与源库真实偏移一致，否则 Debezium 强校验失败、作业启动即崩溃：
+     *                       {@code The MySQL server has a timezone offset (28800 seconds ahead of UTC)
+     *                       which does not match the configured timezone UTC}。
+     *                       正常提交路径会从源库探测后传入，见 {@code SourceTimeZones}
+     */
+    public TaskSpec assemble(
+            String pipelineName,
+            String serverId,
+            TaskSpecDocument document,
+            DataSourceRecord source,
+            DataSourceRecord sink,
+            String sourcePassword,
+            String sinkPassword,
+            String sourceTimeZone) {
 
         MySqlSource mySqlSource = new MySqlSource(
                 source.host(),
@@ -74,7 +94,7 @@ public class TaskSpecAssembler {
                 sourcePassword,
                 document.sourceTables(),
                 serverId == null || serverId.isBlank() ? document.serverId() : serverId,
-                "UTC",
+                normalizeTimeZone(sourceTimeZone),
                 // MySQL 8 默认 caching_sha2_password；无 TLS 时必须允许取公钥（实测 CDC 3.7 行为）
                 Map.of("allowPublicKeyRetrieval", "true"));
 
@@ -110,5 +130,10 @@ public class TaskSpecAssembler {
                 dorisSink,
                 routes,
                 transforms);
+    }
+
+    /** 空值按 UTC（历史行为），非空去掉首尾空白。 */
+    private static String normalizeTimeZone(String value) {
+        return value == null || value.isBlank() ? "UTC" : value.trim();
     }
 }

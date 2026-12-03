@@ -20,6 +20,8 @@ import java.time.Instant;
  * @param createdAt     创建时间
  * @param updatedAt     更新时间
  * @param lastTestDetail 最近一次连接测试的步骤明细（JSON，可为 null）
+ * @param timeZone      源库服务器时区（如 {@code GMT+08:00}、{@code Asia/Shanghai}）；
+ *                      {@code null}/空表示提交时自动探测。见 {@link SourceTimeZones}
  */
 public record DataSourceRecord(
         String id,
@@ -36,5 +38,6 @@ public record DataSourceRecord(
         String description,
         Instant createdAt,
         Instant updatedAt,
-        String lastTestDetail) {
+        String lastTestDetail,
+        String timeZone) {
 }

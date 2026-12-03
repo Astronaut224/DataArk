@@ -39,7 +39,8 @@ public class DataSourceRepository {
         return jdbcTemplate.query(
                 """
                 SELECT id, name, type, host, port, http_port, database_name, username, status,
-                       last_checked_at, config_version, description, created_at, updated_at, last_test_detail
+                       last_checked_at, config_version, description, created_at, updated_at, last_test_detail,
+                       time_zone
                 FROM sync_datasource
                 ORDER BY created_at, name
                 """,
@@ -64,7 +65,8 @@ public class DataSourceRepository {
             rows.addAll(jdbcTemplate.query(
                     """
                     SELECT id, name, type, host, port, http_port, database_name, username, status,
-                           last_checked_at, config_version, description, created_at, updated_at, last_test_detail
+                           last_checked_at, config_version, description, created_at, updated_at, last_test_detail,
+                           time_zone
                     FROM sync_datasource
                     WHERE id IN (""" + placeholders + ")",
                     MAPPER,
@@ -77,7 +79,8 @@ public class DataSourceRepository {
         List<DataSourceRecord> rows = jdbcTemplate.query(
                 """
                 SELECT id, name, type, host, port, http_port, database_name, username, status,
-                       last_checked_at, config_version, description, created_at, updated_at, last_test_detail
+                       last_checked_at, config_version, description, created_at, updated_at, last_test_detail,
+                       time_zone
                 FROM sync_datasource
                 WHERE id = ?
                 """,
@@ -103,8 +106,9 @@ public class DataSourceRepository {
                 """
                 INSERT INTO sync_datasource
                     (id, name, type, host, port, http_port, database_name, username, status,
-                     last_checked_at, config_version, description, created_at, updated_at, last_test_detail)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     last_checked_at, config_version, description, created_at, updated_at, last_test_detail,
+                     time_zone)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 record.id(),
                 record.name(),
@@ -120,7 +124,8 @@ public class DataSourceRepository {
                 record.description(),
                 toText(record.createdAt()),
                 toText(record.updatedAt()),
-                record.lastTestDetail());
+                record.lastTestDetail(),
+                record.timeZone());
     }
 
     public void update(DataSourceRecord record) {
@@ -129,7 +134,7 @@ public class DataSourceRepository {
                 UPDATE sync_datasource
                    SET name = ?, type = ?, host = ?, port = ?, http_port = ?, database_name = ?,
                        username = ?, status = ?, last_checked_at = ?, config_version = ?,
-                       description = ?, updated_at = ?, last_test_detail = ?
+                       description = ?, updated_at = ?, last_test_detail = ?, time_zone = ?
                  WHERE id = ?
                 """,
                 record.name(),
@@ -145,6 +150,7 @@ public class DataSourceRepository {
                 record.description(),
                 toText(record.updatedAt()),
                 record.lastTestDetail(),
+                record.timeZone(),
                 record.id());
     }
 
@@ -238,7 +244,8 @@ public class DataSourceRepository {
                 rs.getString("description"),
                 parseInstant(rs.getString("created_at")),
                 parseInstant(rs.getString("updated_at")),
-                rs.getString("last_test_detail"));
+                rs.getString("last_test_detail"),
+                rs.getString("time_zone"));
     }
 
     private static Instant parseInstant(String value) {

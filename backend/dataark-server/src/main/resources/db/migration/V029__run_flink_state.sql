@@ -1,0 +1,11 @@
+-- 2026-12-03：记录 Flink 原始作业状态（用于把「崩溃重启中」显示出来）
+--
+-- 背景（现场事故）：作业因源库账号缺 REPLICATION CLIENT 无限重启，Flink 侧是 RESTARTING，
+-- 但平台的 run.status 只有 RUNNING——页面上看起来一切正常，运维只能登服务器翻 JobManager 日志。
+--
+-- 为什么不给 run.status 加 RESTARTING：`sync_task_run.status` 有 CHECK 约束，
+-- SQLite 改约束必须重建表，而这张表被 sync_run_metric_sample / sync_run_checkpoint_snapshot
+-- 以外键引用，事务内重建会级联删掉子表数据。因此改用**旁路列**保存原始状态：
+--   * status 仍是平台状态机（RUNNING / STOPPING / …），队列与停止逻辑完全不受影响；
+--   * flink_state 保存 Flink 原值（RUNNING / RESTARTING / FAILING …），只用于展示与排障。
+ALTER TABLE sync_task_run ADD COLUMN flink_state TEXT;

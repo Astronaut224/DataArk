@@ -22,5 +22,12 @@ public record RunView(
         Instant createdAt,
         Instant startedAt,
         Instant endedAt,
-        Instant updatedAt) {
+        Instant updatedAt,
+        /**
+         * Flink 原始作业状态（RUNNING / RESTARTING / FAILING …）。
+         *
+         * <p>单独暴露它是因为平台 status 把 RESTARTING 归入 RUNNING——
+         * 崩溃重启的作业在页面上看起来"正常"，现场排查时看不出来（2026-12-03 事故）。
+         */
+        String flinkState) {
 }

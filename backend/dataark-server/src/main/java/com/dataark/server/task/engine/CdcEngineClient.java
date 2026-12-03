@@ -28,6 +28,16 @@ public interface CdcEngineClient {
     JobStatus status(String jobId);
 
     /**
+     * 作业异常根因（NULL/空表示拿不到）。
+     *
+     * <p>默认返回空：仅真实 CLI 客户端实现；测试桩与"引擎未配置"场景保持空，
+     * 不会因为取不到根因而影响状态机。
+     */
+    default java.util.Optional<String> jobRootCause(String jobId) {
+        return java.util.Optional.empty();
+    }
+
+    /**
      * 集群概览（容量判断）：{@code GET /overview}。
      *
      * <p>B01 的关键依赖：提交前用它判断 slot 是否够用，避免把作业丢给 Flink 后

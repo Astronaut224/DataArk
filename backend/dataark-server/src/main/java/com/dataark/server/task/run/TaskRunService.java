@@ -15,6 +15,7 @@ import com.dataark.server.metadata.TableSchema;
 import com.dataark.server.engine.EngineSettingsService;
 import com.dataark.server.datasource.DataSourceRecord;
 import com.dataark.server.datasource.DataSourceRepository;
+import com.dataark.server.datasource.SourceTimeZones;
 import com.dataark.server.security.EncryptedSecret;
 import com.dataark.server.security.SecretCipher;
 import com.dataark.server.task.TaskRecord;
@@ -945,8 +946,13 @@ public class TaskRunService {
             throw ApiException.conflict("运行已结束（status=" + run.status() + "），无需停止");
         }
         if (run.status() == RunStatus.STOPPING) {
-            // 已在停止中：重复触发会再要一次保存点，直接拒绝更安全
-            throw ApiException.conflict("运行正在停止中（run=" + run.id() + "），请等待状态收敛");
+            // 已在停止中：再点「停止」会重复触发保存点，直接拒绝；
+            // 但「取消」是唯一的强制出口——保存点卡住/作业在崩溃重启时，
+            // 用户必须能在平台内把作业停掉（现场 2026-12-03：只能去服务器 curl Flink）。
+            if (graceful) {
+                throw ApiException.conflict("运行正在停止中（run=" + run.id()
+                        + "）；保存点还在生成或作业尚未收敛。可等待状态收敛，或直接「强制取消」（不生成保存点）");
+            }
         }
         if (run.jobId() == null || run.jobId().isBlank()) {
             throw ApiException.conflict("该运行没有 jobId（提交尚未成功），无法停止");
@@ -968,8 +974,27 @@ public class TaskRunService {
                 message = stopResult.describe();
             }
         } else {
-            engineClient.cancel(run.jobId());
-            message = "已请求取消";
+            try {
+                engineClient.cancel(run.jobId());
+                message = run.status() == RunStatus.STOPPING
+                        ? "已请求强制取消（不生成保存点），等待集群收敛"
+                        : "已请求取消";
+            } catch (RuntimeException e) {
+                if (isJobGone(e)) {
+                    // 作业早已不在 Flink（例如 JobManager 被重建）：直接收敛，
+                    // 而不是把用户卡在 STOPPING 里等 10 分钟超时
+                    RunRecord canceled = run.copy(null, RunStatus.CANCELED, null, null,
+                            "作业在 Flink 中已不存在，已收敛为已取消",
+                            run.startedAt(), Instant.now(), Instant.now());
+                    runRepository.update(canceled);
+                    auditLogRepository.record("TASK_CANCEL", "task_run", run.id(),
+                            "jobId=" + run.jobId() + ",jobGone=true");
+                    log.warn("取消时作业已不存在，直接收敛为 CANCELED run={} jobId={}",
+                            run.id(), run.jobId());
+                    return toView(canceled, taskName(run.taskId()));
+                }
+                throw e;
+            }
         }
         // triggerId 必须落库：保存点可能还在写（pending），巡检凭它继续查路径（B18）
         String triggerId = stopResult == null ? null : blankToNull(stopResult.triggerId());
@@ -1009,13 +1034,44 @@ public class TaskRunService {
         String sinkPassword = secretCipher.decrypt(sink.id(), sinkSecret);
 
         TaskSpec spec = assembler.assemble(
-                taskName, serverId, document, source, sink, sourcePassword, sinkPassword);
+                taskName, serverId, document, source, sink, sourcePassword, sinkPassword,
+                resolveSourceTimeZone(source, sourcePassword));
         try {
             TaskSpecValidator.validate(spec);
         } catch (TaskSpecException e) {
             throw ApiException.conflict("配置校验未通过：" + String.join("；", e.problems()));
         }
         return spec;
+    }
+
+    /**
+     * 解析源库服务器时区：显式配置优先，否则从源库探测。
+     *
+     * <p>为什么必须探测：Debezium 会用源库实际偏移校验 {@code server-time-zone}，不一致时
+     * 作业启动即抛 {@code ValidationException} 并无限重启（现场 2026-12-03 事故）。
+     * 探测失败（平台与源库网络不通、账号无权限等）时回退到配置值/UTC 并告警，
+     * 不因此阻断提交——但会在作业侧暴露为 Flink 失败，所以日志必须留下线索。
+     */
+    private String resolveSourceTimeZone(DataSourceRecord source, String sourcePassword) {
+        // 优先级：数据源上显式配置 > 平台级环境变量 > 探测 > UTC。
+        // 数据源级最准：同一平台可能连多个时区的库，全局配置会张冠李戴。
+        String configured = source.timeZone() != null && !source.timeZone().isBlank()
+                ? source.timeZone().trim()
+                : properties.sourceTimeZoneOrNull();
+        if (configured != null) {
+            return configured;
+        }
+        try {
+            String detected = SourceTimeZones.detect(
+                    source.host(), source.port(), source.database(), source.username(), sourcePassword);
+            log.info("源库时区探测结果 source={} timeZone={}", source.id(), detected);
+            return detected;
+        } catch (RuntimeException e) {
+            String fallback = properties.sourceTimeZoneOrDefault();
+            log.warn("源库时区探测失败，回退 {}（若源库不是该时区，CDC 会在启动时报 timezone offset 不匹配）：source={} err={}",
+                    fallback, source.id(), safeMessage(e));
+            return fallback;
+        }
     }
 
     /**
@@ -1064,7 +1120,8 @@ public class TaskRunService {
             java.time.Instant stopAt = auditLogRepository.lastStopRequestedAt(run.id());
             if (stopAt != null && stopAt.isBefore(Instant.now().minus(STOPPING_TIMEOUT))) {
                 String msg = "停止超时（" + STOPPING_TIMEOUT.toMinutes() + " 分钟未收敛），已判为失败。"
-                        + "若作业仍在 Flink 运行，请到 Flink UI 取消 jobId=" + run.jobId();
+                        + "作业可能仍在 Flink 运行：请在运行面板点「强制取消」，"
+                        + "或到 Flink UI 取消 jobId=" + run.jobId();
                 RunRecord failed = run.copy(null, RunStatus.FAILED, null, null, msg,
                         run.startedAt(), Instant.now(), Instant.now());
                 runRepository.update(failed);
@@ -1103,12 +1160,11 @@ public class TaskRunService {
         if (!changed && current.endedAt() != null) {
             return current;
         }
-        String message = mapped == RunStatus.FAILED
-                ? "Flink 状态：" + status.state()
-                : current.message();
+        String message = describeClusterState(current, status, mapped);
         RunRecord updated = current.copy(null, mapped, null, null, message,
                 current.startedAt() == null && mapped == RunStatus.RUNNING ? Instant.now() : current.startedAt(),
-                mapped.terminal() ? Instant.now() : null, Instant.now());
+                mapped.terminal() ? Instant.now() : null, Instant.now())
+                .withFlinkState(mapped.terminal() ? null : status.state());
         runRepository.update(updated);
         if (changed && mapped == RunStatus.FAILED) {
             // 只记「发生了状态变化」这一次，避免每轮巡检都重复写同一行审计
@@ -1178,7 +1234,8 @@ public class TaskRunService {
                 log.warn("停止时作业已不存在，收敛为 FAILED run={} jobId={}", run.id(), run.jobId());
                 return failed;
             }
-            String message = "停止过程中保存点失败：" + operation.failureCause();
+            String message = "停止过程中保存点失败：" + operation.failureCause()
+                    + "；可在运行面板点「强制取消」直接取消作业（不生成保存点）";
             RunRecord updated = run.copy(null, null, null, null, message, null, null, Instant.now());
             runRepository.update(updated);
             auditLogRepository.recordFailure("TASK_SAVEPOINT_FAILED", "task_run", run.id(),
@@ -1215,8 +1272,41 @@ public class TaskRunService {
         };
     }
 
-    private RunRecord requireRun(String runId) {
-        return runRepository.findById(runId)
+    /**
+     * 集群侧状态 → 运维可读的一句话（含失败/重启的根因）。
+     *
+     * <p>现场 2026-12-03：作业因源库账号缺 {@code REPLICATION CLIENT} 无限重启，
+     * 平台显示"运行中"，根因只在 JobManager 日志里。这里把 Flink 的异常首因写进运行记录，
+     * 页面上就能直接看到"因为什么"。
+     */
+    private String describeClusterState(RunRecord current, JobStatus status, RunStatus mapped) {
+        if (mapped == RunStatus.RUNNING && "RESTARTING".equalsIgnoreCase(status.state())) {
+            String cause = rootCauseOrNull(current);
+            return "集群侧重启中（Flink: RESTARTING）" + (cause == null ? "" : "：" + cause);
+        }
+        if (mapped == RunStatus.FAILED) {
+            String cause = rootCauseOrNull(current);
+            return "Flink 状态：" + status.state() + (cause == null ? "" : "：" + cause);
+        }
+        if (mapped == RunStatus.RUNNING && "RESTARTING".equalsIgnoreCase(current.flinkState())) {
+            // 从重启回到正常运行：给一次明确的"已恢复"，避免页面停在上一条重启消息上
+            return "作业已恢复运行（Flink: RUNNING）";
+        }
+        return current.message();
+    }
+
+    /** 取 Flink 异常根因；拿不到返回 null（不影响状态机）。 */
+    private String rootCauseOrNull(RunRecord current) {
+        try {
+            java.util.Optional<String> cause = engineClient.jobRootCause(current.jobId());
+            return cause == null ? null : cause.orElse(null);
+        } catch (RuntimeException e) {
+            log.debug("读取作业异常失败 run={}: {}", current.id(), safeMessage(e));
+            return null;
+        }
+    }
+
+    private RunRecord requireRun(String runId) {        return runRepository.findById(runId)
                 .orElseThrow(() -> ApiException.notFound("运行记录不存在: " + runId));
     }
 
@@ -1228,7 +1318,7 @@ public class TaskRunService {
         return new RunView(
                 run.id(), run.taskId(), taskName, run.taskVersion(), run.jobId(), run.status(), run.trigger(),
                 run.parallelism(), run.queueSeq(), run.savepointPath(), run.savepointTriggerId(), run.message(), run.createdAt(), run.startedAt(),
-                run.endedAt(), run.updatedAt());
+                run.endedAt(), run.updatedAt(), run.flinkState());
     }
 
     /** 写权限 600 的临时 YAML（POSIX 系统生效；Windows 上退化为默认权限并记录）。 */

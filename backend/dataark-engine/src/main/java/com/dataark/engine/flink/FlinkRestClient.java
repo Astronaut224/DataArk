@@ -211,8 +211,61 @@ public class FlinkRestClient {
      * <p>作业不存在时 REST 返回 404，由 {@link #send} 抛 {@code EngineException(404)}，
      * 上层据此判断"作业已被 Flink 遗忘"。
      */
-    public CheckpointStatus jobCheckpoints(String jobId) {
-        JsonNode body = send(
+    /**
+     * 作业异常根因：{@code GET /jobs/:id/exceptions}。
+     *
+     * <p>为什么需要它：作业崩溃重启时平台只看到 {@code RESTARTING}，真正原因（权限不足、
+     * 表不存在、时区不匹配……）只在 Flink 的异常栈里。现场 2026-12-03 就是这样：
+     * 源库账号缺 {@code REPLICATION CLIENT}，页面却一直显示"运行中"，只能登服务器翻日志。
+     *
+     * <p>只取**最内层根因**（最后一条 {@code Caused by:}），整段栈在页面上没法读。
+     * 作业正处于重启窗口时 REST 可能 404/超时，这类失败一律返回空，绝不影响状态机。
+     */
+    public java.util.Optional<String> jobRootCause(String jobId) {
+        JsonNode body;
+        try {
+            body = send(request(uri("/jobs/" + encode(jobId) + "/exceptions")).GET().build(),
+                    "查询作业异常");
+        } catch (RuntimeException e) {
+            return java.util.Optional.empty();
+        }
+        String root = body.path("root-exception").asText("");
+        if (!root.isBlank()) {
+            return java.util.Optional.of(summarize(root));
+        }
+        JsonNode exceptions = body.path("exceptions");
+        if (exceptions.isArray() && !exceptions.isEmpty()) {
+            String stack = exceptions.get(0).path("stacktrace").asText("");
+            if (!stack.isBlank()) {
+                return java.util.Optional.of(summarize(stack));
+            }
+        }
+        return java.util.Optional.empty();
+    }
+
+    /** 从异常栈里取最内层原因；超长截断，避免把整段栈塞进运行记录。 */
+    static String summarize(String stack) {
+        if (stack == null || stack.isBlank()) {
+            return "";
+        }
+        String[] lines = stack.split("\\R");
+        String root = null;
+        for (String line : lines) {
+            String text = line.trim();
+            if (text.startsWith("Caused by:")) {
+                // 保留最后一个：越靠后越接近根因
+                root = text;
+            } else if (root == null && !text.isEmpty() && !text.startsWith("at ")) {
+                root = text;
+            }
+        }
+        if (root == null) {
+            root = lines[0].trim();
+        }
+        return root.length() > 300 ? root.substring(0, 300) + "…" : root;
+    }
+
+    public CheckpointStatus jobCheckpoints(String jobId) {        JsonNode body = send(
                 request(uri("/jobs/" + encode(jobId) + "/checkpoints")).GET().build(),
                 "查询 checkpoint 状态");
         JsonNode counts = body.path("counts");

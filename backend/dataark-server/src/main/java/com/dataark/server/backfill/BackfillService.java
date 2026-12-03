@@ -123,10 +123,9 @@ public class BackfillService {
         TaskRecord task = taskService.require(taskId);
         TaskSpecDocument document = taskService.currentDocument(taskId);
 
-        repository.findActiveJob(taskId).ifPresent(active -> {
-            throw ApiException.conflict(
-                    "该任务已有未结束的补数作业（" + active.id() + "，status=" + active.status() + "）");
-        });
+        // 排队模型：同一任务允许多条 PLANNED（按创建时间排队），但同时只允许一条 RUNNING。
+        // 以前这里直接 409，导致多张表只能「跑完一张再建下一张」。
+        String queuedBehind = repository.findRunningJob(taskId).map(BackfillJobRecord::id).orElse(null);
         // B07：实时同步在跑时，没有 sequence 保护就不允许并发补数
         guardAgainstRealtimeWrite(task, document);
 
@@ -137,8 +136,13 @@ public class BackfillService {
                 .orElseThrow(() -> ApiException.badRequest(
                         "表 " + tableName + " 不在任务配置的同步表里：" + document.sourceTables()));
 
-        BackfillMode mode = parseMode(request.mode());
-        int shardCount = request.shardCount() == null ? DEFAULT_SHARDS : request.shardCount();
+        // 排队只针对不同表：同一张表重复建会把同一段数据灌两遍（DUPLICATE KEY 直接翻倍）
+        repository.findActiveJobForTable(taskId, tableName).ifPresent(active -> {
+            throw ApiException.conflict("该表已有未结束的补数作业（" + active.id() + "，status="
+                    + active.status() + "）；等它结束或先取消，再建新的");
+        });
+
+        BackfillMode mode = parseMode(request.mode());        int shardCount = request.shardCount() == null ? DEFAULT_SHARDS : request.shardCount();
         int batchSize = request.batchSize() == null ? DEFAULT_BATCH_SIZE : request.batchSize();
         int maxAttempts = request.maxAttempts() == null ? DEFAULT_MAX_ATTEMPTS : request.maxAttempts();
 
@@ -161,7 +165,8 @@ public class BackfillService {
         String jobId = "bf_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         BackfillJobRecord job = new BackfillJobRecord(
                 jobId, task.id(), task.currentVersion(), tableName, route.sinkTable(), mode,
-                request.rangeColumn().trim(), request.rangeStart().trim(), request.rangeEnd().trim(), null, null,
+                request.rangeColumn().trim(), request.rangeStart().trim(), request.rangeEnd().trim(), null,
+                queuedBehind == null ? null : "已排队：前面还有补数作业在跑（" + queuedBehind + "），结束后自动开始",
                 plans.size(), batchSize, maxAttempts, BackfillStatus.PLANNED, false,
                 plans.size(), 0, 0, 0L, null, now, null, null, now);
         repository.insertJob(job);
@@ -359,6 +364,13 @@ public class BackfillService {
         if (job.status() == BackfillStatus.RUNNING) {
             throw ApiException.conflict("补数作业正在运行中：" + jobId);
         }
+        // 同一任务同时只允许一条 RUNNING：后来的排队，等前一个结束后由调度器拉起
+        repository.findRunningJob(job.taskId()).ifPresent(running -> {
+            if (!running.id().equals(job.id())) {
+                throw ApiException.conflict("该任务已有补数作业在执行（" + running.id()
+                        + "），本作业已排队，将在其结束后自动开始");
+            }
+        });
         if (job.status() == BackfillStatus.SUCCEEDED) {
             throw ApiException.conflict("补数作业已全部成功，无需重跑：" + jobId);
         }
@@ -380,6 +392,28 @@ public class BackfillService {
             return toView(latest, taskName(latest.taskId()));
         }
         throw ApiException.conflict("当前状态不可启动：" + job.status());
+    }
+
+    /**
+     * 推进补数队列：每个任务拉起自己最早的 PLANNED 作业（该任务当前没有 RUNNING 时）。
+     *
+     * <p>为什么放在调度器里而不是执行线程里：作业可能以各种方式结束
+     * （成功/失败/取消/进程重启后残留 RUNNING），统一由巡检收敛最可靠。
+     *
+     * @return 本次真正启动的作业数
+     */
+    public int drainQueue() {
+        int started = 0;
+        for (String jobId : repository.findNextQueuedJobIds(20)) {
+            try {
+                start(jobId);
+                started++;
+            } catch (RuntimeException e) {
+                // 实时同步在跑且没有 sequence 保护等情况：保持排队，下一轮再试，不要刷成错误
+                log.debug("补数排队推进跳过 job={}：{}", jobId, e.getMessage());
+            }
+        }
+        return started;
     }
 
     public BackfillJobView cancel(String jobId) {

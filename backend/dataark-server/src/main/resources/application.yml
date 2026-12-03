@@ -38,6 +38,10 @@ dataark:
     # 非 TLS 下 caching_sha2_password 需要取服务端公钥；具备 TLS 时应关闭（ADR-0004）
     allow-public-key-retrieval: ${DATAARK_PROBE_ALLOW_PUBLIC_KEY_RETRIEVAL:true}
   engine:
+    # 源库服务器时区（Debezium 强校验，不一致时 CDC 作业启动即失败并无限重启）。
+    # 留空 = 提交时从源库探测（推荐）；显式配置如 Asia/Shanghai 则不再探测。
+    # 现场 +08:00 对应 GMT+08:00；容器化的源库通常是 UTC。
+    source-time-zone: ${DATAARK_ENGINE_SOURCE_TIME_ZONE:}
     # 运行状态巡检（B18）：作业在 Flink 侧失败/被取消后，平台状态靠它自动收敛，
     # 不需要人点「刷新」。关掉等于回到"状态永远停在运行中"的旧行为。
     status-poll-enabled: ${DATAARK_ENGINE_STATUS_POLL_ENABLED:true}

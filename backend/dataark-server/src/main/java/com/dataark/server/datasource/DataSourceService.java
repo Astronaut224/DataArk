@@ -90,6 +90,7 @@ public class DataSourceService {
         Integer httpPort = resolveHttpPort(request.type(), request.httpPort());
         String database = normalizeOptional(request.database());
         String description = normalizeOptional(request.description());
+        String timeZone = validatedTimeZone(request.timeZone());
         guard.validate(request.type(), request.host(), port, httpPort, database);
 
         String id = newId();
@@ -112,7 +113,8 @@ public class DataSourceService {
                 description,
                 now,
                 now,
-                null);
+                null,
+                timeZone);
         repository.insert(record);
         repository.saveSecret(id, secret);
         scheduleAutoProbe(id);
@@ -129,6 +131,7 @@ public class DataSourceService {
         int port = resolvePort(request.type(), request.port());
         Integer httpPort = resolveHttpPort(request.type(), request.httpPort());
         String database = normalizeOptional(request.database());
+        String timeZone = validatedTimeZone(request.timeZone());
         guard.validate(request.type(), request.host(), port, httpPort, database);
 
         String host = request.host().trim();
@@ -156,7 +159,8 @@ public class DataSourceService {
                 normalizeOptional(request.description()),
                 existing.createdAt(),
                 Instant.now(),
-                connectionChanged ? null : existing.lastTestDetail());
+                connectionChanged ? null : existing.lastTestDetail(),
+                timeZone);
         repository.update(updated);
         auditLogRepository.record(
                 "DATASOURCE_UPDATE",
@@ -372,6 +376,21 @@ public class DataSourceService {
                 record.createdAt(),
                 record.updatedAt(),
                 secretConfigured,
-                capabilities.derive(record.type(), record.lastTestDetail(), record.lastCheckedAt()));
+                capabilities.derive(record.type(), record.lastTestDetail(), record.lastCheckedAt()),
+                record.timeZone());
+    }
+
+    /**
+     * 校验并规范化时区；空表示「提交时自动探测」。
+     *
+     * <p>为什么要在保存时就校验：`CST` 这类缩写有歧义，放过去只会在提交后
+     * 由 Debezium 抛异常、作业崩溃重启——把错误提前到填表阶段。
+     */
+    private static String validatedTimeZone(String raw) {
+        try {
+            return SourceTimeZones.normalizeConfigured(raw);
+        } catch (IllegalArgumentException e) {
+            throw ApiException.badRequest(e.getMessage());
+        }
     }
 }

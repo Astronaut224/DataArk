@@ -163,7 +163,7 @@ class BackfillApiTest {
     }
 
     @Test
-    @DisplayName("同一任务已有未结束补数作业时拒绝再建（409）")
+    @DisplayName("同一张表已有未结束补数作业时拒绝再建（409）；不同表才排队")
     void rejectsDuplicateActiveJob() throws Exception {
         String taskId = createTask("bf-重复-" + UUID.randomUUID());
         createBackfill(taskId, body("orders", "KEY", "id", "1", "101", 2));
@@ -172,7 +172,7 @@ class BackfillApiTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body("orders", "KEY", "id", "1", "101", 2)))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("未结束的补数作业")));
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("该表已有未结束的补数作业")));
     }
 
     @Test

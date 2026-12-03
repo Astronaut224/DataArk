@@ -106,6 +106,11 @@ public class CliCdcEngineClient implements CdcEngineClient {
     }
 
     @Override
+    public java.util.Optional<String> jobRootCause(String jobId) {
+        return restClient == null ? java.util.Optional.empty() : restClient.jobRootCause(jobId);
+    }
+
+    @Override
     public JobStatus status(String jobId) {
         requireConfigured();
         return restClient.status(jobId);

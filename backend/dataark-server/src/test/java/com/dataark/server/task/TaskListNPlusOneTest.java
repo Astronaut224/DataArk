@@ -107,6 +107,6 @@ class TaskListNPlusOneTest {
 
     private static DataSourceRecord datasource(String id, String name) {
         return new DataSourceRecord(id, name, DataSourceType.MYSQL, "127.0.0.1", 3306, null, "demo",
-                "reader", DataSourceStatus.UP, null, 1, null, Instant.now(), Instant.now(), null);
+                "reader", DataSourceStatus.UP, null, 1, null, Instant.now(), Instant.now(), null, null);
     }
 }

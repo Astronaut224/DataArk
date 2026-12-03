@@ -134,7 +134,7 @@ class MetadataApiTest {
         Instant now = Instant.now();
         repository.insert(new DataSourceRecord(
                 id, "no-secret-" + UUID.randomUUID(), DataSourceType.MYSQL, "127.0.0.1", 3306, null, "demo",
-                "reader", DataSourceStatus.UNKNOWN, null, 1, null, now, now, null));
+                "reader", DataSourceStatus.UNKNOWN, null, 1, null, now, now, null, null));
 
         mockMvc.perform(get("/api/v1/datasources/" + id + "/tables"))
                 .andExpect(status().isBadRequest())

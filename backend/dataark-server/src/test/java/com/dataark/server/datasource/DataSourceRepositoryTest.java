@@ -30,7 +30,7 @@ class DataSourceRepositoryTest {
         Instant now = Instant.now();
         return new DataSourceRecord(
                 id, name, DataSourceType.MYSQL, "127.0.0.1", 3306, null, "demo", "reader",
-                DataSourceStatus.UNKNOWN, null, 1, "备注", now, now, null);
+                DataSourceStatus.UNKNOWN, null, 1, "备注", now, now, null, "GMT+08:00");
     }
 
     @Test
@@ -51,6 +51,7 @@ class DataSourceRepositoryTest {
         assertThat(loaded.status()).isEqualTo(DataSourceStatus.UNKNOWN);
         assertThat(loaded.configVersion()).isEqualTo(1);
         assertThat(loaded.createdAt()).isNotNull();
+        assertThat(loaded.timeZone()).as("时区必须能落库并读回（否则 UI 配置等于没生效）").isEqualTo("GMT+08:00");
     }
 
     @Test
@@ -75,7 +76,7 @@ class DataSourceRepositoryTest {
         DataSourceRecord updated = new DataSourceRecord(
                 id, original.name(), DataSourceType.MYSQL, "db.internal", 3307, null, "analytics", "sync",
                 DataSourceStatus.UP, Instant.parse("2026-11-24T00:00:00Z"), 2, "新备注",
-                original.createdAt(), Instant.now(), null);
+                original.createdAt(), Instant.now(), null, "UTC");
         repository.update(updated);
 
         DataSourceRecord loaded = repository.findById(id).orElseThrow();
@@ -85,6 +86,7 @@ class DataSourceRepositoryTest {
         assertThat(loaded.status()).isEqualTo(DataSourceStatus.UP);
         assertThat(loaded.lastCheckedAt()).isEqualTo(Instant.parse("2026-11-24T00:00:00Z"));
         assertThat(loaded.configVersion()).isEqualTo(2);
+        assertThat(loaded.timeZone()).isEqualTo("UTC");
     }
 
     @Test

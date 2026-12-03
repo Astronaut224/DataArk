@@ -27,5 +27,6 @@ public record DataSourceView(
         Instant createdAt,
         Instant updatedAt,
         boolean secretConfigured,
-        DataSourceCapabilities.Capabilities capabilities) {
+        DataSourceCapabilities.Capabilities capabilities,
+        String timeZone) {
 }

@@ -18,6 +18,12 @@ dataark:
   datasource:
     # 保存后自动探测默认关闭：用例不应依赖外部数据库可达性
     auto-probe-enabled: false
+  engine:
+    # 测试不连真实源库：显式给 UTC，提交路径就不会去探测时区（既慢又不确定）
+    source-time-zone: UTC
+  backfill:
+    # 队列推进由测试显式调用 drainQueue()，避免 3 秒定时器把断言时序搅乱
+    queue-enabled: false
   probe:
     connect-timeout-ms: 1500
     read-timeout-ms: 2000

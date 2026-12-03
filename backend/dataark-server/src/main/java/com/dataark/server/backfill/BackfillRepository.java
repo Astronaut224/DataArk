@@ -110,6 +110,59 @@ public class BackfillRepository {
                 .stream().findFirst();
     }
 
+    /** 该任务正在执行的补数作业（同一任务最多一条，由部分唯一索引保证）。 */
+    public Optional<BackfillJobRecord> findRunningJob(String taskId) {
+        return jdbcTemplate.query(
+                        JOB_SELECT + " WHERE task_id = ? AND status = 'RUNNING'",
+                        (rs, n) -> mapJob(rs), taskId)
+                .stream().findFirst();
+    }
+
+    /**
+     * 同一任务、同一张表是否已有未结束的补数（PLANNED/RUNNING）。
+     *
+     * <p>排队只针对**不同表**；同一张表重复建会把同一段数据灌两遍
+     * （DUPLICATE KEY 表直接翻倍），所以要挡住。
+     */
+    public Optional<BackfillJobRecord> findActiveJobForTable(String taskId, String tableName) {
+        return jdbcTemplate.query(
+                        JOB_SELECT + " WHERE task_id = ? AND table_name = ? AND status IN ('PLANNED','RUNNING')",
+                        (rs, n) -> mapJob(rs), taskId, tableName)
+                .stream().findFirst();
+    }
+
+    /** 该任务排队中的作业数（PLANNED）。 */
+    public int countPlanned(String taskId) {
+        Integer n = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sync_backfill_job WHERE task_id = ? AND status = 'PLANNED'",
+                Integer.class, taskId);
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * 可推进的队首作业：该任务没有 RUNNING，且自己是该任务最早的 PLANNED。
+     *
+     * <p>用一条 SQL 选出「每个任务的队首」，避免先查任务再 N 次查询。
+     */
+    public List<String> findNextQueuedJobIds(int limit) {
+        return jdbcTemplate.queryForList(
+                """
+                SELECT p.id
+                  FROM sync_backfill_job p
+                 WHERE p.status = 'PLANNED'
+                   AND NOT EXISTS (SELECT 1 FROM sync_backfill_job r
+                                    WHERE r.task_id = p.task_id AND r.status = 'RUNNING')
+                   AND NOT EXISTS (SELECT 1 FROM sync_backfill_job q
+                                    WHERE q.task_id = p.task_id AND q.status = 'PLANNED'
+                                      AND (q.created_at < p.created_at
+                                           OR (q.created_at = p.created_at AND q.id < p.id)))
+                 ORDER BY p.created_at, p.id
+                 LIMIT ?
+                """,
+                String.class,
+                limit);
+    }
+
     /** 跨任务的最近补数作业（V0.3.0 总览用）。 */
     public List<BackfillJobRecord> findRecent(int limit) {
         return jdbcTemplate.query(JOB_SELECT + " ORDER BY created_at DESC, id DESC LIMIT ?",

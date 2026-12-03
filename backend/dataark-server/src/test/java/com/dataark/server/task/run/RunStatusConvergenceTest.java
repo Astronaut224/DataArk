@@ -4,6 +4,7 @@ import com.dataark.server.testsupport.TestServerIds;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -235,6 +236,69 @@ class RunStatusConvergenceTest {
         mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                         .get("/api/v1/runs/" + runId))
                 .andExpect(jsonPath("$.data.status").value("CANCELED"));
+    }
+
+    @Test
+    @DisplayName("作业崩溃重启：status 仍是 RUNNING，但 flinkState=RESTARTING 且消息带异常根因（不用登服务器翻日志）")
+    void restartingSurfacesRootCause() throws Exception {
+        String runId = submit();
+        when(engineClient.status(JOB_ID))
+                .thenReturn(new JobStatus(JOB_ID, "订单同步", "RESTARTING", Instant.now(), Instant.now()));
+        when(engineClient.jobRootCause(JOB_ID)).thenReturn(java.util.Optional.of(
+                "java.sql.SQLSyntaxErrorException: Access denied; you need REPLICATION CLIENT"));
+
+        runService.reconcileActiveStates();
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .get("/api/v1/runs/" + runId))
+                .andExpect(jsonPath("$.data.status").value("RUNNING"))
+                .andExpect(jsonPath("$.data.flinkState").value("RESTARTING"))
+                .andExpect(jsonPath("$.data.message").value(
+                        org.hamcrest.Matchers.containsString("重启中")))
+                .andExpect(jsonPath("$.data.message").value(
+                        org.hamcrest.Matchers.containsString("REPLICATION CLIENT")));
+    }
+
+    // ------------------------------------------------------------------ 强制取消
+    @Test
+    @DisplayName("STOPPING 中：停止仍是 409（不重复要保存点），但强制取消可用且真正下发到 Flink")
+    void forceCancelWorksWhileStopping() throws Exception {
+        String runId = submit();
+        // 模拟现场：保存点失败后停在 STOPPING
+        jdbcTemplate.update("UPDATE sync_task_run SET status='STOPPING' WHERE id=?", runId);
+
+        mockMvc.perform(post("/api/v1/runs/" + runId + "/stop"))
+                .andExpect(status().isConflict());
+
+        mockMvc.perform(post("/api/v1/runs/" + runId + "/cancel"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("STOPPING"));
+
+        // 关键：没有再去要保存点，而是直接取消作业
+        verify(engineClient).cancel(JOB_ID);
+        verify(engineClient, never()).stop(anyString());
+
+        when(engineClient.status(JOB_ID))
+                .thenReturn(new JobStatus(JOB_ID, "订单同步", "CANCELED", Instant.now(), Instant.now()));
+        runService.reconcileActiveStates();
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .get("/api/v1/runs/" + runId))
+                .andExpect(jsonPath("$.data.status").value("CANCELED"));
+    }
+
+    @Test
+    @DisplayName("强制取消时作业已不在 Flink（404）→ 直接收敛为 CANCELED，不再干等超时")
+    void forceCancelConvergesWhenJobGone() throws Exception {
+        String runId = submit();
+        jdbcTemplate.update("UPDATE sync_task_run SET status='STOPPING' WHERE id=?", runId);
+        doThrow(new com.dataark.engine.flink.EngineException("Flink 返回 HTTP 404", 404, null))
+                .when(engineClient).cancel(JOB_ID);
+
+        mockMvc.perform(post("/api/v1/runs/" + runId + "/cancel"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CANCELED"))
+                .andExpect(jsonPath("$.data.message").value(
+                        org.hamcrest.Matchers.containsString("已不存在")));
     }
 
     // ------------------------------------------------------------------ 工具

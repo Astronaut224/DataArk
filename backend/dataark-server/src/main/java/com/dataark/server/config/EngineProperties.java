@@ -29,6 +29,10 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param slotBudget          平台可用 slot 上限；null 表示用集群实际可用量。
  *                            多团队共用集群时用它给平台留出边界
  * @param maxParallelismPerTask 单任务并行度上限（提交前校验，防止一个任务吃满集群）
+ * @param sourceTimeZone      源库服务器时区（如 {@code Asia/Shanghai}、{@code GMT+08:00}）。
+ *                            留空表示**提交时从源库探测**；显式配置则不再探测。
+ *                            必须与 MySQL 服务器一致：Debezium 会强校验，不一致时作业
+ *                            启动即失败并无限重启（现场 2026-12-03 事故根因）
  */
 @ConfigurationProperties(prefix = "dataark.engine")
 public record EngineProperties(
@@ -47,7 +51,8 @@ public record EngineProperties(
         Boolean queueEnabled,
         Integer queueIntervalSeconds,
         Integer slotBudget,
-        Integer maxParallelismPerTask) {
+        Integer maxParallelismPerTask,
+        String sourceTimeZone) {
 
     public EngineProperties {
         jars = jars == null ? List.of() : List.copyOf(jars);
@@ -112,6 +117,22 @@ public record EngineProperties(
 
     public int submitTimeout() {
         return submitTimeoutSeconds == null || submitTimeoutSeconds <= 0 ? 180 : submitTimeoutSeconds;
+    }
+
+    /**
+     * 显式配置的源库时区；未配置返回 {@code null}，表示提交时应去源库探测。
+     *
+     * <p>语义刻意区分“没配”和“配了 UTC”：前者允许平台自动发现真实时区，
+     * 后者代表运维明确知道源库是 UTC，必须尊重（不再连接源库，提交更快也更确定）。
+     */
+    public String sourceTimeZoneOrNull() {
+        return notBlank(sourceTimeZone) ? sourceTimeZone.trim() : null;
+    }
+
+    /** 预览/探测失败时使用的兜底时区：未配置按 UTC（与历史行为一致）。 */
+    public String sourceTimeZoneOrDefault() {
+        String configured = sourceTimeZoneOrNull();
+        return configured == null ? "UTC" : configured;
     }
 
     private static boolean notBlank(String value) {

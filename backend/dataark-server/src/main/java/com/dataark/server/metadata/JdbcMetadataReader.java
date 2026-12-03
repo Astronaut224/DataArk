@@ -16,6 +16,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
@@ -227,8 +228,114 @@ public class JdbcMetadataReader implements MetadataReader {
         }
     }
 
-    private <T> T withConnection(ConnectionTarget target, JdbcWork<T> work) {
-        String url = JdbcUrls.build(target.host(), target.port(), target.database(), properties);
+    /**
+     * 单列区间：{@code SELECT MIN(col), MAX(col)}。
+     *
+     * <p>为什么在这里做：补数/核对的区间是左闭右开，人工填 MAX 会漏最后一行；
+     * 让平台代跑一次只读聚合，既避免用户连库写 SQL，也保证建议值与谓词语义一致。
+     */
+    @Override
+    public TableBounds bounds(ConnectionTarget target, String table, String column) {
+        SqlIdentifiers.requireIdentifier(table, "表名");
+        SqlIdentifiers.requireIdentifier(column, "列名");
+        return withConnection(target, connection -> {
+            String dataType = readColumnDataType(connection, target.database(), table, column);
+            String kind = kindOf(dataType);
+
+            String sql = "SELECT MIN(`" + column + "`) AS min_value, MAX(`" + column + "`) AS max_value"
+                    + " FROM `" + target.database() + "`.`" + table + "`";
+            String min;
+            String max;
+            try (Statement statement = connection.createStatement()) {
+                statement.setQueryTimeout(queryTimeoutSeconds());
+                try (ResultSet rs = statement.executeQuery(sql)) {
+                    if (!rs.next()) {
+                        throw ApiException.badRequest("查询区间失败：" + table);
+                    }
+                    min = rs.getString("min_value");
+                    max = rs.getString("max_value");
+                }
+            }
+            if (min == null && max == null) {
+                throw ApiException.badRequest("表 " + table + " 没有数据，无法给出区间");
+            }
+
+            String suggestedStart = null;
+            String suggestedEnd = null;
+            if ("NUMBER".equals(kind)) {
+                String[] range = BoundSuggestions.numeric(min, max);
+                if (range != null) {
+                    suggestedStart = range[0];
+                    suggestedEnd = range[1];
+                }
+            } else if ("TIME".equals(kind)) {
+                String[] range = BoundSuggestions.time(min, max);
+                if (range != null) {
+                    suggestedStart = range[0];
+                    suggestedEnd = range[1];
+                }
+            }
+            return new TableBounds(table, column, kind, min, max, suggestedStart, suggestedEnd,
+                    readRowEstimate(connection, target.database(), table));
+        });
+    }
+
+    /** 由 MySQL 列类型判定区间类型：数字 / 时间 / 其他（其他不给建议值，只回原始 MIN/MAX）。 */
+    static String kindOf(String dataType) {
+        String base = dataType == null ? "" : dataType.toLowerCase(Locale.ROOT).trim();
+        int paren = base.indexOf('(');
+        if (paren > 0) {
+            base = base.substring(0, paren).trim();
+        }
+        if (base.endsWith("unsigned")) {
+            base = base.substring(0, base.length() - "unsigned".length()).trim();
+        }
+        return switch (base) {
+            case "tinyint", "smallint", "mediumint", "int", "integer", "bigint",
+                 "decimal", "numeric", "float", "double", "real" -> "NUMBER";
+            case "date", "datetime", "timestamp" -> "TIME";
+            default -> "OTHER";
+        };
+    }
+
+    private String readColumnDataType(Connection connection, String database, String table, String column)
+            throws SQLException {
+        String sql = """
+                SELECT data_type
+                  FROM information_schema.columns
+                 WHERE table_schema = ? AND table_name = ? AND column_name = ?
+                """;
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setQueryTimeout(queryTimeoutSeconds());
+            statement.setString(1, database);
+            statement.setString(2, table);
+            statement.setString(3, column);
+            try (ResultSet rs = statement.executeQuery()) {
+                if (!rs.next()) {
+                    throw ApiException.notFound("列不存在：" + table + "." + column);
+                }
+                return rs.getString(1);
+            }
+        }
+    }
+
+    private Long readRowEstimate(Connection connection, String database, String table) throws SQLException {
+        String sql = "SELECT table_rows FROM information_schema.tables WHERE table_schema = ? AND table_name = ?";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setQueryTimeout(queryTimeoutSeconds());
+            statement.setString(1, database);
+            statement.setString(2, table);
+            try (ResultSet rs = statement.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                long rows = rs.getLong(1);
+                return rs.wasNull() ? null : rows;
+            }
+        }
+    }
+
+    private <T> T withConnection(ConnectionTarget target, JdbcWork<T> work) {        String url = JdbcUrls.build(target.host(), target.port(), target.database(), properties);
         Properties connectionProperties = new Properties();
         connectionProperties.setProperty("user", target.username());
         connectionProperties.setProperty("password", target.password());

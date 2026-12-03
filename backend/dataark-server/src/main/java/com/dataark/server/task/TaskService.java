@@ -60,6 +60,7 @@ public class TaskService {
     private final ObjectMapper objectMapper;
     private final AuditLogRepository auditLogRepository;
     private final TaskProperties taskProperties;
+    private final com.dataark.server.config.EngineProperties engineProperties;
 
     /** server-id 分配空间：从 5400 起，每任务占 {@link #SERVER_ID_STEP} 个号，共 1000 个区间。 */
     static final int SERVER_ID_BASE = 5400;
@@ -77,13 +78,15 @@ public class TaskService {
             TaskSpecAssembler assembler,
             ObjectMapper objectMapper,
             AuditLogRepository auditLogRepository,
-            TaskProperties taskProperties) {
+            TaskProperties taskProperties,
+            com.dataark.server.config.EngineProperties engineProperties) {
         this.taskRepository = taskRepository;
         this.datasourceRepository = datasourceRepository;
         this.assembler = assembler;
         this.objectMapper = objectMapper;
         this.auditLogRepository = auditLogRepository;
         this.taskProperties = taskProperties;
+        this.engineProperties = engineProperties;
     }
 
     // ------------------------------------------------------------------ 写
@@ -537,7 +540,10 @@ public class TaskService {
                     source,
                     sink,
                     TaskSpecAssembler.PREVIEW_PASSWORD,
-                    TaskSpecAssembler.PREVIEW_PASSWORD);
+                    TaskSpecAssembler.PREVIEW_PASSWORD,
+                    // 预览不连源库（密码是占位符），只能给配置值/UTC；
+                    // 真正提交时会从源库探测真实偏移，见 TaskRunService#resolveSourceTimeZone
+                    engineProperties.sourceTimeZoneOrDefault());
             try {
                 TaskSpecValidator.validate(spec);
                 yamlPreview = FlinkCdcYamlGenerator.generateRedacted(spec);

@@ -67,6 +67,45 @@ class DataSourceApiTest {
     }
 
     @Test
+    @DisplayName("源库时区：创建时保存、响应可见；编辑时清空表示回退自动探测")
+    void storesAndClearsTimeZone() throws Exception {
+        Map<String, Object> payload = mysqlPayload(uniqueName(), 3306);
+        payload.put("timeZone", "GMT+08:00");
+
+        MvcResult created = mockMvc.perform(post("/api/v1/datasources")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(payload)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.timeZone").value("GMT+08:00"))
+                .andReturn();
+        String id = objectMapper.readTree(created.getResponse().getContentAsString())
+                .path("data").path("id").asText();
+
+        Map<String, Object> update = mysqlPayload(uniqueName(), 3306);
+        update.put("timeZone", "");
+        mockMvc.perform(put("/api/v1/datasources/" + id)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(update)))
+                .andExpect(status().isOk())
+                // 全局 Jackson 配置是 non_null：清空后该字段直接不出现
+                .andExpect(jsonPath("$.data.timeZone").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("源库时区：拒绝 CST 这类有歧义的缩写（保存时就 400，而不是提交后才崩）")
+    void rejectsAmbiguousTimeZone() throws Exception {
+        Map<String, Object> payload = mysqlPayload(uniqueName(), 3306);
+        payload.put("timeZone", "CST");
+
+        mockMvc.perform(post("/api/v1/datasources")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(payload)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("时区")));
+    }
+
+    @Test
     @DisplayName("列表接口不返回任何密码或密文字段")
     void listNeverExposesSecrets() throws Exception {
         createMysql(uniqueName(), 3306);

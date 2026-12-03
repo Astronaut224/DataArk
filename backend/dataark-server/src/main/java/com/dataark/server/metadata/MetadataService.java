@@ -49,6 +49,17 @@ public class MetadataService {
     }
 
     /**
+     * 单列取值区间（补数/核对一键填充）。
+     *
+     * <p>表名与列名都过白名单；只执行固定聚合 SQL。
+     */
+    public TableBounds bounds(String datasourceId, String table, String column) {
+        String safeTable = requireTable(table);
+        String safeColumn = requireColumn(column);
+        return reader.bounds(resolveTarget(datasourceId), safeTable, safeColumn);
+    }
+
+    /**
      * 用调用方已解密好的连接信息读表结构（B22 核对用）。
      *
      * <p>为什么不复用 {@link #readTable(String, String)}：核对侧已经持有
@@ -77,6 +88,14 @@ public class MetadataService {
     private String requireTable(String table) {
         try {
             return SqlIdentifiers.requireIdentifier(table, "表名");
+        } catch (IllegalArgumentException e) {
+            throw ApiException.badRequest(e.getMessage());
+        }
+    }
+
+    private String requireColumn(String column) {
+        try {
+            return SqlIdentifiers.requireIdentifier(column, "列名");
         } catch (IllegalArgumentException e) {
             throw ApiException.badRequest(e.getMessage());
         }

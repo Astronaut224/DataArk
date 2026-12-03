@@ -139,7 +139,7 @@ public class RunRepository {
                 UPDATE sync_task_run
                    SET job_id = ?, status = ?, parallelism = ?, queue_seq = ?, savepoint_path = ?,
                        savepoint_trigger_id = ?, message = ?,
-                       started_at = ?, ended_at = ?, updated_at = ?
+                       started_at = ?, ended_at = ?, updated_at = ?, flink_state = ?
                  WHERE id = ?
                 """,
                 run.jobId(),
@@ -152,6 +152,7 @@ public class RunRepository {
                 nullableInstant(run.startedAt()),
                 nullableInstant(run.endedAt()),
                 run.updatedAt().toString(),
+                run.flinkState(),
                 run.id());
     }
 
@@ -251,7 +252,8 @@ public class RunRepository {
     private static final String SELECT = """
             SELECT id, task_id, task_version, job_id, status, trigger, parallelism, queue_seq,
                    savepoint_path,
-                   savepoint_trigger_id, message, created_at, started_at, ended_at, updated_at
+                   savepoint_trigger_id, message, created_at, started_at, ended_at, updated_at,
+                   flink_state
               FROM sync_task_run
             """;
 
@@ -271,7 +273,8 @@ public class RunRepository {
                 Instant.parse(rs.getString("created_at")),
                 instantOrNull(rs.getString("started_at")),
                 instantOrNull(rs.getString("ended_at")),
-                Instant.parse(rs.getString("updated_at")));
+                Instant.parse(rs.getString("updated_at")),
+                rs.getString("flink_state"));
     }
 
     private static String nullableInstant(Instant value) {

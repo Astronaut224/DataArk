@@ -41,6 +41,12 @@ class RunStatusMappingTest {
     }
 
     @Test
+    @DisplayName("Flink RESTARTING 仍记作 RUNNING（原始状态另存 flink_state，供页面标「重启中」）")
+    void restartingMapsToRunningButKeepsRawState() {
+        assertThat(TaskRunService.map("RESTARTING", RunStatus.RUNNING)).isEqualTo(RunStatus.RUNNING);
+    }
+
+    @Test
     @DisplayName("启动阶段各种状态都算 RUNNING")
     void startupStatesMapToRunning() {
         for (String state : new String[] {"CREATED", "INITIALIZING", "RUNNING", "RECONCILING"}) {

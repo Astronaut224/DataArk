@@ -34,7 +34,8 @@ class CliCdcEngineClientTest {
                 true,
                 20,
                 null,
-                64);
+                64,
+                null);
     }
 
     @Test
@@ -98,7 +99,7 @@ class CliCdcEngineClientTest {
     @Test
     @DisplayName("未配置引擎时 configured=false，调用会被拒绝")
     void reportsUnconfigured() {
-        EngineProperties empty = new EngineProperties(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        EngineProperties empty = new EngineProperties(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         CliCdcEngineClient client = new CliCdcEngineClient(empty);
 
         assertThat(client.configured()).isFalse();
