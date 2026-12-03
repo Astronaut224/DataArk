@@ -1,0 +1,791 @@
+package com.dataark.server.task;
+
+import com.dataark.engine.pipeline.FlinkCdcYamlGenerator;
+import com.dataark.engine.spec.TaskSpec;
+import com.dataark.engine.spec.TaskSpecException;
+import com.dataark.engine.spec.TaskSpecValidator;
+import com.dataark.server.common.api.ApiException;
+import com.dataark.server.common.audit.ActorContext;
+import com.dataark.server.common.audit.AuditLogRepository;
+import com.dataark.server.datasource.DataSourceRecord;
+import com.dataark.server.datasource.DataSourceRepository;
+import com.dataark.server.datasource.DataSourceType;
+import com.dataark.server.metadata.SqlIdentifiers;
+import com.dataark.server.task.dto.ColumnMappingRequest;
+import com.dataark.server.task.dto.SaveTaskRequest;
+import com.dataark.server.task.dto.TableRouteRequest;
+import com.dataark.server.task.dto.TaskValidationResult;
+import com.dataark.server.task.dto.TaskVersionView;
+import com.dataark.server.task.dto.TaskView;
+import com.dataark.server.task.spec.ColumnMapping;
+import com.dataark.server.task.spec.TableRouteSpec;
+import com.dataark.server.task.spec.TaskSpecDocument;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 任务编排服务（T005）。
+ *
+ * <p>核心约束：
+ * <ul>
+ *   <li><b>版本不可变</b>：每次修改追加一条 {@code sync_task_version}，旧版本永不更新
+ *       （数据库层还有 BEFORE UPDATE 触发器兜底）；</li>
+ *   <li><b>一次返回全部问题</b>：校验复用引擎 {@code TaskSpecValidator}，避免「改一个报一个」；</li>
+ *   <li><b>快照不含凭据</b>：{@code spec_json} 只存数据源 ID，密码在提交时解密；</li>
+ *   <li><b>预览必脱敏</b>：任何返回给前端的 YAML 都由 {@code generateRedacted} 生成。</li>
+ * </ul>
+ */
+@Service
+public class TaskService {
+
+    private static final int DEFAULT_PARALLELISM = 1;
+    private static final String DEFAULT_SCHEMA_BEHAVIOR = "lenient";
+
+    private final TaskRepository taskRepository;
+    private final DataSourceRepository datasourceRepository;
+    private final TaskSpecAssembler assembler;
+    private final ObjectMapper objectMapper;
+    private final AuditLogRepository auditLogRepository;
+    private final TaskProperties taskProperties;
+
+    /** server-id 分配空间：从 5400 起，每任务占 {@link #SERVER_ID_STEP} 个号，共 1000 个区间。 */
+    static final int SERVER_ID_BASE = 5400;
+    static final int SERVER_ID_STEP = 10;
+    static final int SERVER_ID_SLOTS = 1000;
+    /** 一个区间内用掉 5 个 server-id（5400-5404），与 T005 一致。 */
+    static final int SERVER_ID_SPAN = 4;
+    /** MySQL server_id 上限（32 位无符号）。 */
+    static final long SERVER_ID_MAX = 4_294_967_295L;
+    private static final String SERVER_ID_PATTERN = "\\d{1,10}(-\\d{1,10})?";
+
+    public TaskService(
+            TaskRepository taskRepository,
+            DataSourceRepository datasourceRepository,
+            TaskSpecAssembler assembler,
+            ObjectMapper objectMapper,
+            AuditLogRepository auditLogRepository,
+            TaskProperties taskProperties) {
+        this.taskRepository = taskRepository;
+        this.datasourceRepository = datasourceRepository;
+        this.assembler = assembler;
+        this.objectMapper = objectMapper;
+        this.auditLogRepository = auditLogRepository;
+        this.taskProperties = taskProperties;
+    }
+
+    // ------------------------------------------------------------------ 写
+
+    @Transactional
+    public TaskView create(SaveTaskRequest request) {
+        Validated validated = validate(request, null, null, true);
+        if (!validated.problems().isEmpty()) {
+            throw ApiException.badRequest(String.join("；", validated.problems()));
+        }
+
+        String id = "task_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        Instant now = Instant.now();
+        TaskRecord task = new TaskRecord(
+                id,
+                request.name().trim(),
+                blankToNull(request.description()),
+                request.sourceDatasourceId(),
+                request.sinkDatasourceId(),
+                TaskStatus.DISABLED,
+                1,
+                validated.document().parallelism(),
+                validated.document().schemaChangeBehavior(),
+                validated.document().serverId(),
+                now,
+                now);
+        taskRepository.insert(task);
+        TaskVersionRecord version = versionRecord(id, 1, validated.document(), validated.yamlPreview(), now);
+        taskRepository.insertVersion(version);
+        // 任务是最核心的业务对象，创建/修改/删除必须可追溯（B41 补记）。
+        // 与业务写入同一事务：回滚了就不该留下「已创建」的审计。
+        auditLogRepository.record("TASK_CREATE", "task", id,
+                "name=" + task.name() + ",version=" + version.version()
+                        + sharedWriteAuditSuffix(validated.document(), id));
+        return toView(task, version, validated.source(), validated.sink(),
+                conflictWarnings(validated.document(), id));
+    }
+
+    /** 修改 = 追加新版本；旧版本保持不变。 */
+    @Transactional
+    public TaskView update(String id, SaveTaskRequest request) {
+        TaskRecord existing = taskRepository.findById(id)
+                .orElseThrow(() -> ApiException.notFound("任务不存在: " + id));
+
+        Validated validated = validate(request, id, existing.serverId(), true);
+        if (!validated.problems().isEmpty()) {
+            throw ApiException.badRequest(String.join("；", validated.problems()));
+        }
+
+        int nextVersion = existing.currentVersion() + 1;
+        Instant now = Instant.now();
+        TaskRecord updated = new TaskRecord(
+                existing.id(),
+                request.name().trim(),
+                blankToNull(request.description()),
+                request.sourceDatasourceId(),
+                request.sinkDatasourceId(),
+                existing.status(),
+                nextVersion,
+                validated.document().parallelism(),
+                validated.document().schemaChangeBehavior(),
+                validated.document().serverId(),
+                existing.createdAt(),
+                now);
+        taskRepository.update(updated);
+        TaskVersionRecord version = versionRecord(id, nextVersion, validated.document(), validated.yamlPreview(), now);
+        taskRepository.insertVersion(version);
+        auditLogRepository.record("TASK_UPDATE", "task", id,
+                "name=" + updated.name() + ",version=" + nextVersion
+                        + ",previous=" + existing.currentVersion()
+                        + sharedWriteAuditSuffix(validated.document(), id));
+        return toView(updated, version, validated.source(), validated.sink());
+    }
+
+    @Transactional
+    public void delete(String id) {
+        TaskRecord existing = taskRepository.findById(id)
+                .orElseThrow(() -> ApiException.notFound("任务不存在: " + id));
+        if (!taskRepository.delete(id)) {
+            throw ApiException.notFound("任务不存在: " + id);
+        }
+        // 删除是不可逆动作，审计里必须留下「谁删了哪个任务」（名字也记下来，
+        // 否则任务行没了就只剩一个不可读的 id）
+        auditLogRepository.record("TASK_DELETE", "task", id,
+                "name=" + existing.name() + ",version=" + existing.currentVersion());
+    }
+
+    // ------------------------------------------------------------------ 读
+
+    /**
+     * 任务列表（B08：查询数与任务数无关）。
+     *
+     * <p>原来是 1 + 3N 次查询（每个任务各查版本、源库、目标库）。任务上百后列表明显变慢，
+     * 而且慢在"次数"上——单次查询都很快，瓶颈是往返。
+     *
+     * <p>现在固定 3 次：任务、所有任务的当前版本（join 一次取回）、涉及的数据源（按 id 批取）。
+     * 数据源通常几十个、任务上百，所以按 id 批量取而不是整表取出。
+     */
+    public List<TaskView> list() {
+        List<TaskRecord> tasks = taskRepository.findAll();
+        if (tasks.isEmpty()) {
+            return List.of();
+        }
+
+        Map<String, TaskVersionRecord> currentVersions = taskRepository.findCurrentVersions().stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        TaskVersionRecord::taskId, version -> version, (first, second) -> first));
+
+        Set<String> datasourceIds = new HashSet<>();
+        for (TaskRecord task : tasks) {
+            datasourceIds.add(task.sourceDatasourceId());
+            datasourceIds.add(task.sinkDatasourceId());
+        }
+        Map<String, DataSourceRecord> datasources = datasourceRepository.findByIds(datasourceIds).stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        DataSourceRecord::id, datasource -> datasource, (first, second) -> first));
+
+        return tasks.stream()
+                .map(task -> toView(task,
+                        currentVersions.get(task.id()),
+                        datasources.get(task.sourceDatasourceId()),
+                        datasources.get(task.sinkDatasourceId())))
+                .toList();
+    }
+
+    public TaskView get(String id) {
+        TaskRecord task = taskRepository.findById(id)
+                .orElseThrow(() -> ApiException.notFound("任务不存在: " + id));
+        TaskVersionRecord latest = taskRepository.findVersion(id, task.currentVersion()).orElse(null);
+        DataSourceRecord source = datasourceRepository.findById(task.sourceDatasourceId()).orElse(null);
+        DataSourceRecord sink = datasourceRepository.findById(task.sinkDatasourceId()).orElse(null);
+        return toView(task, latest, source, sink);
+    }
+
+    public List<TaskVersionView> versions(String id) {
+        requireTask(id);
+        return taskRepository.findVersions(id).stream().map(this::toVersionView).toList();
+    }
+
+    public TaskVersionView version(String id, int version) {
+        requireTask(id);
+        TaskVersionRecord record = taskRepository.findVersion(id, version)
+                .orElseThrow(() -> ApiException.notFound("版本不存在: v" + version));
+        return toVersionView(record);
+    }
+
+    /** 未落库的草稿试校验：用于前端「试校验」按钮，不产生版本。 */
+    public TaskValidationResult validateDraft(SaveTaskRequest request) {
+        Validated validated = validate(request, null, null, false);
+        return new TaskValidationResult(validated.problems().isEmpty(), validated.problems(),
+                validated.yamlPreview(), conflictWarnings(validated.document(), null));
+    }
+
+    /** 对已保存任务的当前版本重新校验（数据源可能已变更）。 */
+    public TaskValidationResult validateStored(String id) {
+        TaskRecord task = requireTask(id);
+        TaskVersionRecord latest = taskRepository.findVersion(id, task.currentVersion())
+                .orElseThrow(() -> ApiException.notFound("任务版本不存在: v" + task.currentVersion()));
+        TaskSpecDocument document = readDocument(latest);
+
+        SaveTaskRequest asRequest = new SaveTaskRequest(
+                task.name(),
+                task.description(),
+                document.sourceDatasourceId(),
+                document.sinkDatasourceId(),
+                document.routes().stream()
+                        .map(route -> new TableRouteRequest(
+                                route.sourceTable(),
+                                route.sinkTable(),
+                                route.columns().stream()
+                                        .map(column -> new ColumnMappingRequest(
+                                                column.sourceColumn(), column.sinkColumn()))
+                                        .toList()))
+                        .toList(),
+                document.parallelism(),
+                document.schemaChangeBehavior(),
+                document.serverId(),
+                document.sequenceColumn(),
+                document.partialColumnUpdate(),
+                document.sharedTableWriteAcknowledged());
+        Validated validated = validate(asRequest, id, document.serverId(), false);
+        return new TaskValidationResult(validated.problems().isEmpty(), validated.problems(),
+                validated.yamlPreview(), conflictWarnings(validated.document(), id));
+    }
+
+    /**
+     * 同表「部分列写入」的列重叠提示（ADR-0046）。
+     *
+     * <p>为什么需要它：部分列更新让"一个任务只写几列"成为常规做法，于是同一张目标表
+     * 可能被多个任务分别写不同列。**列不重叠是安全的，重叠则会互相覆盖**（后到者赢），
+     * 而平台不做跨任务的列级互斥——这种冲突在运行起来之后很难看出来。
+     *
+     * <p>判定规则：
+     * <ul>
+     *   <li>只比较**同一张目标表**（{@code db.table}）；</li>
+     *   <li>两边都是全列（空映射）→ 跳过：那是既有的"同表双写"限制，不属于列重叠；</li>
+     *   <li>一方全列、另一方部分列 → 也算重叠（全列任务会写掉对方的列），全列侧记为"全部列"；</li>
+     *   <li>两边都部分列 → 取目标列交集。</li>
+     * </ul>
+     *
+     * <p>这是**提示**不是错误：重叠有时是刻意的（例如切割同一业务实体的不同字段来源），
+     * 由用户判断。用 {@code findCurrentVersions()} 批量取，避免逐任务查询。
+     *
+     * @param excludeTaskId 更新时排除自己，避免"自己和自己冲突"
+     */
+    List<String> conflictWarnings(TaskSpecDocument document, String excludeTaskId) {
+        Map<String, List<String>> myTables = partialRoutesOf(document);
+        if (myTables.isEmpty()) {
+            return List.of();
+        }
+        Map<String, TaskRecord> tasksById = new LinkedHashMap<>();
+        for (TaskRecord task : taskRepository.findAll()) {
+            if (!task.id().equals(excludeTaskId)) {
+                tasksById.put(task.id(), task);
+            }
+        }
+        if (tasksById.isEmpty()) {
+            return List.of();
+        }
+        List<String> warnings = new ArrayList<>();
+        for (TaskVersionRecord version : taskRepository.findCurrentVersions()) {
+            TaskRecord other = tasksById.get(version.taskId());
+            if (other == null) {
+                continue;
+            }
+            TaskSpecDocument otherDocument = readDocument(version);
+            Map<String, List<String>> otherTables = partialRoutesOf(otherDocument);
+            for (Map.Entry<String, List<String>> mine : myTables.entrySet()) {
+                List<String> theirs = otherTables.get(mine.getKey());
+                if (theirs == null) {
+                    continue;
+                }
+                if (theirs.isEmpty() && mine.getValue().isEmpty()) {
+                    continue; // 两边都是全列：既有"同表双写"限制，不在此提示
+                }
+                List<String> overlap = overlapColumns(mine.getValue(), theirs);
+                if (overlap.isEmpty()) {
+                    continue;
+                }
+                warnings.add("任务「" + other.name() + "」也在写 " + mine.getKey()
+                        + "，重叠列：" + String.join(",", overlap)
+                        + "；两个任务都会覆盖这些列（后到者赢），请确认是否刻意如此");
+            }
+        }
+        return List.copyOf(warnings);
+    }
+
+    /**
+     * 审计后缀：把"确认接受重叠写入"这个动作连同重叠清单一起留痕。
+     *
+     * <p>为什么必须落审计：这是一个人为放行的风险决定，事后要能回答
+     * 「谁在什么时候、认可了和哪个任务在哪张表的哪些列上互相覆盖」。
+     */
+    private String sharedWriteAuditSuffix(TaskSpecDocument document, String excludeTaskId) {
+        if (!document.sharedTableWriteAcknowledged()) {
+            return "";
+        }
+        List<String> conflicts = conflictWarnings(document, excludeTaskId);
+        return ",sharedWriteAcknowledged=true,overlaps=" + (conflicts.isEmpty() ? "none"
+                : String.join(" | ", conflicts));
+    }
+
+    /** 路由 → 目标表 → 映射的目标列（空列表表示全列）。 */
+    private static Map<String, List<String>> partialRoutesOf(TaskSpecDocument document) {
+        Map<String, List<String>> tables = new LinkedHashMap<>();
+        if (document == null) {
+            return tables;
+        }
+        for (TableRouteSpec route : document.routes()) {
+            tables.put(route.sinkTable(), route.columns().stream()
+                    .map(ColumnMapping::sinkColumn)
+                    .toList());
+        }
+        return tables;
+    }
+
+    /** 两组目标列的重叠部分（忽略大小写）；任一方为空列表表示"全部列"。 */
+    private static List<String> overlapColumns(List<String> mine, List<String> theirs) {
+        if (mine.isEmpty()) {
+            return theirs.isEmpty() ? List.of() : theirs;
+        }
+        if (theirs.isEmpty()) {
+            return mine;
+        }
+        Set<String> theirsLower = new LinkedHashSet<>();
+        for (String column : theirs) {
+            theirsLower.add(column.toLowerCase(Locale.ROOT));
+        }
+        List<String> overlap = new ArrayList<>();
+        for (String column : mine) {
+            if (theirsLower.contains(column.toLowerCase(Locale.ROOT))) {
+                overlap.add(column);
+            }
+        }
+        return overlap;
+    }
+
+    // ------------------------------------------------------------------ 校验
+
+    private record Validated(
+            TaskSpecDocument document,
+            String yamlPreview,
+            List<String> problems,
+            DataSourceRecord source,
+            DataSourceRecord sink) {
+    }
+
+    private Validated validate(SaveTaskRequest request, String excludeTaskId, String existingServerId, boolean checkNameUnique) {
+        List<String> problems = new ArrayList<>();
+        String name = request.name() == null ? "" : request.name().trim();
+        if (checkNameUnique && taskRepository.existsByName(name, excludeTaskId)) {
+            problems.add("任务名称已存在：" + name);
+        }
+
+        DataSourceRecord source = datasourceRepository.findById(request.sourceDatasourceId()).orElse(null);
+        DataSourceRecord sink = datasourceRepository.findById(request.sinkDatasourceId()).orElse(null);
+
+        if (source == null) {
+            problems.add("源数据源不存在：" + request.sourceDatasourceId());
+        } else {
+            if (source.type() != DataSourceType.MYSQL) {
+                problems.add("源数据源必须是 MySQL，当前为 " + source.type());
+            }
+            if (isBlank(source.database())) {
+                problems.add("源数据源未配置库名，无法确定同步范围");
+            }
+            if (datasourceRepository.findSecret(source.id()).isEmpty()) {
+                problems.add("源数据源尚未保存密码，无法提交任务");
+            }
+        }
+        if (sink == null) {
+            problems.add("目标数据源不存在：" + request.sinkDatasourceId());
+        } else {
+            if (sink.type() != DataSourceType.DORIS) {
+                problems.add("目标数据源必须是 Doris，当前为 " + sink.type());
+            }
+            if (isBlank(sink.database())) {
+                problems.add("目标数据源未配置库名，无法确定写入库");
+            }
+            if (datasourceRepository.findSecret(sink.id()).isEmpty()) {
+                problems.add("目标数据源尚未保存密码，无法提交任务");
+            }
+        }
+
+        List<TableRouteSpec> routes = new ArrayList<>();
+        Set<String> seenSources = new HashSet<>();
+        for (TableRouteRequest request0 : request.tables() == null ? List.<TableRouteRequest>of() : request.tables()) {
+            String sourceTable = request0.sourceTable() == null ? "" : request0.sourceTable().trim();
+            String sinkTable = request0.sinkTable() == null ? "" : request0.sinkTable().trim();
+
+            if (!validQualifiedTable(sourceTable, "源表", problems)
+                    || !validQualifiedTable(sinkTable, "目标表", problems)) {
+                continue;
+            }
+            if (source != null && !isBlank(source.database()) && !sourceTable.startsWith(source.database() + ".")) {
+                problems.add("源表必须属于源数据源库 " + source.database() + "：" + sourceTable);
+            }
+            if (sink != null && !isBlank(sink.database()) && !sinkTable.startsWith(sink.database() + ".")) {
+                problems.add("目标表必须属于目标数据源库 " + sink.database() + "：" + sinkTable);
+            }
+            if (!seenSources.add(sourceTable)) {
+                problems.add("源表重复配置：" + sourceTable);
+            }
+
+            List<ColumnMapping> columns = new ArrayList<>();
+            Set<String> sourceColumns = new HashSet<>();
+            Set<String> sinkColumns = new HashSet<>();
+            for (ColumnMappingRequest columnRequest : request0.columns() == null
+                    ? List.<ColumnMappingRequest>of() : request0.columns()) {
+                String sourceColumn = columnRequest.sourceColumn() == null ? "" : columnRequest.sourceColumn().trim();
+                String sinkColumn = columnRequest.sinkColumn() == null ? "" : columnRequest.sinkColumn().trim();
+                boolean validSource = identifier(sourceColumn);
+                boolean validSink = identifier(sinkColumn);
+                if (!validSource) {
+                    problems.add("源列名不合法：" + sourceColumn);
+                }
+                if (!validSink) {
+                    problems.add("目标列名不合法：" + sinkColumn);
+                }
+                if (validSource && !sourceColumns.add(sourceColumn)) {
+                    problems.add("源列重复（" + sourceTable + "）：" + sourceColumn);
+                }
+                if (validSink && !sinkColumns.add(sinkColumn)) {
+                    problems.add("目标列重复（" + sourceTable + "）：" + sinkColumn);
+                }
+                if (validSource && validSink) {
+                    columns.add(new ColumnMapping(sourceColumn, sinkColumn));
+                }
+            }
+            routes.add(new TableRouteSpec(sourceTable, sinkTable, columns));
+        }
+
+        int parallelism = request.parallelism() == null ? DEFAULT_PARALLELISM : request.parallelism();
+        String behavior = isBlank(request.schemaChangeBehavior())
+                ? DEFAULT_SCHEMA_BEHAVIOR : request.schemaChangeBehavior().trim();
+        // 更新时 serverId 留空 = 保持原有分配（不能重新分配，否则每次编辑都会换区间）
+        String requestedServerId = isBlank(request.serverId()) && !isBlank(existingServerId)
+                ? existingServerId : request.serverId();
+        String serverId = resolveServerId(excludeTaskId, name, requestedServerId, problems);
+        String sequenceColumn = isBlank(request.sequenceColumn()) ? null : request.sequenceColumn().trim();
+        if (sequenceColumn != null && !sequenceColumn.matches("[A-Za-z0-9_$]{1,64}")) {
+            problems.add("sequenceColumn 只允许字母、数字、下划线、$，长度 1-64：" + sequenceColumn);
+        }
+
+        boolean partialColumnUpdate = Boolean.TRUE.equals(request.partialColumnUpdate());
+        boolean sharedWriteAcknowledged = Boolean.TRUE.equals(request.sharedTableWriteAcknowledged());
+        if (partialColumnUpdate && routes.stream().allMatch(route -> route.columns().isEmpty())) {
+            // 全列直通时"部分列更新"没有意义：写的就是全部列
+            problems.add("没有字段映射（全列直通）时不需要开启部分列更新");
+        }
+        if (partialColumnUpdate && routes.size() > 1) {
+            // Stream Load 的 columns 头是作业级单值，多表各有不同列时无法表达
+            problems.add("部分列更新目前只支持单表任务（多张表需要不同的 columns 头，作业级只能设一个）；"
+                    + "请拆成多个任务，或改为全列同步");
+        }
+
+        TaskSpecDocument document = new TaskSpecDocument(
+                request.sourceDatasourceId(),
+                request.sinkDatasourceId(),
+                routes.stream().map(TableRouteSpec::sourceTable).distinct().toList(),
+                routes,
+                parallelism,
+                behavior,
+                serverId,
+                sequenceColumn,
+                partialColumnUpdate,
+                sharedWriteAcknowledged);
+
+        // 同表写入重叠：未显式确认就拒绝保存（ADR-0047）。
+        // 严格模式（dataark.task.allow-shared-write=false）下即使确认也拒绝，等于强制列级互斥。
+        List<String> conflicts = document.routes().isEmpty()
+                ? List.of()
+                : conflictWarnings(document, excludeTaskId);
+        if (!conflicts.isEmpty()) {
+            if (!taskProperties.sharedWriteAllowed()) {
+                problems.add("严格模式（dataark.task.allow-shared-write=false）不允许同表写入重叠："
+                        + String.join("；", conflicts));
+            } else if (!sharedWriteAcknowledged) {
+                problems.add("存在同表写入重叠，请确认后再保存（勾选「我确认接受重叠写入」）："
+                        + String.join("；", conflicts));
+            }
+            // 已确认且允许：保留为提示，不阻断
+        }
+
+        String yamlPreview = null;
+        if (source != null && sink != null && !routes.isEmpty()) {
+            TaskSpec spec = assembler.assemble(
+                    name,
+                    serverId,
+                    document,
+                    source,
+                    sink,
+                    TaskSpecAssembler.PREVIEW_PASSWORD,
+                    TaskSpecAssembler.PREVIEW_PASSWORD);
+            try {
+                TaskSpecValidator.validate(spec);
+                yamlPreview = FlinkCdcYamlGenerator.generateRedacted(spec);
+            } catch (TaskSpecException e) {
+                problems.addAll(e.problems());
+            }
+        }
+
+        return new Validated(document, yamlPreview, List.copyOf(problems), source, sink);
+    }
+
+    private static boolean validQualifiedTable(String value, String label, List<String> problems) {
+        try {
+            SqlIdentifiers.requireQualifiedTable(value, label);
+            return true;
+        } catch (IllegalArgumentException e) {
+            problems.add(e.getMessage());
+            return false;
+        }
+    }
+
+    private static boolean identifier(String value) {
+        return value != null && value.matches("[A-Za-z0-9_$]{1,64}");
+    }
+
+    /**
+     * 由任务名派生 server-id 区间：同一集群内多任务不冲突，且同任务重复创建结果稳定。
+     * 生产环境应由 DBA 规划区间（T006 提供显式配置与冲突检测）。
+     */
+    static String deriveServerId(String name) {
+        int base = SERVER_ID_BASE + Math.floorMod(name == null ? 0 : name.hashCode(), SERVER_ID_SLOTS) * SERVER_ID_STEP;
+        return base + "-" + (base + SERVER_ID_SPAN);
+    }
+
+    /**
+     * 解析 server-id（B06 的核心）。
+     *
+     * <p>规则：
+     * <ol>
+     *   <li>显式给出：校验格式 → 查占用（排除自己）→ 被占则报冲突（指明占用任务）；</li>
+     *   <li>留空：按任务名派生一个起点，被占则按 {@link #SERVER_ID_STEP} 递增探测，直到找到空位；</li>
+     *   <li>探测 1000 个区间仍无空位 → 明确报错，提示显式指定或清理旧任务。</li>
+     * </ol>
+     *
+     * <p>注意：这里只做「尽力而为」的检查，**最终唯一性由数据库唯一索引保证**
+     * （并发创建同名/同区间任务时，后者会插入失败）。
+     *
+     * <p>校验失败时把问题写进 {@code problems} 并返回一个占位值，让「一次报全部问题」的
+     * 体验保持一致（其它问题不会被这个错误挡住）。
+     */
+    String resolveServerId(String taskId, String name, String requested, List<String> problems) {
+        if (!isBlank(requested)) {
+            String value = requested.trim();
+            String formatProblem = checkServerIdFormat(value);
+            if (formatProblem != null) {
+                problems.add(formatProblem);
+                return value;
+            }
+            var owner = taskRepository.findByServerId(value)
+                    .filter(task -> taskId == null || !task.id().equals(taskId));
+            if (owner.isPresent()) {
+                problems.add("serverId " + value + " 已被任务「" + owner.get().name()
+                        + "」占用，请换一个区间（可用 GET /api/v1/tasks/server-ids 查看占用情况）");
+            }
+            return value;
+        }
+        String candidate = deriveServerId(name);
+        for (int attempt = 0; attempt < SERVER_ID_SLOTS; attempt++) {
+            String value = attempt == 0 ? candidate : shiftServerId(candidate, attempt * SERVER_ID_STEP);
+            if (!isServerIdTaken(value, taskId)) {
+                return value;
+            }
+        }
+        problems.add("server-id 区间已用尽（从 " + SERVER_ID_BASE + " 起共 " + SERVER_ID_SLOTS
+                + " 个区间），请显式指定 serverId 或清理不再使用的任务");
+        return candidate;
+    }
+
+    /** 格式校验：{@code 12345} 或 {@code 12345-12349}，数字在 MySQL 允许范围内。 */
+    static String checkServerIdFormat(String value) {
+        if (value == null || !value.matches(SERVER_ID_PATTERN)) {
+            return "serverId 只允许「数字」或「数字-数字」，例如 5400-5404";
+        }
+        String[] parts = value.split("-");
+        long start = parseServerIdNumber(parts[0]);
+        long end = parts.length > 1 ? parseServerIdNumber(parts[1]) : start;
+        if (start <= 0 || end <= 0 || start > SERVER_ID_MAX || end > SERVER_ID_MAX) {
+            return "serverId 必须在 1-" + SERVER_ID_MAX + " 之间";
+        }
+        if (start > end) {
+            return "serverId 区间起点不能大于终点：" + value;
+        }
+        return null;
+    }
+
+    private static long parseServerIdNumber(String value) {
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private static String shiftServerId(String value, int delta) {
+        String[] parts = value.split("-");
+        long start = parseServerIdNumber(parts[0]) + delta;
+        long end = parts.length > 1 ? parseServerIdNumber(parts[1]) + delta : start;
+        // 超出上界回绕到起点，形成一个环形探测空间
+        long span = (long) SERVER_ID_SLOTS * SERVER_ID_STEP;
+        while (start > SERVER_ID_BASE + span) {
+            start -= span;
+            end -= span;
+        }
+        return end == start ? String.valueOf(start) : start + "-" + end;
+    }
+
+    private boolean isServerIdTaken(String serverId, String taskId) {
+        return taskRepository.findByServerId(serverId)
+                .filter(owner -> taskId == null || !owner.id().equals(taskId))
+                .isPresent();
+    }
+
+    /** 已占用的 server-id 清单（界面提示与排障用）。 */
+    public List<ServerIdAssignment> serverIdAssignments() {
+        return taskRepository.findAll().stream()
+                .filter(task -> !isBlank(task.serverId()))
+                .map(task -> new ServerIdAssignment(task.id(), task.name(), task.serverId()))
+                .toList();
+    }
+
+    /** server-id 占用信息。 */
+    public record ServerIdAssignment(String taskId, String taskName, String serverId) {
+    }
+
+    // ------------------------------------------------------------------ 映射
+
+    private TaskVersionRecord versionRecord(
+            String taskId, int version, TaskSpecDocument document, String yamlPreview, Instant now) {
+        String specJson = writeDocument(document);
+        return new TaskVersionRecord(
+                "tv_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16),
+                taskId,
+                version,
+                specJson,
+                TaskRepository.checksumOf(specJson),
+                yamlPreview,
+                now,
+                // 版本快照的 created_by 记真实操作者（B41）：界面上的「操作者」列一直存在，
+                // 之前固定 system 等于对用户撒谎。
+                ActorContext.current());
+    }
+
+    private String writeDocument(TaskSpecDocument document) {
+        try {
+            return objectMapper.writeValueAsString(document);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("任务快照序列化失败", e);
+        }
+    }
+
+    private TaskSpecDocument readDocument(TaskVersionRecord record) {
+        try {
+            return objectMapper.readValue(record.specJson(), TaskSpecDocument.class);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("任务快照反序列化失败: v" + record.version(), e);
+        }
+    }
+
+    /** 供运行服务复用：任务不存在即 404。 */
+    public TaskRecord require(String id) {
+        return requireTask(id);
+    }
+
+    /** 指定版本的任务快照：排队中的 run 必须按它入队时的版本提交，避免用到编辑后的新配置。 */
+    public TaskSpecDocument documentOfVersion(String taskId, int version) {
+        TaskVersionRecord record = taskRepository.findVersion(taskId, version)
+                .orElseThrow(() -> ApiException.notFound("任务版本不存在: v" + version));
+        return readDocument(record);
+    }
+
+    /** 当前版本的任务快照（不含凭据）。 */
+    public TaskSpecDocument currentDocument(String id) {
+        TaskRecord task = requireTask(id);
+        TaskVersionRecord latest = taskRepository.findVersion(id, task.currentVersion())
+                .orElseThrow(() -> ApiException.notFound("任务版本不存在: v" + task.currentVersion()));
+        return readDocument(latest);
+    }
+
+    private TaskRecord requireTask(String id) {
+        return taskRepository.findById(id).orElseThrow(() -> ApiException.notFound("任务不存在: " + id));
+    }
+
+    private TaskView toView(
+            TaskRecord task, TaskVersionRecord latest, DataSourceRecord source, DataSourceRecord sink) {
+        return toView(task, latest, source, sink, List.of());
+    }
+
+    private TaskView toView(
+            TaskRecord task, TaskVersionRecord latest, DataSourceRecord source, DataSourceRecord sink,
+            List<String> warnings) {
+        TaskSpecDocument document = latest == null ? null : readDocument(latest);
+        return new TaskView(
+                task.id(),
+                task.name(),
+                task.description(),
+                source == null ? null : new TaskView.DatasourceRef(
+                        source.id(), source.name(), source.type().name(), source.database()),
+                sink == null ? null : new TaskView.DatasourceRef(
+                        sink.id(), sink.name(), sink.type().name(), sink.database()),
+                task.status().name(),
+                task.currentVersion(),
+                task.parallelism(),
+                task.schemaChangeBehavior(),
+                task.serverId(),
+                document == null ? null : document.sequenceColumn(),
+                document != null && document.partialColumnUpdate(),
+                document != null && document.sharedTableWriteAcknowledged(),
+                document == null ? List.of() : document.routes(),
+                warnings,
+                latest == null ? null : latest.checksum(),
+                task.createdAt(),
+                task.updatedAt());
+    }
+
+    private TaskVersionView toVersionView(TaskVersionRecord record) {
+        TaskSpecDocument document = readDocument(record);
+        return new TaskVersionView(
+                record.version(),
+                record.checksum(),
+                record.createdAt(),
+                record.createdBy(),
+                document.parallelism(),
+                document.schemaChangeBehavior(),
+                document.serverId(),
+                document.sequenceColumn(),
+                document.routes(),
+                record.yamlPreview());
+    }
+
+    private static String blankToNull(String value) {
+        return isBlank(value) ? null : value.trim();
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    static Optional<String> nonBlank(String value) {
+        return isBlank(value) ? Optional.empty() : Optional.of(value.trim());
+    }
+}

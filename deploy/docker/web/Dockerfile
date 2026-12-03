@@ -1,0 +1,33 @@
+# 载数方舟前端镜像（dataark-web：Nginx 托管静态产物 + 同源反代 /api）
+#
+# 构建上下文必须为仓库根目录：
+#   docker build -f deploy/docker/web/Dockerfile -t dataark/dataark-web:0.2.0 .
+#
+# 说明：
+#   * 容器内构建只依赖 frontend/ 目录；pnpm 版本由 package.json#packageManager 固定；
+#   * 使用 BuildKit 缓存挂载保存 pnpm store，重复构建不必重新下载依赖；
+#   * 锁文件必须一并复制，保证与本地/CI 一致。
+
+FROM node:22-alpine AS build
+
+WORKDIR /app
+
+RUN corepack enable
+
+COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile
+
+COPY frontend/ ./
+RUN pnpm build
+
+FROM nginx:1.27-alpine
+
+LABEL org.opencontainers.image.title="dataark-web" \
+      org.opencontainers.image.description="载数方舟（DataArk）Web 管理端" \
+      org.opencontainers.image.version="0.2.0"
+
+COPY deploy/docker/web/nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /app/dist /usr/share/nginx/html
+
+EXPOSE 80

@@ -1,0 +1,129 @@
+package com.dataark.engine.pipeline;
+
+import com.dataark.engine.spec.DorisSink;
+import com.dataark.engine.spec.ColumnProjection;
+import com.dataark.engine.spec.MySqlSource;
+import com.dataark.engine.spec.TableRoute;
+import com.dataark.engine.spec.TableTransform;
+import com.dataark.engine.spec.TaskSpec;
+import com.dataark.engine.spec.TaskSpecValidator;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 把 TaskSpec 渲染为 Flink CDC 3.x 的 pipeline YAML。
+ *
+ * <p>输出是**确定性的**（同一 TaskSpec 生成同一份文本），便于审计与复现；不写时间戳、不写随机量。
+ *
+ * <p>安全：生成的文本包含明文密码，只允许写入受限临时文件或直接交给 CLI；
+ * 需要记录/展示时一律使用 {@link #generateRedacted(TaskSpec)}。
+ */
+public final class FlinkCdcYamlGenerator {
+
+    /** 日志/界面可见的占位符，绝不写入真实密码。 */
+    public static final String REDACTED = "******";
+
+    private FlinkCdcYamlGenerator() {
+    }
+
+    public static String generate(TaskSpec spec) {
+        TaskSpecValidator.validate(spec);
+
+        StringBuilder yaml = new StringBuilder(512);
+        MySqlSource source = spec.source();
+        DorisSink sink = spec.sink();
+
+        yaml.append("source:\n");
+        yaml.append("  type: mysql\n");
+        yaml.append("  hostname: ").append(quote(source.hostname())).append('\n');
+        yaml.append("  port: ").append(source.port()).append('\n');
+        yaml.append("  username: ").append(quote(source.username())).append('\n');
+        yaml.append("  password: ").append(quote(source.password())).append('\n');
+        yaml.append("  tables: ").append(quote(String.join(",", source.tables()))).append('\n');
+        yaml.append("  server-id: ").append(quote(source.serverId())).append('\n');
+        yaml.append("  server-time-zone: ").append(quote(source.serverTimeZone())).append('\n');
+        source.jdbcProperties().forEach((key, value) ->
+                yaml.append("  jdbc.properties.").append(key).append(": ").append(quote(value)).append('\n'));
+
+        yaml.append("sink:\n");
+        yaml.append("  type: doris\n");
+        yaml.append("  fenodes: ").append(quote(String.join(",", sink.fenodes()))).append('\n');
+        yaml.append("  username: ").append(quote(sink.username())).append('\n');
+        yaml.append("  password: ").append(quote(sink.password())).append('\n');
+        yaml.append("  table.create.properties.light_schema_change: ")
+                .append(sink.lightSchemaChange()).append('\n');
+        yaml.append("  table.create.properties.replication_num: ")
+                .append(sink.replicationNum()).append('\n');
+        // B05：配置了 sequence 列才输出，Doris 会按该列拒绝迟到的旧版本
+        if (sink.sequenceColumn() != null && !sink.sequenceColumn().isBlank()) {
+            yaml.append("  table.create.properties.function_column.sequence_col: ")
+                    .append(quote(sink.sequenceColumn().trim())).append('\n');
+        }
+        // 透传的 Stream Load 属性（如部分列更新）：键是完整选项名，与 table.create.properties.* 同一写法
+        sink.sinkProperties().forEach((key, value) ->
+                yaml.append("  ").append(key).append(": ").append(quote(value)).append('\n'));
+
+        yaml.append("pipeline:\n");
+        yaml.append("  name: ").append(quote(spec.name())).append('\n');
+        yaml.append("  parallelism: ").append(spec.parallelism()).append('\n');
+        yaml.append("  schema.change.behavior: ").append(quote(spec.schemaChangeBehavior())).append('\n');
+
+        yaml.append("route:\n");
+        for (TableRoute route : effectiveRoutes(spec)) {
+            yaml.append("  - source-table: ").append(quote(route.sourceTable())).append('\n');
+            yaml.append("    sink-table: ").append(quote(route.sinkTable())).append('\n');
+        }
+
+        if (!spec.transforms().isEmpty()) {
+            yaml.append("transform:\n");
+            for (TableTransform transform : spec.transforms()) {
+                yaml.append("  - source-table: ").append(quote(transform.sourceTable())).append('\n');
+                yaml.append("    projection: ").append(quote(projection(transform))).append('\n');
+            }
+        }
+        return yaml.toString();
+    }
+
+    /** 供日志与界面展示的脱敏版本（结构、表名、并行度保留，仅密码替换）。 */
+    public static String generateRedacted(TaskSpec spec) {
+        return generate(spec)
+                .replaceAll("(?m)^(  password: ).*$", "$1" + quote(REDACTED));
+    }
+
+    /**
+     * 未显式给定 route 时按「源库表 → 目标库.同名表」推导，保证 Doris sink 始终有明确的库名。
+     */
+    public static List<TableRoute> effectiveRoutes(TaskSpec spec) {
+        if (spec.routes() != null && !spec.routes().isEmpty()) {
+            return spec.routes();
+        }
+        List<TableRoute> derived = new ArrayList<>();
+        String sinkDatabase = spec.sink().database();
+        for (String table : spec.source().tables()) {
+            String bareTable = table.substring(table.indexOf('.') + 1);
+            derived.add(new TableRoute(table, sinkDatabase + "." + bareTable));
+        }
+        return derived;
+    }
+
+    /** {@code id, order_no AS order_code, amount}：未改名的列不带 AS。 */
+    public static String projection(TableTransform transform) {
+        StringBuilder projection = new StringBuilder();
+        for (ColumnProjection column : transform.columns()) {
+            if (!projection.isEmpty()) {
+                projection.append(", ");
+            }
+            projection.append(column.sourceColumn());
+            if (column.renamed()) {
+                projection.append(" AS ").append(column.sinkColumn());
+            }
+        }
+        return projection.toString();
+    }
+
+    /** 双引号包裹并转义，避免密码/名称中的引号、反斜杠破坏 YAML 结构。 */
+    static String quote(String value) {
+        String escaped = value.replace("\\", "\\\\").replace("\"", "\\\"");
+        return "\"" + escaped + "\"";
+    }
+}

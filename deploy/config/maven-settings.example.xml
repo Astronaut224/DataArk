@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Maven 镜像样例（可公开提交，不含任何凭据）。
+
+  用法（仅在国内网络、Maven Central 不可直连的开发机/CI 上需要）：
+      mvn -s deploy/config/maven-settings.example.xml -f backend/pom.xml verify
+
+  说明：
+    * 只镜像 central，不影响公司内网私有仓库配置；
+    * 如本机已有 ~/.m2/settings.xml，请不要覆盖，改用 -s 参数叠加本文件；
+    * 生产构建建议固定使用可信镜像或内网 Nexus，并保留依赖校验记录。
+-->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+    <mirrors>
+        <mirror>
+            <id>aliyun-public</id>
+            <mirrorOf>central</mirrorOf>
+            <name>Aliyun Public Repository (mirror of central)</name>
+            <url>https://maven.aliyun.com/repository/public</url>
+        </mirror>
+    </mirrors>
+</settings>

@@ -1,0 +1,178 @@
+# 载数方舟——**本地全栈联调**（MySQL → Flink CDC → Doris + 平台 + 前端）
+#
+# 用法：不要直接 docker compose up，请用包装脚本（它会先准备 CDC 发行版、fe.conf、
+# 口令与演示 SQL，并等到各组件真正就绪）：
+#
+#   bash deploy/scripts/loop-stack.sh up            # 默认 8 slot（2 TM × 4）
+#   bash deploy/scripts/loop-stack.sh up --slots 16 # 更多 slot
+#   bash deploy/scripts/loop-stack.sh down          # 停止（保留数据卷）
+#   bash deploy/scripts/loop-stack.sh down --purge  # 连数据卷一起删
+#
+# 与 compose.dev.yml 的分工：
+#   * compose.dev.yml：只有平台 + 前端，连你自己的 MySQL/Doris/Flink（接近生产形态）；
+#   * compose.loop.yml：自带 MySQL 8.0 + Doris 3.1.4 + Flink 1.20.1 + 平台，用于本机复现闭环。
+#
+# 版本刻意与项目锁定版本一致（见 ADR-0002、docs/PERF.md §5.9）：
+#   MySQL 8.0（8.4 移除了 SHOW MASTER STATUS，Debezium 会拿不到位点）
+#   Doris 3.1.4、Flink 1.20.1、Flink CDC 3.7.0-1.20
+
+name: ${DATAARK_LOOP_PROJECT:-dataark-loop}
+
+services:
+  # ---------------------------------------------------------------- 源库（MySQL + binlog）
+  mysql:
+    image: ${DATAARK_LOOP_MYSQL_IMAGE:-mysql:8.0}
+    command:
+      - --server-id=1
+      - --log-bin=mysql-bin
+      - --binlog-format=ROW
+      - --binlog-row-image=FULL
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DATAARK_LOOP_MYSQL_PASSWORD:?由 loop-stack.sh 生成}
+      MYSQL_DATABASE: ark_demo
+    volumes:
+      - ${DATAARK_LOOP_STATE:?由 loop-stack.sh 提供}/mysql:/var/lib/mysql
+      # 首次初始化时建演示库表 + 授权 CDC 账号（脚本生成的 SQL）
+      - ${DATAARK_LOOP_STATE}/mysql-init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "${DATAARK_LOOP_MYSQL_PORT:-13306}:3306"
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+    networks:
+      - loop
+
+  # ---------------------------------------------------------------- 目标库（Doris FE）
+  doris-fe:
+    image: ${DATAARK_LOOP_DORIS_FE_IMAGE:-apache/doris:fe-3.1.4}
+    environment:
+      FE_SERVERS: fe1:${DATAARK_LOOP_FE_IP:-172.31.0.10}:9010
+      FE_ID: "1"
+    volumes:
+      # JDK17 在 cgroup v2 环境下的已知 NPE 就靠这份 fe.conf 绕开（脚本生成，含 -XX:-UseContainerSupport）
+      # 注意**不能加 :ro**：FE 入口脚本会往 fe.conf 回写优先级网络等配置，只读挂载会让它起不来
+      - ${DATAARK_LOOP_STATE}/fe.conf:/opt/apache-doris/fe/conf/fe.conf
+      - doris-fe-meta:/opt/apache-doris/fe/doris-meta
+      - doris-fe-log:/opt/apache-doris/fe/log
+    ports:
+      - "${DATAARK_LOOP_DORIS_HTTP_PORT:-8030}:8030"
+      - "${DATAARK_LOOP_DORIS_QUERY_PORT:-9030}:9030"
+    networks:
+      loop:
+        ipv4_address: ${DATAARK_LOOP_FE_IP:-172.31.0.10}
+
+  doris-be:
+    image: ${DATAARK_LOOP_DORIS_BE_IMAGE:-apache/doris:be-3.1.4}
+    depends_on:
+      - doris-fe
+    environment:
+      FE_SERVERS: fe1:${DATAARK_LOOP_FE_IP:-172.31.0.10}:9010
+      BE_ADDR: ${DATAARK_LOOP_BE_IP:-172.31.0.11}:9050
+    volumes:
+      - doris-be-storage:/opt/apache-doris/be/storage
+      - doris-be-log:/opt/apache-doris/be/log
+    networks:
+      loop:
+        ipv4_address: ${DATAARK_LOOP_BE_IP:-172.31.0.11}
+
+  # ---------------------------------------------------------------- CDC 引擎（Flink）
+  flink-jm:
+    image: ${DATAARK_LOOP_FLINK_IMAGE:-flink:1.20.1-scala_2.12-java17}
+    command: jobmanager
+    environment:
+      JOB_MANAGER_RPC_ADDRESS: flink-jm
+      FLINK_PROPERTIES: |
+        jobmanager.memory.process.size: 2048m
+    ports:
+      # 默认 18081：8081 留给平台直连端口（与 compose.dev.yml 的约定一致），
+      # 而 Flink 官方默认 REST 端口也是 8081，两者必须错开
+      - "${DATAARK_LOOP_FLINK_PORT:-18081}:8081"
+    networks:
+      - loop
+
+  # 用 --scale taskmanager=N 起多个；每个 TM 的 slot 数与内存由脚本按预算分配
+  taskmanager:
+    image: ${DATAARK_LOOP_FLINK_IMAGE:-flink:1.20.1-scala_2.12-java17}
+    command: taskmanager
+    depends_on:
+      - flink-jm
+    environment:
+      JOB_MANAGER_RPC_ADDRESS: flink-jm
+      TASK_MANAGER_NUMBER_OF_TASK_SLOTS: ${DATAARK_LOOP_SLOTS_PER_TM:-4}
+      FLINK_PROPERTIES: |
+        taskmanager.memory.process.size: ${DATAARK_LOOP_TM_MEM_MB:-8192}m
+    networks:
+      - loop
+
+  # ---------------------------------------------------------------- 平台（带 bash + Flink 发行版）
+  dataark-server:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/loop-server/Dockerfile
+    image: ${DATAARK_LOOP_SERVER_IMAGE:-dataark/loop-server:0.2.0}
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      DATAARK_STORAGE_PATH: /data/dataark.db
+      DATAARK_MASTER_KEY: ${DATAARK_MASTER_KEY:?由 loop-stack.sh 生成}
+      DATAARK_MASTER_KEY_ID: ${DATAARK_MASTER_KEY_ID:-loop-k1}
+      # 引擎：本地镜像内已带 flink 发行版；CDC CLI 由脚本下载到挂载目录
+      DATAARK_ENGINE_FLINK_CDC_HOME: /opt/flink-cdc
+      DATAARK_ENGINE_FLINK_HOME: /opt/flink-1.20.1
+      DATAARK_ENGINE_FLINK_REST_URL: http://flink-jm:8081
+      DATAARK_ENGINE_JARS: /opt/flink-cdc/lib/mysql-connector-j-8.4.0.jar
+      # 逗号分隔（Spring 把列表配置按逗号切），不能写成两个空格分隔的参数
+      DATAARK_ENGINE_CLIENT_OPTIONS: -Drest.address=flink-jm,-Djobmanager.rpc.address=flink-jm
+      DATAARK_ENGINE_SAVEPOINT_DIRECTORY: file:///tmp/savepoints
+      # 准入策略默认值；界面上之后可改（ADR-0041）
+      DATAARK_ENGINE_MIN_FREE_MEMORY_MB: ${DATAARK_LOOP_MIN_FREE_MEMORY_MB:-1024}
+    volumes:
+      - ${DATAARK_LOOP_STATE}/data:/data
+      # 不能只读：flink-cdc.sh 启动时要写 $FLINK_CDC_HOME/log（log4j 会直接失败，
+      # 表现为「提交失败（退出码 1）」+ 一串 log4j PluginBuilder 堆栈）
+      - ${DATAARK_LOOP_STATE}/flink-cdc:/opt/flink-cdc
+      - ${DATAARK_LOOP_STATE}/savepoints:/tmp/savepoints
+      # jar 用挂载而不是打进镜像：改完代码只需重新 package + 重启，不必重建镜像
+      - ${DATAARK_LOOP_STATE}/app.jar:/app/app.jar:ro
+    ports:
+      # 与 compose.dev.yml 保持一致：平台直连端口默认 8081，前端(nginx)占 8080
+      - "${DATAARK_LOOP_SERVER_PORT:-8081}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080' || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+    networks:
+      - loop
+
+  # ---------------------------------------------------------------- 前端（可选）
+  # 镜像已在上轮构建过（dataark/dataark-web:0.2.0）；没有镜像时先：
+  #   docker build -f deploy/docker/web/Dockerfile -t dataark/dataark-web:0.2.0 .
+  # nginx 反代写死了 http://dataark-server:8080，所以本服务名不能改。
+  dataark-web:
+    image: ${DATAARK_LOOP_WEB_IMAGE:-dataark/dataark-web:0.2.0}
+    profiles: ["web"]
+    depends_on:
+      dataark-server:
+        condition: service_healthy
+    ports:
+      - "${DATAARK_LOOP_WEB_PORT:-8080}:80"
+    networks:
+      - loop
+
+networks:
+  loop:
+    name: ${DATAARK_LOOP_NETWORK:-dataark-loop-net}
+    ipam:
+      config:
+        # 独立网段：避免与已存在的 doris-net(172.30.0.0/24) 或其它联调网络冲突
+        - subnet: ${DATAARK_LOOP_SUBNET:-172.31.0.0/24}
+
+volumes:
+  doris-fe-meta:
+  doris-fe-log:
+  doris-be-storage:
+  doris-be-log:

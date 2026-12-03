@@ -1,0 +1,303 @@
+package com.dataark.server.task.engine;
+
+import com.dataark.engine.flink.ClusterOverview;
+import com.dataark.engine.flink.EngineException;
+import com.dataark.engine.flink.FlinkRestClient;
+import com.dataark.engine.flink.JobStatus;
+import com.dataark.engine.pipeline.FlinkCdcCli;
+import com.dataark.server.config.EngineProperties;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+/**
+ * 生产实现：提交走 Flink CDC CLI，状态/停止走 Flink REST。
+ *
+ * <p>关键约束（来自 T004 真实集群验证，见 ADR-0007）：
+ * <ul>
+ *   <li>CDC 3.7 CLI **没有 {@code -f}**，pipeline 文件是位置参数；</li>
+ *   <li>远端提交需要 {@code --flink-home} 与 {@code -t remote}；</li>
+ *   <li>MySQL JDBC 驱动等必须以 {@code --jar} 随作业分发；</li>
+ *   <li>集群寻址用 {@code -Djobmanager.rpc.address/-Drest.address} 显式指定；</li>
+ *   <li>优雅停止是 <b>POST</b> {@code /jobs/{id}/stop}，{@code ?mode=stop} 在 1.20 已移除。</li>
+ * </ul>
+ */
+@Component
+public class CliCdcEngineClient implements CdcEngineClient {
+
+    private static final Logger log = LoggerFactory.getLogger(CliCdcEngineClient.class);
+    private static final Pattern JOB_ID = Pattern.compile("Job ID:\\s*([0-9a-f]{32})");
+    private static final int OUTPUT_TAIL = 3000;
+
+    private final EngineProperties properties;
+    private final FlinkRestClient restClient;
+
+    public CliCdcEngineClient(EngineProperties properties) {
+        this.properties = properties;
+        this.restClient = properties.configured() ? new FlinkRestClient(properties.flinkRestUrl()) : null;
+    }
+
+    @Override
+    public boolean configured() {
+        return properties.configured();
+    }
+
+    @Override
+    public SubmittedJob submit(Path pipelineFile, String savepointPath) {
+        requireConfigured();
+        List<String> command = buildCommand(properties, pipelineFile, savepointPath);
+
+        ProcessResult result = run(command);
+        if (result.exitCode() != 0) {
+            throw new EngineException("提交失败（退出码 " + result.exitCode() + "）：" + tail(result.output()));
+        }
+        String jobId = parseJobId(result.output());
+        log.info("pipeline 已提交：jobId={} file={}", jobId, pipelineFile.getFileName());
+        return new SubmittedJob(jobId, tail(result.output()));
+    }
+
+    @Override
+    public ClusterOverview clusterOverview() {
+        requireConfigured();
+        return restClient.clusterOverview();
+    }
+
+    /**
+     * 指标采集失败返回 null 而不是抛错：总览页不该因为"某个作业的指标接口超时"整页报错。
+     */
+    @Override
+    public com.dataark.engine.flink.JobMetrics jobMetrics(String jobId) {
+        if (restClient == null) {
+            return null;
+        }
+        try {
+            return restClient.jobMetrics(jobId);
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
+    /**
+     * checkpoint 状态：**不吞异常**（见接口注释）。
+     * 未配置引擎时明确失败，避免调用方把"没配置"误当成"没有 checkpoint"。
+     */
+    @Override
+    public com.dataark.engine.flink.CheckpointStatus jobCheckpoints(String jobId) {
+        requireConfigured();
+        return restClient.jobCheckpoints(jobId);
+    }
+
+    @Override
+    public com.dataark.engine.flink.ClusterResources clusterResources() {
+        if (!configured()) {
+            return com.dataark.engine.flink.ClusterResources.unknown();
+        }
+        return restClient.clusterResources();
+    }
+
+    @Override
+    public JobStatus status(String jobId) {
+        requireConfigured();
+        return restClient.status(jobId);
+    }
+
+    /**
+     * 优雅停止并取回保存点路径（B14）。
+     *
+     * <p>流程（依据 Flink 1.20 官方 OpenAPI）：
+     * <ol>
+     *   <li>校验保存点目录 scheme（写错立刻报错，不要等 Flink 在启动阶段抛 ClassNotFound）；</li>
+     *   <li>生成 {@code [0-9a-f]{32}} 的 triggerId 并随 stop 请求下发 —— 自带 id 才能确定性轮询，
+     *       不依赖响应里返回的 request-id（那个丢了就再也找不回这次保存点）；</li>
+     *   <li>轮询 {@code GET /jobs/:id/savepoints/:triggerId} 直到 COMPLETED / 失败 / 超时。</li>
+     * </ol>
+     *
+     * <p>超时不等于失败：作业确实在停、保存点还在写。此时返回 {@code pending}，
+     * 由 refresh 继续解析——**不谎报成功，也不武断判失败**。
+     */
+    @Override
+    public CdcEngineClient.StopResult stop(String jobId) {
+        requireConfigured();
+        // drain=true 时 Flink 必须知道保存点落盘位置，否则返回 HTTP 400（T006 实测）
+        // 方案写错必须拦（配置错误）；可达性只记日志（Flink 可能在远程，本地看不到不代表不可用）
+        String directory = SavepointPaths.validTargetDirectory(properties.savepointDirectory())
+                .orElse(null);
+        if (directory != null) {
+            SavepointPaths.Preflight preflight = SavepointPaths.preflight(directory,
+                    properties.flinkHome() == null ? null : Path.of(properties.flinkHome()));
+            if (!preflight.usable()) {
+                log.warn("保存点目录预检未通过（仍继续尝试停止）：{}", preflight.detail());
+            }
+        }
+
+        String triggerId = newTriggerId();
+        String actualTrigger = restClient.stopWithSavepoint(jobId, directory, triggerId);
+        String waiting = actualTrigger == null || actualTrigger.isBlank() ? triggerId : actualTrigger;
+
+        int waitSeconds = properties.savepointWait();
+        long deadline = System.nanoTime() + java.time.Duration.ofSeconds(waitSeconds).toNanos();
+        while (System.nanoTime() < deadline) {
+            FlinkRestClient.SavepointOperation operation =
+                    restClient.savepointOperation(jobId, waiting);
+            if (operation.failed()) {
+                return CdcEngineClient.StopResult.failed(waiting, operation.failureCause());
+            }
+            if (operation.completed()) {
+                String location = operation.location();
+                if (location == null || location.isBlank()) {
+                    return locationMissing(waiting);
+                }
+                return CdcEngineClient.StopResult.done(waiting, location);
+            }
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return CdcEngineClient.StopResult.stillRunning(waiting);
+            }
+        }
+        return CdcEngineClient.StopResult.stillRunning(waiting);
+    }
+
+    /** 已完成但没给路径：属于异常，如实报出来而不是当成成功。 */
+    private static CdcEngineClient.StopResult locationMissing(String triggerId) {
+        return CdcEngineClient.StopResult.failed(triggerId,
+                "Flink 报告保存点已完成但未返回路径（operation.location 为空）");
+    }
+
+    /** Flink 要求 triggerId 为 32 位小写十六进制（官方 OpenAPI pattern {@code [0-9a-f]{32}}）。 */
+    static String newTriggerId() {
+        return java.util.UUID.randomUUID().toString().replace("-", "");
+    }
+
+    @Override
+    public com.dataark.engine.flink.FlinkRestClient.SavepointOperation savepointOperation(
+            String jobId, String triggerId) {
+        if (!configured() || triggerId == null || triggerId.isBlank()) {
+            return null;
+        }
+        return restClient.savepointOperation(jobId, triggerId);
+    }
+
+    @Override
+    public String disposeSavepoint(String savepointPath, String triggerId) {
+        // 删除是破坏性操作：引擎不可用时必须明确失败，不能"记一笔已删除"骗人
+        requireConfigured();
+        return restClient.disposeSavepoint(savepointPath, triggerId);
+    }
+
+    @Override
+    public com.dataark.engine.flink.FlinkRestClient.SavepointOperation disposalOperation(String triggerId) {
+        if (!configured() || triggerId == null || triggerId.isBlank()) {
+            return null;
+        }
+        return restClient.disposalOperation(triggerId);
+    }
+
+    @Override
+    public void cancel(String jobId) {
+        requireConfigured();
+        restClient.cancel(jobId);
+    }
+
+    /** 组装 CLI 参数；包级可见以便单测断言（尤其是「不得出现 -f」与保存点位置）。 */
+    static List<String> buildCommand(EngineProperties properties, Path pipelineFile, String savepointPath) {
+        List<String> command = new ArrayList<>(FlinkCdcCli.submitCommand(
+                Path.of(properties.flinkCdcHome()),
+                pipelineFile,
+                Path.of(properties.flinkHome())));
+
+        for (String option : properties.clientOptions()) {
+            if (option != null && !option.isBlank()) {
+                command.add(option);
+            }
+        }
+        for (String jar : properties.jars()) {
+            if (jar != null && !jar.isBlank()) {
+                command.add("--jar");
+                command.add(jar);
+            }
+        }
+        if (savepointPath != null && !savepointPath.isBlank()) {
+            command.add("-s");
+            command.add(savepointPath);
+        }
+        return List.copyOf(command);
+    }
+
+    /** 从 CLI 输出解析 job id；找不到就明确失败（不允许「提交成功但不知道 jobId」）。 */
+    static String parseJobId(String output) {
+        Matcher matcher = JOB_ID.matcher(output == null ? "" : output);
+        if (!matcher.find()) {
+            throw new EngineException("提交输出中未找到 Job ID，请检查 CLI 输出：" + tail(output));
+        }
+        return matcher.group(1);
+    }
+
+    /** 输出尾部脱敏：剔除包含 password/secret 的行，避免把凭据带进日志与响应。 */
+    static String tail(String output) {
+        if (output == null || output.isBlank()) {
+            return "";
+        }
+        StringBuilder kept = new StringBuilder();
+        for (String line : output.split("\\R")) {
+            String lower = line.toLowerCase(Locale.ROOT);
+            if (lower.contains("password") || lower.contains("secret")) {
+                kept.append("[已脱敏]").append('\n');
+                continue;
+            }
+            kept.append(line).append('\n');
+        }
+        String text = kept.toString().trim();
+        return text.length() <= OUTPUT_TAIL ? text : text.substring(text.length() - OUTPUT_TAIL);
+    }
+
+    private void requireConfigured() {
+        if (!properties.configured()) {
+            throw new EngineException("CDC 引擎未配置（dataark.engine.*），无法提交或查询作业");
+        }
+    }
+
+    private ProcessResult run(List<String> command) {
+        Path stdout = null;
+        try {
+            stdout = Files.createTempFile("dataark-cdc-", ".log");
+            ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
+            builder.redirectOutput(stdout.toFile());
+            Process process = builder.start();
+            boolean finished = process.waitFor(properties.submitTimeout(), TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                throw new EngineException("提交超时（" + properties.submitTimeout() + "s），已强制结束 CLI 进程");
+            }
+            String output = Files.readString(stdout, StandardCharsets.UTF_8);
+            return new ProcessResult(process.exitValue(), output);
+        } catch (IOException e) {
+            throw new EngineException("无法执行 Flink CDC CLI：" + e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new EngineException("提交被中断");
+        } finally {
+            if (stdout != null) {
+                try {
+                    Files.deleteIfExists(stdout);
+                } catch (IOException ignored) {
+                    log.warn("临时日志删除失败: {}", stdout.getFileName());
+                }
+            }
+        }
+    }
+
+    private record ProcessResult(int exitCode, String output) {
+    }
+}

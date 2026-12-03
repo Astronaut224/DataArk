@@ -1,0 +1,58 @@
+server:
+  port: ${DATAARK_SERVER_PORT:8080}
+  shutdown: graceful
+
+spring:
+  application:
+    name: dataark-server
+  servlet:
+    multipart:
+      # Kettle 迁移包：单个文件上限与「一次请求总量」上限
+      max-file-size: 20MB
+      max-request-size: 25MB
+      file-size-threshold: 1MB
+  jackson:
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+
+# 版本号由 spring-boot-starter-parent 的资源过滤（@ 分隔符）在打包时替换为 pom 版本，
+# 保证健康接口返回的版本与构建产物一致，不在代码里重复维护。
+dataark:
+  app:
+    name: dataark-server
+    version: @project.version@
+  storage:
+    # SQLite 元数据库文件；目录不存在时启动会自动创建（见 SqliteDataSourceConfig）
+    sqlite-path: ${DATAARK_STORAGE_PATH:./data/dataark.db}
+  security:
+    # Base64 编码的 32 字节主密钥；留空表示未启用凭据加密（此时无法保存数据源密码）
+    master-key: ${DATAARK_MASTER_KEY:}
+    master-key-id: ${DATAARK_MASTER_KEY_ID:k1}
+    # 可选主机白名单，逗号分隔；为空表示不限制（生产建议配置）
+    allowed-hosts: ${DATAARK_ALLOWED_HOSTS:}
+  probe:
+    connect-timeout-ms: ${DATAARK_PROBE_CONNECT_TIMEOUT_MS:3000}
+    read-timeout-ms: ${DATAARK_PROBE_READ_TIMEOUT_MS:5000}
+    http-timeout-ms: ${DATAARK_PROBE_HTTP_TIMEOUT_MS:3000}
+    # 非 TLS 下 caching_sha2_password 需要取服务端公钥；具备 TLS 时应关闭（ADR-0004）
+    allow-public-key-retrieval: ${DATAARK_PROBE_ALLOW_PUBLIC_KEY_RETRIEVAL:true}
+  engine:
+    # 运行状态巡检（B18）：作业在 Flink 侧失败/被取消后，平台状态靠它自动收敛，
+    # 不需要人点「刷新」。关掉等于回到"状态永远停在运行中"的旧行为。
+    status-poll-enabled: ${DATAARK_ENGINE_STATUS_POLL_ENABLED:true}
+    status-interval-seconds: ${DATAARK_ENGINE_STATUS_INTERVAL_SECONDS:30}
+    # 停止时等待保存点完成的上限；超时不判失败，标记「仍在生成」由巡检续查（ADR-0026）
+    savepoint-wait-seconds: ${DATAARK_ENGINE_SAVEPOINT_WAIT_SECONDS:15}
+  overview:
+    # 总览页容量读数的合并缓存（V0.4，ADR-0053）。
+    # 容量每次要打两次 Flink REST，而总览现在会自动刷新：3 秒窗口把并发请求合并成一次。
+    # 只影响展示；提交准入始终读实时容量。设为 0 关闭缓存（排障用）。
+    capacity-cache-seconds: ${DATAARK_OVERVIEW_CAPACITY_CACHE_SECONDS:3}
+
+logging:
+  level:
+    root: ${DATAARK_SERVER_LOG_LEVEL:INFO}
+    com.dataark: ${DATAARK_SERVER_LOG_LEVEL:INFO}
+  pattern:
+    level: "%5p [traceId=%X{traceId:-}]"

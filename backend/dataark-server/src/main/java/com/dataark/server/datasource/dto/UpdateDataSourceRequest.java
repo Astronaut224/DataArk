@@ -1,0 +1,23 @@
+package com.dataark.server.datasource.dto;
+
+import com.dataark.server.datasource.DataSourceType;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+
+/**
+ * 修改数据源请求。
+ *
+ * <p>{@code password} 为空或仅空白表示“保持原密码不变”，避免编辑表单因未回显密码而清空凭据。
+ */
+public record UpdateDataSourceRequest(
+        @NotBlank(message = "名称不能为空") @Size(max = 100, message = "名称不能超过 100 个字符") String name,
+        @NotNull(message = "类型不能为空") DataSourceType type,
+        @NotBlank(message = "主机不能为空") @Size(max = 253, message = "主机长度不合法") String host,
+        Integer port,
+        Integer httpPort,
+        @Size(max = 64, message = "库名不能超过 64 个字符") String database,
+        @NotBlank(message = "账号不能为空") @Size(max = 100, message = "账号不能超过 100 个字符") String username,
+        @Size(max = 256, message = "密码长度不合法") String password,
+        @Size(max = 500, message = "备注不能超过 500 个字符") String description) {
+}

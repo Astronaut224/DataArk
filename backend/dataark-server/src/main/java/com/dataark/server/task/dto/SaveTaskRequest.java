@@ -1,0 +1,58 @@
+package com.dataark.server.task.dto;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Size;
+import java.util.List;
+
+/**
+ * 新建/修改任务的请求体（修改 = 产生新版本，全量替换语义）。
+ *
+ * @param tables 表映射与字段映射；字段映射为空表示全列直通
+ */
+public record SaveTaskRequest(
+        @NotBlank(message = "任务名称不能为空")
+        @Size(max = 100, message = "任务名称不能超过 100 字符")
+        String name,
+
+        @Size(max = 500, message = "描述不能超过 500 字符")
+        String description,
+
+        @NotBlank(message = "必须选择源数据源")
+        String sourceDatasourceId,
+
+        @NotBlank(message = "必须选择目标数据源")
+        String sinkDatasourceId,
+
+        @NotEmpty(message = "至少需要一张表映射")
+        @Valid
+        List<TableRouteRequest> tables,
+
+        @Min(value = 1, message = "并行度最小为 1")
+        @Max(value = 128, message = "并行度最大为 128")
+        Integer parallelism,
+
+        String schemaChangeBehavior,
+
+        String serverId,
+        String sequenceColumn,
+
+        /**
+         * 只同步部分列时是否开启 Doris 部分列更新（{@code partial_columns=true}）。
+         *
+         * <p>仅 UNIQUE KEY merge-on-write 表支持；不开启时，只写部分列会把未同步列覆盖成默认值。
+         * 为空等同 false。
+         */
+        Boolean partialColumnUpdate,
+
+        /**
+         * 是否确认「接受与其它任务写同一张目标表的重叠列」。
+         *
+         * <p>存在重叠而未确认时保存被拒（ADR-0047）；勾选后保存成功并留审计。
+         * 为空等同 false。
+         */
+        Boolean sharedTableWriteAcknowledged) {
+}

@@ -1,0 +1,140 @@
+# 载数方舟（DataArk）—— 镜像部署版 Compose（服务器上不构建，只跑镜像）
+#
+# 与 compose.dev.yml 的区别：**没有任何 `build:`**，只引用已经存在的本地镜像。
+# 镜像由本机（开发机）构建后用 `docker save` 打包、传到服务器 `docker load` 导入。
+#
+# 为什么这么分：
+#   * 生产/测试服务器通常不允许直连 Docker Hub / Maven Central，或构建会把 CPU 与磁盘吃满；
+#   * 构建只做一次，服务器只负责「load 镜像 + 起容器」，部署可重复、耗时从 10 分钟降到 10 秒。
+#
+# 用法（服务器上，由 deploy/cross-net/deploy-platform.sh 调用）：
+#   docker compose --env-file .env -f deploy/compose/compose.images.yml up -d --no-build
+#
+# 注意：镜像名与 tag 必须与构建端一致（见 deploy/cross-net/build-images.sh），
+#       否则 compose 会尝试去仓库拉取，表现为 "pull access denied / not found"。
+
+name: ${DATAARK_COMPOSE_PROJECT:-dataark-deploy}
+
+services:
+  dataark-server:
+    # 默认是精简镜像；要做 CDC 时把 DATAARK_SERVER_IMAGE 指向 -cdc 变体
+    # （形如 dataark/dataark-server:0.2.0-cdc，内含 Flink 1.20.1 + Flink CDC 3.7.0）
+    image: ${DATAARK_SERVER_IMAGE:-dataark/dataark-server:0.2.0}
+    # 镜像必须已存在于本地；禁止 compose 联网拉取，出错时给出明确提示而不是卡住
+    pull_policy: never
+    environment:
+      DATAARK_SERVER_PORT: "8080"
+      DATAARK_SERVER_LOG_LEVEL: ${DATAARK_SERVER_LOG_LEVEL:-INFO}
+      # 数据源密码加密主密钥：留空则容器可启动，但保存数据源会返回 MASTER_KEY_MISSING
+      DATAARK_MASTER_KEY: ${DATAARK_MASTER_KEY:-}
+      DATAARK_MASTER_KEY_ID: ${DATAARK_MASTER_KEY_ID:-k1}
+      # 初始管理员密码：留空则在元数据库目录生成 initial-admin-password.txt（登录后请立即改）
+      DATAARK_ADMIN_PASSWORD: ${DATAARK_ADMIN_PASSWORD:-}
+      DATAARK_STORAGE_PATH: /var/lib/dataark/dataark.db
+      # 连接探测超时（毫秒）：跨网/慢链路时调大，否则明明能通也会被判超时
+      DATAARK_PROBE_CONNECT_TIMEOUT_MS: ${DATAARK_PROBE_CONNECT_TIMEOUT_MS:-3000}
+      DATAARK_PROBE_READ_TIMEOUT_MS: ${DATAARK_PROBE_READ_TIMEOUT_MS:-5000}
+      # 非 TLS 下 caching_sha2_password 需要取服务端公钥；具备 TLS 时应关闭（ADR-0004）
+      DATAARK_PROBE_ALLOW_PUBLIC_KEY_RETRIEVAL: ${DATAARK_PROBE_ALLOW_PUBLIC_KEY_RETRIEVAL:-true}
+      DATAARK_ALLOWED_HOSTS: ${DATAARK_ALLOWED_HOSTS:-}
+      # T006 引擎：留空表示未配置（只能保存/试校验，不能提交）
+      DATAARK_ENGINE_FLINK_CDC_HOME: ${DATAARK_ENGINE_FLINK_CDC_HOME:-}
+      DATAARK_ENGINE_FLINK_HOME: ${DATAARK_ENGINE_FLINK_HOME:-}
+      DATAARK_ENGINE_FLINK_REST_URL: ${DATAARK_ENGINE_FLINK_REST_URL:-}
+      DATAARK_ENGINE_JARS: ${DATAARK_ENGINE_JARS:-}
+      DATAARK_ENGINE_CLIENT_OPTIONS: ${DATAARK_ENGINE_CLIENT_OPTIONS:-}
+      DATAARK_ENGINE_SUBMIT_TIMEOUT_SECONDS: ${DATAARK_ENGINE_SUBMIT_TIMEOUT_SECONDS:-180}
+      DATAARK_ENGINE_SAVEPOINT_DIRECTORY: ${DATAARK_ENGINE_SAVEPOINT_DIRECTORY:-}
+      DATAARK_ENGINE_QUEUE_ENABLED: ${DATAARK_ENGINE_QUEUE_ENABLED:-true}
+      DATAARK_ENGINE_QUEUE_INTERVAL_SECONDS: ${DATAARK_ENGINE_QUEUE_INTERVAL_SECONDS:-20}
+      DATAARK_ENGINE_SLOT_BUDGET: ${DATAARK_ENGINE_SLOT_BUDGET:-}
+      DATAARK_ENGINE_MAX_PARALLELISM_PER_TASK: ${DATAARK_ENGINE_MAX_PARALLELISM_PER_TASK:-64}
+      JAVA_OPTS: ${DATAARK_SERVER_JAVA_OPTS:--XX:MaxRAMPercentage=75}
+    ports:
+      # 默认 8081，避免与 dataark-web 的 8080 冲突
+      - "${DATAARK_COMPOSE_SERVER_PORT:-8081}:8080"
+    volumes:
+      # 元数据库持久化：容器重建后数据源配置与密文不丢失
+      - dataark-data:/var/lib/dataark
+      # 保存点目录必须与 Flink JobManager 共享（保存点是 JM 写的，平台只读路径做探测）
+      - dataark-savepoints:/data/dataark/savepoints
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------ Flink 集群（可选）
+  # 只有启用 CDC 时才需要；用 `--profile cdc` 才会启动（deploy-platform.sh 会处理）。
+  # 这两个服务与 dataark-server 用的是**同一个镜像**（-cdc 变体），
+  # 所以服务器上不需要另外下载 Flink 发行版，镜像一 load 就齐了。
+  flink-jobmanager:
+    image: ${DATAARK_SERVER_IMAGE:-dataark/dataark-server:0.2.0}
+    pull_policy: never
+    profiles: ["cdc"]
+    command: ["jobmanager"]
+    environment:
+      # 官方 docker-entrypoint.sh 会把 FLINK_PROPERTIES 追加进 flink-conf.yaml
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        rest.address: 0.0.0.0
+        state.checkpoints.dir: file:///data/dataark/checkpoints
+        state.savepoints.dir: file:///data/dataark/savepoints
+        execution.checkpointing.interval: 30s
+    ports:
+      # Flink Web UI 只是排障用，**默认不映射到宿主机**：共享主机上端口很紧张
+      # （2026-12-02 实测 18081/18082/18091/18092 全被别人的服务占用，导致整个部署失败）。
+      # 需要看 UI 时再显式打开：DATAARK_COMPOSE_FLINK_UI_PORT=18083 后重新 up。
+      - "${DATAARK_COMPOSE_FLINK_UI_PORT:-127.0.0.1:18083}:8081"
+    volumes:
+      - dataark-savepoints:/data/dataark/savepoints
+      - dataark-checkpoints:/data/dataark/checkpoints
+    # 镜像自带的 HEALTHCHECK 探的是平台 8080 端口，对集群角色不适用（会一直 unhealthy）。
+    # JM 用 Flink 自己的 REST 探活；TM 没有 HTTP 端点，直接关掉探针。
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8081/overview >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
+    restart: unless-stopped
+
+  flink-taskmanager:
+    image: ${DATAARK_SERVER_IMAGE:-dataark/dataark-server:0.2.0}
+    pull_policy: never
+    profiles: ["cdc"]
+    command: ["taskmanager"]
+    depends_on:
+      - flink-jobmanager
+    healthcheck:
+      # TaskManager 不提供 HTTP 端点，用镜像里的平台探针只会误报 unhealthy
+      disable: true
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        # 容量两个旋钮，都在 .env 里调（改完 docker compose up -d 重建 TM 生效）：
+        #   DATAARK_FLINK_TASK_SLOTS  每个 TM 的 slot 数（一个 slot 跑一个并行度）
+        #   DATAARK_FLINK_TM_MEMORY   TM 进程总内存。默认取 1728m —— 这是
+        #                             Flink 1.20 对 TaskManager 的官方默认值
+        #                             （JobManager 才是 1600m，两者容易记混）。
+        #                             不写死成别的值，是为了"打这个包不改变现有部署的容量"。
+        #                             CDC 做全量快照时内存会明显上涨，
+        #                             现场按"每 slot ≥ 1GB"配更稳（见部署手册 3.6）
+        taskmanager.numberOfTaskSlots: ${DATAARK_FLINK_TASK_SLOTS:-2}
+        taskmanager.memory.process.size: ${DATAARK_FLINK_TM_MEMORY:-1728m}
+    volumes:
+      - dataark-savepoints:/data/dataark/savepoints
+      - dataark-checkpoints:/data/dataark/checkpoints
+    restart: unless-stopped
+
+  dataark-web:
+    image: ${DATAARK_IMAGE_NAMESPACE:-dataark}/dataark-web:${DATAARK_TAG:-0.2.0}
+    pull_policy: never
+    depends_on:
+      dataark-server:
+        # 等后端健康检查通过再启动 Nginx，避免首屏长期 502
+        condition: service_healthy
+    ports:
+      - "${DATAARK_COMPOSE_WEB_PORT:-8080}:80"
+    restart: unless-stopped
+
+volumes:
+  dataark-data:
+  dataark-savepoints:
+  dataark-checkpoints:

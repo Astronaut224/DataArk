@@ -1,0 +1,13 @@
+-- V0.3.0：数据源「能力检测」结果持久化
+--
+-- 为什么需要这张表的列：原来每次连接测试只把 UP/DOWN 写回 sync_datasource.status，
+-- 分步结果（TCP / JDBC / FE HTTP）随响应返回后就丢了。于是列表页只能显示"可用"，
+-- 无法回答"能查还是能 CDC"，刷新后更是回到未知。
+--
+-- 存整份 JSON 而不是拆成三列：
+--   1. 探测步骤本身会演进（将来加 binlog 权限探测），拆列每次都要改 schema；
+--   2. 详情面板要展示完整步骤与失败原因，JSON 一次带过去，不用二次请求；
+--   3. 单值上限可控（探测结果只有几步，序列化后 1KB 量级），SQLite TEXT 足够。
+--
+-- 注意：这里只存探测**结论**，不含密码/密文/完整连接串（ProbeStep.detail 已脱敏）。
+ALTER TABLE sync_datasource ADD COLUMN last_test_detail TEXT;

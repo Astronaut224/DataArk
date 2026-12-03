@@ -1,0 +1,114 @@
+# 载数方舟（DataArk）—— **带 CDC 引擎**的平台镜像（CDC 测试用）
+#
+# 与 deploy/docker/server/Dockerfile 的区别：
+#   * 那个是生产用的精简镜像（alpine + jlink 定制运行时，193MB，**没有 bash**）；
+#   * 本镜像把 Flink 1.20.1 与 Flink CDC 3.7.0 CLI 一起打进去，
+#     因为平台进程要**直接执行** $FLINK_CDC_HOME/bin/flink-cdc.sh（一个 bash 脚本），
+#     没有 bash / 没有 Flink 发行版的容器根本无法提交 CDC 作业（见 ADR-0007/0041）。
+#
+# 一个镜像两个角色（入口见 entrypoint-engine.sh）：
+#   docker run <image>               → 平台服务（java -jar）
+#   docker run <image> jobmanager    → Flink JobManager
+#   docker run <image> taskmanager   → Flink TaskManager
+#
+# 构建（由 deploy/cross-net/build-images.sh --with-cdc 自动完成，它会先把
+# CDC 发行版放到构建上下文的 .engine/flink-cdc/ 下）：
+#   docker build -f deploy/docker/server/Dockerfile.engine -t dataark/dataark-server:0.2.0-cdc .
+#
+# 关键取舍（都是踩过的坑）：
+#   1. 基础镜像用 eclipse-temurin:21-jre：**带 bash**，且是标准 JRE（不像 jlink 裁剪版缺模块）。
+#      按 digest 锁定 tag，避免上游 tag 漂移（2026-11-30 实测 ubuntu 24.04→26.04 迁移导致 Flink 提交失败）。
+#   2. Flink 发行版从官方镜像多阶段拷进来：不用在构建时下载 450MB 的 tgz，
+#      而且路径保持官方的 /opt/flink，这样官方 /docker-entrypoint.sh 可以直接复用。
+#   3. 必须装 bsdextrautils：Flink 的 bin/config.sh 用 `rev` 做版本比较，
+#      Ubuntu 24.04+ 里 rev 已不在 coreutils/util-linux 中，缺了会报 `rev: command not found`。
+#   4. CDC CLI 目录必须**可写**：flink-cdc.sh 启动时会写 log/，只读挂载会直接失败。
+
+# ---------------------------------------------------------------- 1) 打后端 jar
+FROM maven:3.9-eclipse-temurin-21 AS build
+
+WORKDIR /workspace
+
+# 可选 Maven 镜像源（国内直连中央仓库实测约 94 KB/s，阿里云约 4.2 MB/s）
+ARG MAVEN_MIRROR=""
+
+# 必须复制整个 backend/：dataark-server 依赖同级的 dataark-engine 与 dataark-migrator 模块
+COPY backend/ backend/
+
+RUN --mount=type=cache,target=/root/.m2 \
+    set -e; \
+    MVN_ARGS="-B -f backend/pom.xml -pl dataark-server -am -DskipTests package"; \
+    if [ -n "$MAVEN_MIRROR" ]; then \
+      printf '%s' "<settings><mirrors><mirror><id>dataark-mirror</id><mirrorOf>*</mirrorOf><url>${MAVEN_MIRROR}</url></mirror></mirrors></settings>" > /tmp/maven-settings.xml && \
+      MVN_ARGS="-s /tmp/maven-settings.xml ${MVN_ARGS}"; \
+    fi; \
+    echo "mvn ${MVN_ARGS}"; \
+    mvn ${MVN_ARGS}
+
+# ---------------------------------------------------------------- 2) 取 Flink 发行版
+# 用官方镜像做「发行版来源」，避免构建期下载 450MB tar.gz；digest 锁定保证可复现
+FROM flink:1.20.1-scala_2.12-java17@sha256:d51a693da76581f2483d3f83d5997d3226b076a9f990a7f7d1eed144434b8e1e AS flink-dist
+
+# ---------------------------------------------------------------- 3) 运行镜像
+FROM eclipse-temurin:21-jre@sha256:d77e090ae1f6970c047b443c6f0a6c1358b0426d44432bb5a7753408cd43de0d
+
+LABEL org.opencontainers.image.title="dataark-server-cdc" \
+      org.opencontainers.image.description="载数方舟（DataArk）平台 + Flink 1.20.1 + Flink CDC 3.7.0" \
+      org.opencontainers.image.version="0.2.0"
+
+# rev：Flink 的 config.sh 版本比较要用（Ubuntu 24.04+ 在 bsdextrautils 包里）
+# gettext-base：提供 envsubst，Flink 官方入口处理 FLINK_PROPERTIES 时要用
+# gosu：官方入口 exec 到目标用户时要用（缺了会报 `exec: gosu: not found`）
+# curl/procps：健康检查与排障
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends bsdextrautils gettext-base gosu curl procps \
+    && rm -rf /var/lib/apt/lists/* \
+    && rev --version | head -1 \
+    && command -v envsubst \
+    && command -v gosu
+
+# Flink 官方入口在 root 下会用 gosu 切到 `flink` 用户运行集群进程，
+# 基础镜像没有这个用户会报 `failed switching to 'flink': unable to find user flink`。
+# uid/gid 用 9999，与官方 flink 镜像里文件的属主一致，避免再整体 chown 一遍。
+RUN groupadd -g 9999 flink \
+    && useradd -u 9999 -g flink -m -s /bin/bash flink
+
+# Flink 1.20.1：保持官方路径 /opt/flink，官方 docker-entrypoint.sh 可直接用
+ENV FLINK_HOME=/opt/flink
+COPY --from=flink-dist /opt/flink /opt/flink
+COPY --from=flink-dist /docker-entrypoint.sh /docker-entrypoint.sh
+RUN chmod +x /docker-entrypoint.sh
+
+# Flink CDC 3.7.0 CLI：lib/ 内已含 mysql / doris pipeline connector 与 mysql-connector-j
+# 由构建脚本从本地发行版目录拷到构建上下文的 .engine/flink-cdc/
+ENV FLINK_CDC_HOME=/opt/flink-cdc
+COPY .engine/flink-cdc/ /opt/flink-cdc/
+RUN chmod +x /opt/flink-cdc/bin/flink-cdc.sh \
+    && mkdir -p /opt/flink-cdc/log \
+    # 校验连接器与驱动都在，缺一个都会在提交时炸在很后面，这里提前失败
+    && ls /opt/flink-cdc/lib/ | grep -q 'flink-cdc-pipeline-connector-mysql' \
+    && ls /opt/flink-cdc/lib/ | grep -q 'flink-cdc-pipeline-connector-doris' \
+    && ls /opt/flink-cdc/lib/ | grep -q 'mysql-connector-j' \
+    # flink-cdc.sh 运行时会在该目录写日志与临时文件，属主必须可写
+    && chown -R flink:flink /opt/flink-cdc \
+    && echo "CDC lib 校验通过"
+
+# 平台运行目录与元数据库
+RUN mkdir -p /var/lib/dataark /data/dataark/savepoints /data/dataark/checkpoints
+ENV DATAARK_STORAGE_PATH=/var/lib/dataark/dataark.db \
+    JAVA_HOME=/opt/java/openjdk \
+    PATH=/opt/java/openjdk/bin:$PATH \
+    JAVA_OPTS="-XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError"
+
+WORKDIR /app
+COPY --from=build /workspace/backend/dataark-server/target/dataark-server.jar /app/dataark-server.jar
+COPY deploy/docker/server/entrypoint-engine.sh /usr/local/bin/dataark-entrypoint.sh
+RUN chmod +x /usr/local/bin/dataark-entrypoint.sh
+
+EXPOSE 8080 8081
+
+# 探针只读健康接口；集群角色（jm/tm）不跑它，健康与否由 Flink 自身体现
+HEALTHCHECK --interval=30s --timeout=3s --start-period=40s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:${DATAARK_SERVER_PORT:-8080}/api/v1/health" > /dev/null || exit 1
+
+ENTRYPOINT ["/usr/local/bin/dataark-entrypoint.sh"]

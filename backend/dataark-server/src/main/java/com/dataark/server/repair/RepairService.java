@@ -1,0 +1,388 @@
+package com.dataark.server.repair;
+
+import com.dataark.server.common.api.ApiException;
+import com.dataark.server.common.audit.AuditLogRepository;
+import com.dataark.server.config.RepairProperties;
+import com.dataark.server.datasource.DataSourceRecord;
+import com.dataark.server.datasource.DataSourceRepository;
+import com.dataark.server.reconcile.ExtraKeyScan;
+import com.dataark.server.reconcile.ReconcileJobRecord;
+import com.dataark.server.reconcile.ReconcileRepository;
+import com.dataark.server.reconcile.ReconcileService;
+import com.dataark.server.reconcile.ReconcileStatus;
+import com.dataark.server.security.EncryptedSecret;
+import com.dataark.server.security.SecretCipher;
+import com.dataark.server.task.TaskRecord;
+import com.dataark.server.task.TaskService;
+import com.dataark.server.task.spec.TaskSpecDocument;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+/**
+ * 多余键修复（B29）：把「目标端有、源端已没有」的行删掉。
+ *
+ * <p><b>为什么这条要比其它功能更啰嗦</b>：它删的是生产数据，且**不可逆**（平台不做自动回滚）。
+ * 因此这里强制了三件事：
+ *
+ * <ol>
+ *   <li><b>两步确认</b>：`POST .../repairs` 只做「复核 + 留快照 + 预览」，返回 `PENDING`；
+ *       必须再 `POST .../confirm` 才删。删除动作不能和一个"填参数"的请求绑在一起。</li>
+ *   <li><b>执行前再复核一次</b>：核对于 10 分钟前、源端刚把某条数据补回来——这是真实会发生的。
+ *       所以确认时会重新扫描，只删「计划时多余 **且** 此刻仍多余」的键；
+ *       其余记为 `skippedKeys`，绝不删。</li>
+ *   <li><b>删除前留快照</b>：把要删的行（键 + 映射列值）写进修复记录，供人工追溯与手工回补。
+ *       快照不是备份，但"删了什么"必须可查——这是审计的最低要求。</li>
+ * </ol>
+ *
+ * <p>另外三道硬闸：核对必须完整（未截断）、单次键数有上限、键必须是整数
+ * （非整数主键的参数化删除规则是另一件事，见 B28）。
+ */
+@Service
+public class RepairService {
+
+    private static final Logger log = LoggerFactory.getLogger(RepairService.class);
+
+    private static final int SNAPSHOT_PREVIEW = 20;
+    private static final int REASON_MAX = 200;
+
+    private final RepairRepository repository;
+    private final ReconcileRepository reconcileRepository;
+    private final ReconcileService reconcileService;
+    private final TaskService taskService;
+    private final DataSourceRepository datasourceRepository;
+    private final SecretCipher secretCipher;
+    private final DorisRowDeleter deleter;
+    private final AuditLogRepository auditLogRepository;
+    private final RepairProperties properties;
+    private final ObjectMapper objectMapper;
+
+    public RepairService(
+            RepairRepository repository,
+            ReconcileRepository reconcileRepository,
+            ReconcileService reconcileService,
+            TaskService taskService,
+            DataSourceRepository datasourceRepository,
+            SecretCipher secretCipher,
+            DorisRowDeleter deleter,
+            AuditLogRepository auditLogRepository,
+            RepairProperties properties,
+            ObjectMapper objectMapper) {
+        this.repository = repository;
+        this.reconcileRepository = reconcileRepository;
+        this.reconcileService = reconcileService;
+        this.taskService = taskService;
+        this.datasourceRepository = datasourceRepository;
+        this.secretCipher = secretCipher;
+        this.deleter = deleter;
+        this.auditLogRepository = auditLogRepository;
+        this.properties = properties;
+        this.objectMapper = objectMapper;
+    }
+
+    // ------------------------------------------------------------------ 计划
+
+    /**
+     * 创建修复计划（**不删任何数据**）。
+     *
+     * @param request 必须带 `reason` 与 `acknowledgeDestructive=true`——这是"批准"的落地点
+     */
+    public RepairView plan(String taskId, PlanRequest request) {
+        TaskRecord task = taskService.require(taskId);
+        if (request == null) {
+            throw ApiException.badRequest("缺少请求体：必须提供 reconcileJobId、reason 与 acknowledgeDestructive");
+        }
+        if (!Boolean.TRUE.equals(request.acknowledgeDestructive())) {
+            throw ApiException.badRequest(
+                    "这是删除生产数据的操作：必须显式传 acknowledgeDestructive=true 表示已了解风险");
+        }
+        String reason = trimToNull(request.reason());
+        if (reason == null) {
+            throw ApiException.badRequest("必须填写删除原因（reason）：审计要回答「为什么删」");
+        }
+        if (reason.length() > REASON_MAX) {
+            throw ApiException.badRequest("删除原因不能超过 " + REASON_MAX + " 字符");
+        }
+        if (isBlank(request.reconcileJobId())) {
+            throw ApiException.badRequest("必须提供 reconcileJobId（依据哪次核对发起修复）");
+        }
+
+        ReconcileJobRecord job = reconcileRepository.findById(request.reconcileJobId())
+                .orElseThrow(() -> ApiException.notFound("核对作业不存在: " + request.reconcileJobId()));
+        if (!job.taskId().equals(taskId)) {
+            throw ApiException.conflict("该核对作业不属于这个任务（核对属于任务 " + job.taskId() + "）");
+        }
+        if (job.status() != ReconcileStatus.DIFF_FOUND && job.status() != ReconcileStatus.SUCCEEDED) {
+            throw ApiException.conflict("核对尚未成功完成（当前 " + job.status() + "），不能据此删除数据");
+        }
+        if (job.truncated()) {
+            throw ApiException.conflict(
+                    "该核对达到扫描上限（未完整核对）：此时只知道一部分多余键，删除会「修一部分、假装修完」。"
+                            + "请先用范围或分片把核对做完整，再发起修复");
+        }
+        if (job.extraKeys() <= 0) {
+            throw ApiException.conflict("该核对没有发现多余键，无需修复");
+        }
+        repository.findPending(taskId).ifPresent(pending -> {
+            throw ApiException.conflict("该任务已有待确认的修复（" + pending.id()
+                    + "）；请先确认或取消它");
+        });
+
+        int maxKeys = properties.maxKeysOrDefault();
+        ExtraKeyScan scan = reconcileService.scanExtraKeys(job.id(), maxKeys);
+        if (scan.truncated()) {
+            throw ApiException.conflict(
+                    "复核时扫描达到上限（" + maxKeys + " 个键）：键集合不完整，不能删。"
+                            + "请缩小核对范围（时间/主键区间）或分片后分批修复");
+        }
+        if (scan.empty()) {
+            throw ApiException.conflict(
+                    "复核发现当前已没有多余键（可能已被修复，或上次核对结果已过期）；未做任何修改");
+        }
+        requireIntegerKeys(scan);
+
+        String snapshot = snapshot(scan);
+        Instant now = Instant.now();
+        RepairRecord record = new RepairRecord(
+                RepairRepository.newId(), taskId, job.id(), RepairRecord.RepairType.EXTRA_KEYS,
+                scan.sinkTable(), String.join(",", scan.keyColumns()),
+                RepairStatus.PENDING, scan.extras().size(), 0, 0, snapshot, reason,
+                "待确认：将删除 " + scan.extras().size() + " 行（键 " + sampleKeys(scan)
+                        + (scan.extras().size() > SNAPSHOT_PREVIEW ? " 等" : "") 
+                        + "）；已留存删除前快照。确认前不会删除任何数据",
+                now, now, null);
+        repository.insert(record);
+        auditLogRepository.record("REPAIR_CREATE", "task", taskId,
+                "repair=" + record.id() + ",reconcile=" + job.id() + ",sink=" + scan.sinkTable()
+                        + ",keys=" + scan.extras().size() + ",reason=" + reason);
+        log.info("修复计划已创建 task={} repair={} keys={} sink={}",
+                task.id(), record.id(), scan.extras().size(), scan.sinkTable());
+        return view(record);
+    }
+
+    // ------------------------------------------------------------------ 执行
+
+    /**
+     * 确认并执行删除。
+     *
+     * <p>执行前**再复核一次**：只删「计划时多余 + 此刻仍多余」的键。
+     */
+    public RepairView confirm(String id) {
+        RepairRecord record = require(id);
+        if (record.status() != RepairStatus.PENDING) {
+            throw ApiException.conflict("只有待确认（PENDING）的修复可以执行，当前 " + record.status());
+        }
+        Set<String> plannedKeys = plannedKeys(record);
+        if (plannedKeys.isEmpty()) {
+            throw ApiException.conflict("修复计划里没有待删除的键（快照为空），请重新创建计划");
+        }
+
+        ReconcileJobRecord job = reconcileRepository.findById(record.reconcileJobId())
+                .orElseThrow(() -> ApiException.conflict("依据的核对作业已不存在，无法执行"));
+        ExtraKeyScan current = reconcileService.scanExtraKeys(job.id(), properties.maxKeysOrDefault());
+        if (current.truncated()) {
+            RepairRecord failed = record.copy(RepairStatus.FAILED, null, null, null, null,
+                    "执行前复核扫描达到上限，键集合不完整，已放弃执行（未删除任何数据）", Instant.now());
+            repository.update(failed);
+            auditLogRepository.recordFailure("REPAIR_FAILED", "task", record.taskId(),
+                    "repair=" + record.id() + ",at=pre-check,truncated=true");
+            return view(failed);
+        }
+
+        Map<String, ExtraKeyScan.ExtraKey> stillExtra = new LinkedHashMap<>();
+        for (ExtraKeyScan.ExtraKey key : current.extras()) {
+            if (plannedKeys.contains(key.keyText())) {
+                stillExtra.put(key.keyText(), key);
+            }
+        }
+        int skipped = plannedKeys.size() - stillExtra.size();
+
+        if (stillExtra.isEmpty()) {
+            // 一条都没删：这是正确结果，不是失败——说明源端已经补回来了
+            RepairRecord done = record.copy(RepairStatus.SUCCEEDED, plannedKeys.size(), 0, skipped, null,
+                    "执行前复核发现这些键已不再是多余键（源端已存在或目标端已消失），未删除任何数据；"
+                            + "如需处理请重新核对", Instant.now());
+            repository.update(done);
+            auditLogRepository.record("REPAIR_DONE", "task", record.taskId(),
+                    "repair=" + record.id() + ",deleted=0,skipped=" + skipped);
+            return view(done);
+        }
+
+        DataSourceRecord sink = resolveSink(job);
+        String password = decrypt(sink);
+        List<List<String>> keyValues = new ArrayList<>();
+        for (ExtraKeyScan.ExtraKey key : stillExtra.values()) {
+            keyValues.add(key.keyValues());
+        }
+        int deleted;
+        try {
+            deleted = deleter.deleteByKeys(sink, password, current.sinkTable(),
+                    current.keyColumns(), keyValues, properties.chunkSizeOrDefault());
+        } catch (RuntimeException e) {
+            RepairRecord failed = record.copy(RepairStatus.FAILED, plannedKeys.size(), 0, skipped, null,
+                    "删除失败：" + safe(e.getMessage())
+                            + "；已删除的行不会自动回滚，请按快照人工核对", Instant.now());
+            repository.update(failed);
+            auditLogRepository.recordFailure("REPAIR_FAILED", "task", record.taskId(),
+                    "repair=" + record.id() + ",keys=" + keyValues.size() + ",error=" + safe(e.getMessage()));
+            log.warn("修复执行失败 repair={}: {}", record.id(), safe(e.getMessage()));
+            return view(failed);
+        }
+
+        RepairRecord done = record.copy(RepairStatus.SUCCEEDED, plannedKeys.size(), deleted, skipped, null,
+                "已删除 " + deleted + " 行（提交 " + keyValues.size() + " 个键"
+                        + (skipped > 0 ? "，跳过 " + skipped + " 个执行前已不再多余的键" : "")
+                        + "）；快照已留存，删除不可自动回滚", Instant.now());
+        repository.update(done);
+        auditLogRepository.record("REPAIR_DONE", "task", record.taskId(),
+                "repair=" + record.id() + ",deleted=" + deleted + ",submitted=" + keyValues.size()
+                        + ",skipped=" + skipped);
+        log.info("修复完成 repair={} deleted={} skipped={}", record.id(), deleted, skipped);
+        return view(done);
+    }
+
+    /** 取消（仅 PENDING；未执行任何删除）。 */
+    public RepairView cancel(String id) {
+        RepairRecord record = require(id);
+        if (record.status() != RepairStatus.PENDING) {
+            throw ApiException.conflict("只有待确认（PENDING）的修复可以取消，当前 " + record.status());
+        }
+        RepairRecord canceled = record.copy(RepairStatus.CANCELED, null, null, null, null,
+                "已取消，未删除任何数据", Instant.now());
+        repository.update(canceled);
+        auditLogRepository.record("REPAIR_CANCEL", "task", record.taskId(), "repair=" + record.id());
+        return view(canceled);
+    }
+
+    public RepairView get(String id) {
+        return view(require(id));
+    }
+
+    public List<RepairView> listByTask(String taskId) {
+        return repository.findByTask(taskId).stream().map(this::view).toList();
+    }
+
+    // ------------------------------------------------------------------ 内部
+
+    /** 非整数主键的删除需要单独的字面量转义规则（B28）；这里直接拒绝而不是凑合。 */
+    private void requireIntegerKeys(ExtraKeyScan scan) {
+        for (ExtraKeyScan.ExtraKey key : scan.extras()) {
+            for (String value : key.keyValues()) {
+                if (value == null || !value.trim().matches("-?\\d{1,19}")) {
+                    throw ApiException.conflict(
+                            "该表的键不是整数（示例键 " + key.keyText() + "）：自动删除需要另行设计"
+                                    + "字面量转义规则（B28 未关闭），本次不做删除");
+                }
+            }
+        }
+    }
+
+    private String snapshot(ExtraKeyScan scan) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (ExtraKeyScan.ExtraKey key : scan.extras()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("key", key.keyText());
+            row.put("values", key.values());
+            rows.add(row);
+        }
+        try {
+            return objectMapper.writeValueAsString(rows);
+        } catch (Exception e) {
+            throw new IllegalStateException("快照序列化失败：" + e.getMessage(), e);
+        }
+    }
+
+    private List<RepairView.SnapshotEntry> snapshotEntries(RepairRecord record) {
+        if (isBlank(record.snapshotJson())) {
+            return List.of();
+        }
+        try {
+            List<RepairView.SnapshotEntry> entries = objectMapper.readValue(
+                    record.snapshotJson(), new TypeReference<List<RepairView.SnapshotEntry>>() { });
+            return entries.size() <= SNAPSHOT_PREVIEW ? entries : entries.subList(0, SNAPSHOT_PREVIEW);
+        } catch (Exception e) {
+            // 快照读不出来不影响事实判断（键集合由 deleted/skipped/planned 三个数字表达）
+            log.warn("修复快照解析失败 repair={}: {}", record.id(), e.getMessage());
+            return List.of();
+        }
+    }
+
+    private Set<String> plannedKeys(RepairRecord record) {
+        Set<String> keys = new LinkedHashSet<>();
+        if (isBlank(record.snapshotJson())) {
+            return keys;
+        }
+        try {
+            List<Map<String, Object>> rows = objectMapper.readValue(
+                    record.snapshotJson(), new TypeReference<List<Map<String, Object>>>() { });
+            for (Map<String, Object> row : rows) {
+                Object key = row.get("key");
+                if (key != null) {
+                    keys.add(String.valueOf(key));
+                }
+            }
+        } catch (Exception e) {
+            throw new IllegalStateException("修复快照损坏，无法安全执行（未删除任何数据）：" + e.getMessage(), e);
+        }
+        return keys;
+    }
+
+    private DataSourceRecord resolveSink(ReconcileJobRecord job) {
+        TaskSpecDocument document = taskService.documentOfVersion(job.taskId(), job.taskVersion());
+        return datasourceRepository.findById(document.sinkDatasourceId())
+                .orElseThrow(() -> ApiException.conflict("目标数据源不存在：" + document.sinkDatasourceId()));
+    }
+
+    private String decrypt(DataSourceRecord datasource) {
+        EncryptedSecret secret = datasourceRepository.findSecret(datasource.id())
+                .orElseThrow(() -> ApiException.conflict("数据源缺少凭据，无法删除：" + datasource.name()));
+        return secretCipher.decrypt(datasource.id(), secret);
+    }
+
+    private RepairRecord require(String id) {
+        return repository.findById(id).orElseThrow(() -> ApiException.notFound("修复作业不存在: " + id));
+    }
+
+    private RepairView view(RepairRecord record) {
+        return new RepairView(
+                record.id(), record.taskId(), record.reconcileJobId(), record.repairType(),
+                record.sinkTable(), record.keyColumns(), record.status(),
+                record.plannedKeys(), record.deletedRows(), record.skippedKeys(),
+                record.reason(), record.message(), snapshotEntries(record),
+                record.status() == RepairStatus.PENDING,
+                record.createdAt(), record.updatedAt(), record.finishedAt());
+    }
+
+    private String sampleKeys(ExtraKeyScan scan) {
+        List<String> keys = scan.extras().stream()
+                .limit(SNAPSHOT_PREVIEW)
+                .map(ExtraKeyScan.ExtraKey::keyText)
+                .toList();
+        return String.join("、", keys);
+    }
+
+    private static String safe(String value) {
+        return value == null ? "-" : value;
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    private static String trimToNull(String value) {
+        return isBlank(value) ? null : value.trim();
+    }
+
+    /** 创建修复计划的请求。 */
+    public record PlanRequest(String reconcileJobId, String reason, Boolean acknowledgeDestructive) {
+    }
+}

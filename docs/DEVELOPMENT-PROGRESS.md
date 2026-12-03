@@ -1,0 +1,1344 @@
+# 载数方舟（DataArk）项目开发进度
+
+> 本文件是仓库内**唯一**维护以下内容的文档：开发指导标准、交付进度、质量门禁证据、
+> 遗留与未验证项、变更记录。
+>
+> 其他文档（README / PRD / ARCHITECTURE / RUNBOOK / API / DEPLOY-* / ADR）只描述
+> 产品需求、架构设计、操作步骤与决策依据，**不再重复维护进度与交付状态**；
+> 若与本文档冲突，以本文档为准。
+>
+> 最后更新：2026-12-03
+
+## 1. 文档约定
+
+- **新增进度信息只写这里**：完成情况、测试数量、里程碑关闭、发布计划、验证记录、遗留项。
+- 产品范围与验收口径写在 `docs/PRD.md`；架构与模块边界写在 `docs/ARCHITECTURE.md`；
+  决策理由写在 `docs/ADR/`；运维步骤写在 `docs/RUNBOOK.md` 与 `deploy/`。
+- 遗留项使用 `B`/`H`/`M` 等编号，编号一旦分配不再复用；关闭时保留记录并标注关闭日期。
+- 结论必须有证据：命令、输出摘要、环境说明。**未验证不等于通过**，禁止把"没测出问题"写成"已验证"。
+
+## 2. 开发指导标准
+
+### 2.1 角色与范围
+
+Java 21 / Spring Boot 3 + Vue 3 / TypeScript + Flink CDC 3.7 + Apache Doris 工程。
+产品中文名 **载数方舟**，英文名 **DataArk**，仓库与工程统一使用 `dataark` 前缀。
+产品目标是轻量 Web 管理平台：底层实时同步使用 Flink CDC，历史范围补数使用独立批量执行器；
+KJB/KTR 仅做安全解析并生成 TaskSpec，**不在平台内运行 Kettle**。
+
+### 2.2 执行顺序（强制）
+
+1. 先读 `docs/PRD.md`、`docs/ARCHITECTURE.md`、本文档与当前任务说明，再读已有代码；
+   缺文件按阶段补充，不凭空假定存在。
+2. 一次只完成一个任务编号。开始前说明目标、拟修改文件、实现步骤与验收命令；
+   结束必须运行测试并给出真实证据。
+3. 先做后端契约与测试，再做 UI；不能只产出页面就宣称功能完成。
+4. 关键决策写入 `docs/ADR/`；版本锁定，不擅自升级依赖。
+5. 遇到未知环境或连接器行为时，先查锁定版本的官方文档；
+   不使用未经验证的 SNAPSHOT 特性。
+
+### 2.3 安全红线
+
+- 禁止未经用户明确授权读写生产库；集成测试只能使用隔离/脱敏数据库。
+- 禁止提交、打印、回显明文密码、Token、真实主机地址与账号；
+  仓库只保留 `.env.example` 与占位符，真实值走环境变量或密钥服务。
+- 禁止执行上传 KJB/KTR 中的 SQL、Shell、JavaScript、Java 代码；
+  解析必须防 XXE、Zip Slip、压缩炸弹与 SSRF。
+- 禁止未经备份与批准执行 `DROP`、`TRUNCATE`、自动建表、覆盖或大范围重写。
+- 禁止以 `MAX(业务时间)` 的简单查询替代可靠 CDC 并宣称不漏数。
+- 禁止吞异常、虚报成功、无条件重试非幂等写入、忽略 Doris Stream Load 过滤行。
+- 禁止把真实 IP、账号、密码、截图中的环境信息写入任何提交文件（含文档与测试脚本）。
+
+### 2.4 正确性原则
+
+- Flink CDC YAML 先经官方 CLI 编译提交；Flink REST 只用于作业状态、checkpoint 等查询，
+  不能把 YAML 当 JAR 直接提交。
+- 每个任务版本不可变，记录 `runId`/`jobId`；状态变化可追踪，启动与补数请求应可幂等。
+- CDC 全量快照与 binlog 交接必须通过故障恢复与逐键一致性测试。
+- Doris Unique Key 可能因乱序 Upsert 覆盖新值，必须确认版本策略。
+- 数据核对必须区分：数量差异、缺失键、多余键、字段差异。
+
+### 2.5 统一交付格式
+
+每轮输出：本轮目标；修改文件；关键实现；测试命令及结果；风险/未完成项；下一轮任务。
+无法运行或缺少环境时写"未验证"，严禁宣称通过。
+
+### 2.6 工程命名契约
+
+| 项 | 约定 |
+|---|---|
+| 产品名 | 载数方舟 / DataArk |
+| 仓库前缀 | `dataark` |
+| 模块 | `dataark-server`、`dataark-web`、`dataark-engine`、`dataark-migrator` |
+| 旧名 | 不再使用 `mysql-doris-sync` |
+
+### 2.7 目录契约
+
+`frontend/` 前端；`backend/` 后端；`docs/` 需求/架构/ADR/API/运维；`deploy/` 部署；
+`tests/` 集成与性能；`examples/` 安全示例。前后端契约由 OpenAPI 维护。
+
+### 2.8 版本与依赖基线
+
+| 组件 | 版本 | 说明 |
+|---|---|---|
+| JDK | 21 | 构建与运行统一 21，`mvn -v` 的运行时版本必须是 21 |
+| Spring Boot | 3.5.x | 后端管理 API |
+| Vue / TypeScript / Vite | 3.5 / 5.x / 5.x | 前端与构建 |
+| Element Plus | 2.9.x | UI 组件库 |
+| Flink CDC | 3.7 | 与 Flink 1.20.x 配套，锁定版本 |
+| Apache Doris | 3.x | 目标库，Unique Key 模型 |
+| 元数据库 | SQLite | 单实例部署；放在数据目录 |
+
+依赖版本锁定，不擅自升级；确需升级必须单独提交并附兼容性证据。
+
+### 2.9 文档与契约纪律
+
+- `docs/API.md` 与 `docs/openapi/dataark-api-v1.yaml` 同源维护，
+  由 `OpenApiContractTest` 双向校验"控制器有 → 契约必须有"。
+- 新增接口必须同时更新 API 文档与 OpenAPI，否则构建失败。
+- 每次变更同步更新对应 ADR、运行手册与本文档的进度记录。
+
+## 3. 进度总览
+
+### 3.1 里程碑状态（截至 2026-12-03）
+
+| 模块 | 核心能力 | 里程碑 | 状态 |
+|---|---|---|---|
+| 工程基线 | Monorepo、健康检查、最小首页、CI、测试框架 | T001 | 已交付 |
+| 数据源 CRUD | MySQL/Doris 新增编辑删除、AES-GCM 凭据加密、分级连接测试 | T002 | 已交付 |
+| 数据源元数据 | MySQL/Doris 库表字段、索引、Doris Key 模型与分桶（只读） | T003 | 已交付 |
+| 同步任务 | TaskSpec、字段映射、合法性校验、版本不可变、server-id 唯一 | T005 | 已交付 |
+| CDC 编排 | Flink CDC 3.7 YAML 生成、CLI 提交、状态/停止/恢复 | T004–T006 | 已交付（真实集群验证） |
+| 历史补数 | 时间/主键分片、Stream Load、重试、断点续跑 | T007 | 已交付（真实 E2E） |
+| 数据核对 | 月/日计数、组合键差异、字段差异、分片与表结构对比 | T008 | 已交付 |
+| Kettle 迁移 | KJB/KTR/ZIP 只读解析、迁移报告、TaskSpec 草稿 | T009 | 已交付 |
+| 管理页面 | 数据源、任务、监控、核对、迁移、审计页面 | T010 | 已交付 |
+| 交付 | 压测、脱敏、备份恢复、上线手册 | T011 | 已交付（L1 压测闭环，L2 待上线后） |
+| 运行治理 | 状态自动收敛、保存点管理、跨文件系统恢复 | B02/B03/B14 | 已交付（HDFS/S3 端到端未验证） |
+| 调度与容量 | 提交准入（slot + 内存）、排队、超时、显式序号 | B01/B06/B16 | 已交付 |
+| 编排 | 暂停实时 → 补数 → 恢复（失败补偿 + 界面入口） | B18/B62 | 已交付 |
+| 升级切换 | 先起后停双跑、settle 窗口、失败回退、界面入口 | B04/B64 | 已交付（真实双跑未验证） |
+| 多余键修复 | 两步确认、执行前复核、删除前快照、审计、界面入口 | B29/B64 | 已交付（真实 DELETE 未验证） |
+| 鉴权与审计 | 三角色最小授权、审计查询、越权拒绝留痕 | B11/B12/B41/B42 | 已交付 |
+
+当前已形成的闭环：数据源（AES-256-GCM 加密 + 分级探测）→ 元数据只读 → 任务与不可变版本 →
+CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提交准入与排队 →
+历史补数（分片 / Stream Load / label 幂等 / 断点续跑）→ 数据核对（四类差异 / 分片 / 表结构对比）→
+差异直接补数 → Kettle 迁移（只读解析 + 草稿建任务）→「暂停实时 → 补数 → 恢复」编排 →
+配置升级「先起后停」切换 → 多余键修复 → 鉴权与审计 → 运行总览与运维中心。
+
+### 3.2 用例规模
+
+| 范围 | 数量 | 说明 |
+|---|---|---|
+| 后端 | 549 | server 477 + engine 36 + migrator 36 |
+| 前端 | 175（20 个文件） | Vitest 组件与工具函数用例 |
+| 浏览器 E2E | 8 条断言 | 真实浏览器 + 真实后端 + 假引擎（不证明真实同步） |
+| 鉴权冒烟 | 30 项断言 | 真实进程 |
+| 真实 MySQL→Doris E2E | 83 项断言 | 需 Doris 环境 |
+
+> 用例数量随迭代变化，以当次 `mvn verify` / `pnpm test` 输出为准。
+
+## 4. 质量门禁与验证证据
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 后端测试 + 打包 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS，`Tests run: 549, Failures: 0` |
+| 前端类型检查 | `cd frontend && pnpm typecheck` | 通过（无错误输出） |
+| 前端单元测试 | `cd frontend && pnpm test` | 20 个文件 / 175 个用例通过 |
+| 前端生产构建 | `cd frontend && pnpm build` | 通过 |
+| 浏览器 E2E | `bash tests/e2e-browser/run.sh` | 登录→启动→RUNNING→停止→STOPPED + 截图（需 Docker） |
+| 鉴权冒烟 | `bash tests/auth-smoke/run.sh` | 30 项断言 |
+| 契约一致性 | `mvn -f backend/pom.xml -pl dataark-server -am -Dtest=OpenApiContractTest test` | 双向零漂移 |
+| 仓库完整性 | `bash tests/ci/check-repo-completeness.sh` | 未跟踪/被忽略源码 + `.gitignore` 裸目录规则 |
+| 干净克隆构建 | `bash tests/ci/clean-clone-build.sh` | 克隆到临时目录后跑后端 verify + 前端 typecheck/test/build |
+| 备份恢复演练 | `bash tests/backup-restore/run.sh` | 18 项断言 |
+| 压测 | `bash tests/perf/run.sh 200000` | 需 Doris；结论见 `docs/PERF.md` |
+| 真实 E2E | `bash tests/e2e/run.sh` | 需 Doris；83 项断言 |
+| 黑盒冒烟 | `bash tests/smoke/health-smoke.sh` | `SMOKE OK` |
+
+CI（`.github/workflows/ci.yml`）在 push / PR 时执行后端 verify、前端 typecheck/test/build，
+并额外跑 `clean-clone` job：显式 `git clone` 到临时目录后重建，
+证明**提交内容**（而非本地工作区）可构建。
+
+容器化验证（2026-11-24）：两镜像构建、容器启动、Nginx `/api` 反代、SPA 路由回落、
+traceId 透传、非 root 运行、健康检查门控、命名卷持久化、容器内真实 JDBC 连接测试均通过。
+镜像体积：`dataark-server` 193 MB、`dataark-web` 74 MB。
+
+数据源加密验证（T002，隔离环境）：真实 MySQL 8.4.13 容器 → 数据源创建 → 保存的密码解密 →
+`TCP`/`JDBC` 两步 `PASS`、`status=UP`；断开容器后同一数据源返回 `FAIL + SKIPPED` 并置 `DOWN`；
+SQLite 文件检索确认不含明文密码。
+
+## 5. 遗留与未闭环
+
+> 完整台账见附录 A。这里只列会影响交付判断的项。
+
+### 5.1 未闭环项与风险
+
+| 类别 | 项 | 影响 | 出口条件 |
+|---|---|---|---|
+| P1 | **B34** 500 万行压测 | L1 已闭环（本机 5M 实测，见 `docs/PERF.md` §5.9）；L2 属上线后工作 | L1（上线前）：一台独占小机或本机 Docker，只验平台侧；L2（上线后）：生产规格集群 + 低峰窗口 |
+| 未验证 | **AH10** 浏览器 E2E 进 CI | 本地可跑，CI 需引入 Playwright（新依赖决策） | 本地门禁 + QA 阶段人工触发 |
+| 未验证 | **AF15** 多余键真实删除 | 两步确认/复核/快照/审计都有覆盖，真实 Doris 上的 DELETE 从未执行 | 隔离 Doris 环境，用可重建测试表 |
+| 未验证 | **AE14** 切换双跑端到端 | 状态机/回退/索引有覆盖，「真实双跑无空窗无回退」未在集群上证明 | 真实 Flink + Doris，双跑期间持续写入并逐键核对 |
+| 未验证 | **Z8** HDFS/S3 保存点端到端 | 跨文件系统恢复只有平台侧契约验证 | 真实 Flink + HDFS/S3 环境 |
+| 未验证 | **M12** 真实 Kettle 样本覆盖率 | 解析只在自造样本上验证过 | 3–5 组脱敏 KJB/KTR 样本 |
+| 未验证 | **H12** 真实单 slot 集群排队 | 排队逻辑只用假引擎覆盖决策路径 | 隔离 Flink 集群（单 slot） |
+| 约束 | **B37** 仅支持单实例 | 会话/排队推进/巡检都在进程内，多实例会掉登录 + 重复推进 | 多实例前换共享会话 + 分布式锁 |
+| 已知限制 | 任务列表未分页 | 任务上千后响应体变大（语句数已恒定） | 列表分页（前后端一起改） |
+
+> **未验证不等于通过**。上表中的"未验证"项有实现、有单元/契约测试，但没有在真实环境闭环。
+
+### 5.2 B34 的出口条件分级
+
+**先纠正一个误用**：B34 原来的出口条件是「3BE + replica3 + 空闲主机」。
+那条条件本来是给**对外承诺吞吐**用的，却被当成了**上线门禁**，导致上线判断被
+"要等生产规格空闲集群"卡住。两件事必须拆开：
+
+| 级别 | 要回答的问题 | 环境要求 | 结论能说明什么 | 时机 |
+|---|---|---|---|---|
+| L1 平台侧能力（2026-11-26 达成） | 5M 规模下平台会不会崩/假死/内存失控？吞吐下限是多少？ | 任意一台独占机器（本机 Docker 即可）；Doris 允许单 BE、`replication_num=1` | 「平台能扛住 5M，下限约 X 行/秒」——不可对外承诺 | 上线前 |
+| L2 对外产能承诺 | 按什么吞吐/SLA 对客户承诺？多 BE 是否线性？ | 与交付同版本、≥3 BE、`replication_num=3`、无其它负载、同机房、SSD | 可写进合同/SLA 的数字 | 上线后低峰窗口 |
+
+L1 验收口径（不要求 3BE）：跑完造数/补数/核对全流程；产出补数吞吐（行/秒）、
+核对吞吐（键/秒）、平台 JVM 内存峰值；写明环境（单 BE / replica=1 / 是否共享 / 磁盘类型）；
+期间不得因平台自身原因中断。L1 结果：5M 跑通，77,182 行/秒、145,298 键/秒、内存峰值 1,732 MiB。
+L2 未完成时，对外只能说"已按 L1 验证平台侧能力"，不得给出产能数字。
+
+## 6. 路线图
+
+| 优先级 | 事项 | 说明 |
+|---|---|---|
+| P1 | B34-L2 产能承诺 | 上线后在低峰窗口用生产规格集群补测 |
+| 约束 | B37 多实例支持 | 需先做共享会话 + 分布式调度锁，当前仅支持单实例 |
+| P2 | 未验证项补齐 | Z8 保存点跨文件系统、M12 真实 Kettle 样本、H12 真实单 slot 排队、AE14 切换双跑、AF15 真实 DELETE、AH10 E2E 进 CI |
+| P2 | 体验与工程化小项 | 见附录 A 台账（B13/B15/B17/B19/B26/B28/B30–B36/B38–B40 等） |
+
+## 7. 变更记录
+
+### V0.3.0 变更说明（运行总览与运维中心整合）
+
+> 基线：V0.2.0（六个页面）　｜　范围：信息架构与页面体验，**不含同步引擎改造**
+> 交付日期：2026-11-30　｜　分支：`main`（工作区改动，尚未提交）
+
+#### 1. 本轮做了什么
+
+| # | 内容 | 状态 |
+|---|---|---|
+| ① | 五项一级导航 + 旧路由兼容 | 完成 |
+| ② | 运行总览（默认首页，真实聚合数据 + 明确空态） | 完成 |
+| ③ | 运维中心整合（运行环境 / 运行日志 / 审计日志） | 完成 |
+| ④ | 任务详情五标签页（运行/补数/核对/版本集中） | 完成 |
+| ⑤ | 数据源能力状态、Kettle 迁移摘要、审计详情抽屉 | **部分完成**（见第 6 节） |
+| — | 只读聚合 API（新增 2 个） | 完成 |
+
+#### 2. 新增/修改文件
+
+##### 后端（dataark-server）
+```
+新增 backend/dataark-server/src/main/java/com/dataark/server/overview/OverviewController.java
+新增 backend/dataark-server/src/main/java/com/dataark/server/overview/OverviewService.java
+新增 backend/dataark-server/src/main/java/com/dataark/server/overview/dto/OverviewSummary.java
+新增 backend/dataark-server/src/test/java/com/dataark/server/overview/OverviewSummaryApiTest.java
+修改 backend/dataark-server/src/main/java/com/dataark/server/task/run/RunRepository.java      （+findLatestPerTask/findRecent）
+修改 backend/dataark-server/src/main/java/com/dataark/server/reconcile/ReconcileRepository.java（+findRecent/countFinishedSince）
+修改 backend/dataark-server/src/main/java/com/dataark/server/backfill/BackfillRepository.java  （+findRecent/countActive/sumFailedShardsSince）
+```
+
+##### 前端（frontend）
+```
+新增 src/views/OverviewView.vue                运行总览
+新增 src/views/OpsEnvironmentView.vue          运维中心 → 运行环境
+新增 src/views/OpsLogsView.vue                 运维中心 → 运行日志
+新增 src/views/TaskDetailView.vue              任务详情（5 标签页）
+新增 src/components/OpsTabs.vue                运维中心子导航
+新增 src/api/overview.ts                       聚合接口客户端
+新增 src/types/overview.ts                     聚合接口类型
+新增 tests/router-v030.spec.ts                 路由回归（8 用例）
+新增 tests/overview-v030.spec.ts               总览组件回归（7 用例）
+修改 src/router/index.ts                       五入口 + 旧路由重定向 + adminOnly 守卫
+修改 src/App.vue                               顶栏五项导航 + 运维中心前缀激活 + 版本标签
+修改 src/views/EngineSettingsView.vue          去掉重复 h2（作为运维中心子块复用）
+修改 src/components/HealthPanel.vue            去掉 "GET /api/v1/health" 研发文案
+```
+
+#### 3. 接口清单
+
+| 方法 | 路径 | 用途 | 鉴权 |
+|---|---|---|---|
+| GET | `/api/v1/overview/summary?window=24h` | 总览聚合（任务/异常/数据源/核对/补数/容量/未接入指标/最近列表） | 登录可读 |
+| GET | `/api/v1/runs?limit=50&taskId=&status=` | 跨任务运行列表（运行日志页） | 登录可读 |
+
+既有接口全部保留，响应结构未改动。指标口径见 `docs/metrics/overview-metrics.md`，路由映射见 `docs/architecture/dataark-v0.3-information-architecture.md`。
+
+#### 4. 测试命令与结果（本机实测）
+
+##### 后端
+```
+mvn -f backend/pom.xml -pl dataark-server -am test -Dtest=OverviewSummaryApiTest -Dsurefire.failIfNoSpecifiedTests=false
+→ Tests run: 4, Failures: 0, Errors: 0, Skipped: 0 / BUILD SUCCESS
+
+mvn -f backend/pom.xml -pl dataark-server -am test -Dtest=RunQueueApiTest -Dsurefire.failIfNoSpecifiedTests=false
+→ Tests run: 5, Failures: 0, Errors: 0, Skipped: 0 / BUILD SUCCESS（既有队列回归未被破坏）
+```
+
+##### 前端
+```
+pnpm vue-tsc --noEmit                  → exit 0（无输出）
+pnpm vitest run                        → Test Files 22 passed / Tests 189 passed
+pnpm build                             → ✓ built（exit 0）
+```
+
+##### 部署后实测（Docker 本地全栈 `dataark-loop`）
+- `GET /api/v1/overview/summary` 未登录 → **401**（鉴权生效）
+- 登录后 `/` → 重定向 `/overview`，页面显示真实数据：任务 1（1 运行中）、数据源 2（MySQL 1 / Doris 1 / 可用 2）、容量 **7/8 slot**、处理量与延迟显示「未接入 + 原因」
+- 顶栏恰为五项：运行总览 / 同步任务 / 数据源 / Kettle 迁移 / 运维中心
+
+#### 5. 关键实现说明
+
+1. **总览不用假数据**：`processedRows`、`cdcLagSeconds`、`throughputTrend` 在 `sync_task_run` 中无对应列，服务端一律返回 `value=null + NOT_AVAILABLE + reason`，界面渲染「未接入」。有用例 `reportsNotAvailableInsteadOfFakeNumbers` 兜底。
+2. **异常口径单一**：`tasks.failed` 与 `abnormalTaskCount` 同源（每任务最新运行是否 FAILED），避免"异常 1 个但失败 2 个"的自相矛盾。
+3. **最新运行用 `MAX(rowid)`**：时间以 `Instant.toString()` 存会省略末尾 0，字符串比较与真实时间不一致，沿用仓库既有教训。
+4. **容量只查一次**：数值与状态同源，避免两次查询拿到不同 slot 快照导致"状态说有、数值说没有"。
+5. **动作不重写**：任务详情的运行/补数/核对/版本仍打开 V0.2.0 的弹窗组件，权限判断、状态判定、二次确认与审计完全沿用。
+6. **旧路由全兼容**：`/settings`→`/ops/environment`、`/audit`→`/ops/audit`、`/migrations`→`/migration`、`/`→`/overview`、未知路径→总览，均有路由用例。
+
+#### 6. 已知偏差与未完成项（如实记录）
+
+| 项 | 现状 | 原因 / 下一步 |
+|---|---|---|
+| 任务列表操作未收敛为「详情 + 启动/停止 + 更多」 | 仍保留全部按钮，并新增详情入口 | 现有 20+ 个用例直接点击 `task-runs/backfill/reconcile/edit/versions/validate/delete`；一次性改会造成大面积测试失效。计划单独一轮：新增 `更多` 下拉 + 统一改用例断言 |
+| 数据源能力状态细分（JDBC/CDC/Stream Load 分项） | 未实现分项徽标 | 后端探测有 TCP→JDBC→FE HTTP 分级步骤，但**结果不持久化**，且无 binlog 权限探测；需先加持久化字段，否则只能靠"按需检测"弹窗 |
+| Kettle 迁移摘要卡 / 问题清单 / 折叠映射 | 未实现 | 本轮聚焦 IA 与总览；现有列映射 chip 已在前一轮优化 |
+| 审计列表摘要 + 详情抽屉 | 未实现（仍是表格内换行全文） | 同上，留待下一轮 |
+| `HomeView.vue`（原环境自检） | 已不挂路由（保留文件与用例） | 内容已并入运维中心；文件待下一轮删除，避免同时改测试 |
+| 指标接入（处理量/延迟/吞吐） | 未接入 | 需从 Flink metrics 或 Stream Load 回执落库，属 P2 |
+
+#### 7. 回滚方式
+
+```bash
+# 前端/后端均在 git 工作区（未提交）
+git checkout -- frontend backend        # 回到 V0.2.0 行为
+# 重新部署
+docker build -f deploy/docker/web/Dockerfile -t dataark/dataark-web:0.2.0 .
+mvn -f backend/pom.xml -B -pl dataark-server -am -DskipTests package
+cp backend/dataark-server/target/dataark-server.jar .loop/app.jar
+docker compose --env-file .loop/compose.env -f deploy/compose/compose.loop.yml --profile web up -d --no-build --force-recreate dataark-server dataark-web
+```
+
+注：本地全栈使用 `deploy/docker/loop-server/Dockerfile` + 挂载 `.loop/app.jar`（镜像内**不打 jar**），因此后端改动只需重新 `mvn package` 并重建容器；`deploy/docker/server/Dockerfile` 面向生产，依赖私服产物，本地无 nexus 时构建会失败。
+
+---
+
+### V0.3.0 第二轮（P1 五项）
+
+#### 1. 任务列表动作收敛（含用例改造）
+
+- 列表主操作只保留 **详情 / 启动或停止 / 更多**；运行记录、历史补数、数据核对、数据浏览、编辑、版本、校验、删除收进「更多」内联菜单。
+- 运行中的任务**不再渲染 disabled 的「启动」**，主操作直接换成「停止」——原来既显示「启动(禁用)」又显示「运行」，语义界限模糊且容易误点。
+- 菜单用内联面板（绝对定位）而非 `el-dropdown`：dropdown 内容 teleport 到 body，Tab 顺序会跳出表格行，组件测试也要先触发 popper 才能拿到元素。
+- 用例改造：`tests/task-list.spec.ts` 新增 `openMore()` 辅助，37 处点击改为「先展开菜单再点菜单项」；并新增两条用例断言「菜单展开前菜单项不在 DOM」「执行后自动收起」「详情跳转正确」。
+- 结果：42 个用例通过（原 40 + 新增 2）。
+
+#### 2. 数据源能力检测结果持久化 → 列表分项状态
+
+- 新增迁移 `V023`→实际 `V022__datasource_capability.sql`：`sync_datasource.last_test_detail TEXT`（存探测步骤 JSON）。
+- 新增 `DataSourceCapabilities`：把 TCP/JDBC/FE HTTP 步骤映射为 **JDBC / CDC / Stream Load** 三态，5 条单测钉住口径。
+  - **CDC 恒为 NOT_TESTED**：平台没有 binlog 权限探测，不允许拿「UP」冒充「能 CDC」。
+  - `SKIPPED`（前置失败）不算通过。
+- 连接测试成功后回写明细；连接参数变更时**清空**旧明细（旧结果对新地址无效）。
+- 列表「状态与能力」列显示 `JDBC 可用/失败/未检测`、`CDC 未检测`、Doris 额外显示 `StreamLoad`。
+- 测试：`DataSourceCapabilitiesTest` 5 条 + 既有 `DataSourceApiTest/DataSourceRepositoryTest` 18 条通过。
+
+#### 3. 审计详情抽屉 + 脱敏
+
+- 新增 `src/utils/mask.ts`：`maskSensitive()`（口令/令牌/Bearer/Basic/连接串口令）+ `maskSummary()`（**先脱敏再截断**），9 条单测。
+- 审计列表改为「详情摘要」单列 + 「详情」按钮；完整内容进抽屉（`audit-detail-drawer`）。
+- 实测：行高 65–83px → **31px**；抽屉显示 `username=a***n`，列表与抽屉均无明文口令。
+- 脱敏放在展示层而非落库层：审计记录必须保持完整可追责。
+
+#### 4. Kettle 迁移摘要卡与「需人工确认」清单
+
+- 报告顶部新增摘要条（步骤 / 可迁移表 / 字段映射 / 告警）。
+- 新增「需人工确认（N 项）」折叠清单，合并三类来源：解析告警、不支持/降级步骤、`needsManualFix` 的表映射；每条给出**影响 + 处理建议**。
+- 测试：`migration-view.spec.ts` 新增 1 条（8 通过）。
+
+#### 5. 指标接入（Flink metrics → sync_task_run）
+
+- 新增迁移 `V023__run_metrics.sql`：`sync_task_run.source_reads / sink_writes / metrics_at`（可空，NULL = 未采集）。
+- `FlinkRestClient.jobMetrics(jobId)`：
+  - 作业级 `/jobs/{id}/metrics` 取 checkpoint/重启/uptime；
+  - 行数在**算子级**：`/jobs/{id}` 取 vertices，首顶点 `numRecordsOut` 之和 = Source 读取，末顶点 `numRecordsIn` 之和 = 进入 Sink；
+  - 取不到返回 `null`（不是 0）。
+- `CdcEngineClient.jobMetrics` + `CliCdcEngineClient` 实现（异常降级为 null，不影响状态机）。
+- `TaskRunService.collectMetrics()` 挂到 `RunStatusScheduler` 的 30s 巡检；`RunRepository.updateMetrics` 用 `COALESCE` 保留上次成功值。
+- 总览 `metrics.processedRows` 改为真实值，口径写明「Source 读取累计（非新增行数）」。
+- **实测结果**：本地全栈运行中的 `loop-orders-cdc` 采集到 `sourceReads=29 / sinkWrites=30`，总览 KPI 显示 **29 行**（`state=OK`）。
+- 踩坑记录：SQLite `INTEGER` 经 `rs.getObject()` 在值较小时返回 `Integer`，`(Long)` 强转抛 `ClassCastException` 被上层 catch 吞掉 → 页面一直显示「未接入」。改用 `rs.getLong + wasNull()`。
+
+#### 本轮测试汇总
+
+```
+后端：mvn -f backend/pom.xml -pl dataark-server -am test -Dtest="OverviewSummaryApiTest,DataSourceCapabilitiesTest,DataSourceRepositoryTest,DataSourceApiTest,RunQueueApiTest,EngineSettingsApiTest" -Dsurefire.failIfNoSpecifiedTests=false
+      → Tests run: 38, Failures: 0, Errors: 0 / BUILD SUCCESS
+
+前端：pnpm vue-tsc --noEmit            → exit 0
+      pnpm vitest run                  → Test Files 23 passed / Tests 203 passed
+```
+
+#### 仍未完成 / 已知限制
+
+1. **增量延迟**仍未接入：需要采集 binlog 事件时间与处理时间两个时间戳，属独立工作项。
+2. **吞吐趋势**仍是空态：需要在 `sync_task_run` 之外建按小时的指标采样表。
+3. 数据源能力分项在本机环境显示「未检测」——因为该环境的两个数据源没有跑过连接测试（不是 bug）。
+4. `HomeView.vue`（原环境自检）仍保留文件但未挂路由，待删除。
+
+---
+
+### V0.3.0 第三轮（收尾四项）
+
+#### 1. 延迟与吞吐：采样表 + 真实值 + 趋势图
+
+- 新迁移 `V024__run_metric_sample.sql`：`sync_run_metric_sample(run_id, task_id, sampled_at, source_reads, sink_writes, rows_delta, cdc_lag_ms)`，保留 7 天。
+- `FlinkRestClient` 新增 CDC 延迟采集：按后缀匹配 `currentFetchEventTimeLag`（算子名动态，写死前缀换任务就取不到），取各 subtask **最大值**。
+- `TaskRunService.collectMetrics()` 每次采集顺带落一条采样，`rows_delta` 在写入时算（重启后累计归零不写负数）。
+- 总览三项指标全部改为真实值：
+  - `processedRows` = 窗口内 `SUM(rows_delta)`；
+  - `cdcLagSeconds` = 最近一条采样延迟（毫秒→秒，四舍五入到 0.1）；
+  - `throughputTrend` = 按小时聚合，**无采样的整点不补 0**。
+- 前端用**内联 SVG** 画折线（不引图表库）：折线 + 面积 + 数据点 `<title>` 悬浮、合计/峰值/时间范围。
+- 实测：`cdcLagSeconds = 0.5s`（真实 480ms）、趋势图渲染 132px、作业空闲时 `processedRows = 0`（真实：窗口内无新增）。
+
+#### 2. 迁移向导化：定位 + 确认后忽略
+
+- 每条「需人工确认」问题可**定位**到对应映射行（滚动 + 高亮 2 秒）；只有映射类问题带定位按钮（告警/不支持步骤没有对应行）。
+- 支持**「已确认，忽略」**：条目从清单移除，顶部显示「已忽略 N 项（仅影响本次查看，迁移结论未改变）」+ 恢复入口；全部忽略后显示明确空态。
+- 忽略状态只存在组件内存：写库会让下一个人看不到真实告警。
+- 实测：4 条问题（3 告警 + 1 映射）→ 定位后高亮 1 行 → 忽略后剩 3 条 + 恢复入口。
+
+#### 3. 数据源保存后自动探测
+
+- 新增 `DataSourceProbeConfig`（单线程池 `datasourceProbeExecutor`）。
+- `DataSourceService` 在保存后通过 `TransactionSynchronization.afterCommit` 触发探测：**必须等事务提交**，否则子线程读不到刚写入的记录。
+- 三个约束：提交后才跑、失败只记 debug 日志（不影响保存）、无凭据不探测（否则白污染成 DOWN）。
+- 开关 `dataark.datasource.auto-probe-enabled`（默认 true），**测试 profile 关闭**——用例不该依赖外部数据库可达性。
+- 新增 `DataSourceAutoProbeApiTest`：打桩探测返回成功 → 轮询等待状态离开 UNKNOWN → 断言 `UP` + `last_test_detail` 已落库。
+
+#### 4. 清理与决策记录
+
+- 删除 `frontend/src/views/HomeView.vue` 与其用例（内容已并入运维中心）。
+- 新增两份 ADR：
+  - `ADR-0048-task-row-action-consolidation.md`（动作收敛：为什么内联菜单而不是 el-dropdown、为什么运行中换成「停止」）；
+  - `ADR-0049-overview-metric-definitions.md`（指标口径：null≠0、采样表设计、延迟取最大值、指标名后缀发现、三个真实踩坑）。
+
+#### 本轮测试汇总
+
+```
+后端：mvn -f backend/pom.xml -pl dataark-server -am test \
+      -Dtest="OverviewSummaryApiTest,DataSourceApiTest,DataSourceCapabilitiesTest,DataSourceAutoProbeApiTest,RunQueueApiTest,EngineSettingsApiTest,DataSourceRepositoryTest" \
+      -Dsurefire.failIfNoSpecifiedTests=false
+      → Tests run: 40, Failures: 0, Errors: 0 / BUILD SUCCESS
+
+前端：pnpm vue-tsc --noEmit   → exit 0
+      pnpm vitest run         → Test Files 22 passed / Tests 202 passed
+```
+
+#### 本轮修掉的两个「自己造出来的」问题
+
+1. **峰值显示错误**：画图时为防除零把刻度上限钳到 1，展示层却复用了这个值 → 全 0 时显示「峰值 1 行/小时」，会让人误以为有流量。改为刻度用 `scaleMax`、展示用真实 `peak`，并加回归用例。
+2. **KPI 文案残留旧口径**：处理量从"累计"改成"窗口增量"后，副标题仍写"Source 读取累计"。已同步为「窗口内 Source 读取增量（非落库行数）」。
+
+---
+
+### V0.3.0 第四轮：迁移向导闭环
+
+#### 做了什么
+
+把「需人工确认」里的**定位**升级为真正的编辑闭环：
+
+```
+定位到映射行 → 就地修改（目标表 / 列映射）→ 保存并重算草稿 → 用新草稿建任务
+```
+
+##### 后端：`POST /api/v1/migrations/{id}/draft`
+
+| 行为 | 说明 |
+|---|---|
+| 整体替换 tables | 不做增量合并——"改了一半"的语义无法解释 |
+| 重算 `needsManualFix` | 目标表为空、或一列映射都没有 → 仍标记需人工处理 |
+| 重算 `migratable` | 无不支持步骤 + 无待修映射 + 至少一张表 |
+| **report 保持不变** | 原始解析结果是事实记录，人工修改只影响 draft |
+| 审计留痕 | `MIGRATION_DRAFT_UPDATE` 记录表数量 |
+| 错误语义 | 记录不存在 404；空表清单 400（`@NotEmpty`）；无草稿的记录 400 |
+
+##### 前端：映射行就地可编辑
+
+- 目标表：`el-input`（占位提示 `ods.orders`）
+- 列映射：每个 chip 的**目标列**可就地改名，可单条删除
+- 「有未保存的修改」提示 + 「撤销修改」+ 「保存并重算草稿」
+- **脏标记期间禁用「按草稿建任务」**：否则会用旧草稿建出与眼前映射不一致的任务（这是本轮最关键的正确性约束）
+
+#### 关键实现细节
+
+1. **编辑态是整体副本**，不与 props 双向绑定：props 是服务端事实，直接改会让"未保存的修改"和"已保存的草稿"混在一起，用户看不出改没改、也无法撤销。
+2. **脏标记按 JSON 快照比对**，不是"输入框触发过就算改"——点进去又改回原值不算脏。
+3. **`watch` 监听整个 record 而不是 record.id**：保存后父组件用新视图替换当前项，id 不变但内容变了；只 watch id 会导致"已保存却仍显示未保存"（实测踩到并修复）。
+4. 保存后 `useMigrations.replace()` 同时更新 `current` 与列表项，避免左侧"可自动迁移/需人工确认"标签与右侧报告矛盾。
+
+#### 测试与实测
+
+```
+后端：mvn -f backend/pom.xml -pl dataark-server -am test -Dtest="MigrationDraftApiTest" -Dsurefire.failIfNoSpecifiedTests=false
+      → Tests run: 4, Failures: 0, Errors: 0
+      （补齐目标表 / 留空仍需人工 / 空列映射仍需人工 / 404 与 400）
+
+前端：pnpm vue-tsc --noEmit → exit 0
+      pnpm vitest run       → 22 files / 208 passed（含 2 条新用例：编辑闭环、撤销修改）
+      pnpm build            → ✓
+```
+
+**真实记录实测**（`mig_686b9be893ae4f41`，KTR 解析出 1 张表且 needsManualFix=true）：
+
+| 阶段 | 观测 |
+|---|---|
+| 修改前 | sink=`t_order_master`，migratable=**false** |
+| 改目标表为 `ark_demo.t_order_master_0` 并补 2 列映射 | 脏标记出现，建任务按钮**禁用** |
+| 保存后 | migratable=**true**，needsManualFix=false，`report` 逐字节**未变** |
+| 浏览器 | 徽标从「需人工确认」变「可自动迁移」，保存后脏标记消失、建任务恢复可用 |
+
+#### 已知边界
+
+- 列映射只能改目标列名与删除，**不能新增源列**（源列来自 Kettle 解析结果，凭空加列没有依据）。
+- 不支持"新增表映射"：多表拆分由解析阶段决定，向导只负责修正已有表。
+- 编辑不保留历史版本（草稿是单值覆盖）；需要审计追溯时看 `MIGRATION_DRAFT_UPDATE` 审计记录的表数量与时间。
+
+
+---
+
+## 附录 A：遗留与优化台账
+
+> 用途：记录**已发现但不在当前修复阶段**的问题，供后续新开阶段排期。
+> 规则：每条必须写清「现象/影响/建议做法/验收口径/建议阶段」，不允许只写一句「待优化」。
+> 当前修复阶段内的缺陷不记在这里（它们直接修 + 补测试 + 写进 ADR/PRD）。
+
+最后更新：2026-11-26（B34 的 L1 闭环：本机 5M 跑通，77,182 行/秒 / 145,298 键/秒 / 内存 1.7GB）
+
+### 优先级说明
+
+| 级别 | 含义 |
+|---|---|
+| P0 | 会导致数据错误或不可用，必须在下一个相关阶段解决 |
+| P1 | 影响可用性/可运维性，应尽早排期 |
+| P2 | 性能、体验、工程化改进 |
+
+#### B67 多标签页错开时容量查询线性叠加，超出 R7 的 3 倍阈值【P2，2026-12-02】
+
+- **现象**（R7 实测，见 ADR-0053）：单标签页自动刷新 15s = 8.0 次容量查询/分（人工 30s 点击 = 4.0，
+  比值 2.0 通过）；但 **3 个标签页错开 5 秒时为 24.0 次/分 = 人工的 6 倍**。
+- **原因**：`capacity()` 每次要打两次 Flink REST（`/overview` + `/taskmanagers`），
+  而 `CapacityProbeCache` 的合并窗口只有 3 秒。同相位并发能被合并（实测 3 个同时请求 = 1 次查询），
+  但浏览器的 ±15% 抖动让多个标签页几乎不同相位，缓存命中率接近 0。
+- **影响**：多人/多开标签页的场景下 Flink REST 调用量按标签页数量线性增长。量级仍很小
+  （3 个标签页 24 次/分 ≈ 每 2.5 秒一次），但对"≤3 倍"这条验收口径不公平。
+- **建议做法**（二选一，未实施）：
+  1. `dataark.overview.capacity-cache-seconds` 由 3 提到 **10**：错开 5 秒的标签页会有大量命中，
+     代价是容量卡片最多陈旧 10 秒（准入路径不走缓存，不受影响）；
+  2. `localStorage` 单主选举：只让一个标签页轮询，其余标签页通过 `BroadcastChannel` 共享结果。
+- **验收口径**：3 个错开标签页的容量查询 ≤ 12 次/分（即不超过人工基线的 3 倍）。
+- **建议阶段**：与 P3（关注即加速）一起做，或按现场实际多开情况决定是否做。
+
+- **评估结论（2026-12-02）：两条都不做，保留为已知边界。**
+  - 绝对值不成问题：单标签页 8 次/分（0.13 次/秒），3 标签页错开 24 次/分（0.4 次/秒）；
+    Flink 自身 Web UI 打开一个 Dashboard 就在按秒级轮询 `/jobs/overview`、`/taskmanagers`。
+  - 关键是**负载有结构上界**：缓存是「1 次加载 / TTL」，与标签页数量无关。
+    TTL=3s ⇒ 最多 20 次加载/分 = 40 次 REST/分（0.67 次/秒），开 20 个标签页也超不过。
+    所以 R7 的「3 倍」是**相对阈值**（检测放大器存在与否），不是压力阈值；无界放大才危险，这里没发生。
+  - 方案 1（TTL 3→10s）：能把上界降到 12 次/分，代价是容量卡片最多陈旧 10 秒
+    （准入路径不走缓存，不会误放行，只是观感偏差）。**收益不抵代价，暂不做。**
+  - 方案 2（单主选举）：复杂度高（leader 交接、页面冻结/bfcache、多窗口/隐身），
+    且只覆盖**同一浏览器**的多标签页——真实的"多人同时看"是不同机器，根本不适用。**不推荐。**
+- **触发条件（满足任一再启动）**：① 生产观测到容量查询持续 > 1 次/秒，或 Flink JM CPU/GC 受其影响；
+  ② 出现"多人多标签页"成为常态的使用模式。
+  在此之前应**先加可观测**（Micrometer 计数器统计 Flink REST 调用），把"觉得多"变成"看到多少"。
+
+
+| 级别 | 含义 |
+|---|---|
+| P0 | 会导致数据错误或不可用，必须在下一个相关阶段解决 |
+| P1 | 影响可用性/可运维性，应尽早排期 |
+| P2 | 性能、体验、工程化改进 |
+
+#### ~~B66 本地 E2E 的 stub 作业被误判 LOST，长观察窗口的用例不稳定~~【已关闭 2026-12-02】
+
+- **现象**：本机 `tests/e2e-browser/run.sh` 里，启动后的 run 在几秒内被平台判成
+  `作业在 Flink 中已不存在，判为 LOST`（→ FAILED），于是「停止」按钮消失，
+  凡是"启动后静置观察"的断言都会失败（V0.4 加自动轮询证据时暴露）。
+- **根因（不是时序，是路径）**：`run.sh` 启动 stub REST 时把 `STUB_STATE_DIR` 传成了
+  MSYS 路径 `/d/workspace/...`。**Python 是原生 Windows 程序，MSYS 只转换命令行参数、
+  不转换环境变量**，它把该值解释成「当前盘符根下的 `d\workspace\...`」，
+  于是 stub REST 读的目录与容器里 CLI 写的目录不是同一个 → `/jobs/{id}` 永远 404。
+  容器里 CLI 写的是 `/stub-state`（挂载到宿主真实目录），REST 却在别处找，必然找不到。
+- **为什么潜伏这么久**：旧流程在第一次状态巡检（2 秒）**之前**就点了停止，
+  靠时序侥幸通过；一旦有人在启动后多等几秒（自动刷新验收正是如此）就必然踩到。
+- **修复**：`STUB_STATE_DIR="$(native_path "$STATE_DIR")"`（`cygpath -m` → `D:/...`）。
+- **验收**：本机全量 E2E 通过；诊断输出里 run 行状态稳定为「运行中」、
+  停止后 1712ms 收敛为「已停止」；`/jobs/{id}` 与 `/jobs/overview` 能看到同一个作业。
+- **顺带修掉的同类问题**：`browser-flow.mjs` 里"读一次就断言"的地方
+  （活跃运行横幅、停止按钮）改为有界等待，避免真实网络的渲染竞态。
+
+### 一、调度与容量（T006 暴露）
+
+#### ~~B01 单 slot 集群并发提交会失败，缺少排队与配额~~【已关闭 2026-11-24】
+
+- **现象**：T006 端到端验证中，前一个作业仍占着唯一 slot 时，新作业提交后 Flink 报
+  `NoResourceAvailableException: Could not acquire the minimum required resources`，作业直接 FAILED。
+- **影响**：现场若只有一个 slot（或 slot 已被占满），用户点「启动」会失败且不易理解原因；
+  多个任务同时启用时没有任何排队或配额约束。
+- **建议做法**：
+  1. 提交前查询 `GET /overview` 的 `slots-available`，不足时进入「排队」状态而不是直接提交；
+  2. 平台维护任务级并行度配额（每任务 max parallelism、全局 slot 预算）；
+  3. 提交失败时给出可读原因（区分「集群容量不足」与「配置错误」），并支持自动重试排队。
+- **验收口径**：单 slot 环境下连续启用 3 个任务，全部最终 RUNNING（排队推进），
+  或在明确提示后拒绝，且 run 记录里能看出「等待资源 → 提交成功」的过程。
+- **建议阶段**：新增「调度与配额」阶段（T011 之前）。
+
+> **关闭说明（2026-11-24）**：已实现提交前置准入（集群 slots-available + 平台配额）、
+> `QUEUED` 状态与 FIFO 推进、提交撞资源不足回队列、容量查询接口与界面横幅。
+> 决策与实测缺陷（`created_at` 字符串排序导致插队 → 改 rowid）见 ADR-0011；
+> 验收 H1–H11 由自动化测试覆盖，H12（真实单 slot 集群端到端）待补。
+> 遗留：容量只按 slot 数判断不评估内存/CPU —— **已由 B16 解决**（ADR-0032）。
+
+#### ~~B02 运行状态无自动巡检，只能手动刷新~~【已关闭 2026-11-25】
+
+- **原现象**：`refresh` 只能手动触发；作业在 Flink 侧失败/被外部取消后，平台一直停在 RUNNING。
+- **已交付**（ADR-0027）：`RunStatusScheduler` 每 30 秒巡检**活跃** run（终态跳过），
+  失败/取消自动收敛；失败只在**状态变化**时写一条 `TASK_RUN_FAILED`
+  （否则一个挂掉的作业一天能写 2880 条，把审计表冲垮）；
+  顺带闭环 ADR-0026 遗留的「保存点仍在生成」——凭 `savepoint_trigger_id` 补回路径。
+- **验收**：`RunStatusConvergenceTest` 8 例，含「Flink 侧取消 → 一个巡检周期内变 CANCELED」
+  这条原始验收口径。
+- **开关**：`dataark.engine.status-poll-enabled`（默认 true）、`status-interval-seconds`（默认 30）。
+- **仍未做**：告警推送（只写审计+日志）；状态最长滞后一个巡检周期；不做多实例去重。
+
+#### ~~B03 保存点目录未纳入统一管理与清理~~【已关闭 2026-11-25】
+
+- **原现象**：保存点只是某个 run 的字段；下一次运行覆盖字段后，前面的保存点
+  从平台视野里消失（文件还在 `/tmp`、HDFS 或 S3 上），没人知道、也没人清理。
+- **已交付**（ADR-0028）：`sync_task_savepoint` 按 **path** 唯一登记（幂等）；
+  停止成功与巡检补回路径时自动登记；提供清单接口与删除接口；
+  删除由 Flink `/savepoint-disposal` 执行，`file://` 删除后**复查目录**，
+  目录仍在则报 409 且不标 `DELETED`；被活跃运行使用的保存点拒绝删除。
+- **验收**：`SavepointApiTest` 7 例（含「本地目录仍在 → 不谎报」与「删除失败原因可见」）。
+- **仍未做**：**不做自动清理**（有意：保存点即恢复点，自动删可能删掉唯一回滚点）；
+  备份策略（存储侧能力）；人工在集群上生成的保存点无法被发现。
+
+#### ~~B04 同一任务不允许并行 run，切换期间存在空窗~~【已关闭 2026-11-25，后端+契约；真实双跑未验证】
+
+- **原现象**：为防两个作业写同一张 Doris 表，平台在数据库层用部分唯一索引限制「同一任务最多一个活跃 run」，
+  因此升级配置必须「先停再起」，窗口内该表停止同步。
+- **影响**：对时效敏感的表不可接受；而并发提交又必须被拦住，两者不可偏废。
+- **已交付**（ADR-0036）：
+  - 「先起后停」切换：**启动新版本 → 新作业 RUNNING → settle 窗口 → 优雅停止旧作业**；
+  - 失败方向永远在安全侧：新作业提交失败/挂掉/被取消 → `ABORTED`，**旧作业继续同步**；
+    只有「旧作业已在停但停不干净（超时）」才 `FAILED`，消息明确要求人工处理；
+  - **硬前提**：必须配置 `sequenceColumn`（ADR-0013/0014 实测无 sequence 并发写会回退），
+    未配置直接 409 并给出「配 sequence」/「仍用先停再起」两条出路；
+  - 数据库层不放松原不变量：`sync_task_run.switchover_id` 作为**例外开关**，
+    普通活跃 run 仍每任务唯一，切换产生的 run 带标记才允许并存（V019 两个部分唯一索引）；
+    切换结束清标记，若旧作业尚未终态会撞唯一索引——由数据库拒绝"不成立的完成"；
+  - `DRAINING_OLD` 之后**拒绝取消**（此时取消会把两个作业都停掉 = 主动断流）；
+  - 接口 5 个操作 + OpenAPI 契约（`OpenApiContractTest` 双向校验）+ `SwitchoverApiTest` 12 例
+    （含直接插库断言「普通活跃 run 仍唯一、带切换标记才并存」）。
+- **验收**：PRD §6.30（AE1–AE13 已验证）。
+- **未验证**：**AE14** 真实 Flink+Doris 上的「双跑期间持续写入、切换后逐键无缺失无回退」——
+  本机无集群，属 ADR-0016 那类必须真实环境才能证明的事项，**不宣称已通过**。
+- **仍未做**：精确「追平判定」（settle 是下界，需引擎侧位点/指标）；
+  同表被**两个不同任务**写的互斥（B04 原文另一条建议，属独立问题）；
+  切换成功后无自动回滚。**界面入口已由 B64 补上**（运行弹窗内的切换区块）。
+
+### 二、数据正确性
+
+#### ~~B05 Doris UNIQUE KEY 乱序覆盖策略未实测确认~~【已关闭 2026-11-24，实测确认】
+
+- **现象**：T004 观察到 Doris 建表为 `UNIQUE KEY` + `enable_unique_key_merge_on_write=true`，无 sequence 列；
+  T006 未做乱序写入实测。
+- **影响**：CDC 乱序或补数与实时并发写时，旧值可能覆盖新值，核对会表现为「字段回退」。
+- **建议做法**：在 T007/T008 显式构造「先写新值再写旧版本」场景确认行为；
+  必要时引入 sequence 列（Doris 支持 `function_column.sequence_col`）并在建表属性中声明。
+- **验收口径**：乱序写入后目标表保留期望版本；文档写明采用的版本策略与前提。
+- **建议阶段**：T008（数据核对）前必须完成。
+
+> **关闭说明（2026-11-24，真实 Doris 3.1.4 实测）**：
+> 1. 普通 UNIQUE KEY 下**迟到的旧值确实覆盖新值**（v2 → v1），且三次写入全部 `Success`、无任何告警；
+> 2. 加 `function_column.sequence_col` 后旧版本被拒（保留 v2）；
+> 3. 平台已支持任务级 `sequenceColumn` 配置，并强制它必须出现在目标列映射里（否则保护会静默失效）；
+> 4. 默认不自动加：源端不一定有可信单调列，不猜。
+> 顺带修掉 T007 补数客户端的协议错误（POST → PUT + 100-continue + 307），原实现对着真实 Doris 会 100% 失败。
+> 详见 ADR-0013；遗留：不配 sequence 的任务仍会回退，已文档化并由 T008 核对覆盖。
+
+#### ~~B06 server-id 靠任务名哈希派生，存在碰撞可能~~【已关闭 2026-11-24】
+
+- **现象**：T005 实现的 `deriveServerId(name)` = `5400 + (hash % 1000) * 10`，同集群两个任务可能撞区间；
+  T006 只做了提交前两两比较（O(n)）。
+- **影响**：撞区间后 MySQL CDC 报错或互相干扰；任务多时检测成本线性上升。
+- **建议做法**：把 `server_id` 冗余到 `sync_task` 并建唯一索引；任务编辑界面提供显式配置 + 冲突即时提示。
+- **验收口径**：两个任务无法保存相同的 server-id；界面上能看到当前占用情况。
+- **实测补充（2026-11-24，B01 收尾时）**：集成测试里连续创建 ~30 个任务后出现偶发 409
+  「server-id 冲突」——按生日问题估算 1000 个桶装 30 个任务的碰撞概率约 1/3。
+  说明这不只是理论风险：**任务数上到几十个就会频繁撞车**，该条应从 P1 提升为 P0。
+- **建议阶段**：「调度与配额」阶段。
+
+> **关闭说明（2026-11-24）**：server-id 已提升为 `sync_task.server_id` 权威字段 + 唯一索引；
+> 创建时留空自动探测分配、更新时留空保持原值、显式值冲突在保存阶段即被拒绝（含占用者名）；
+> 唯一冲突异常翻译为 409（SQLite 特例已处理）；历史行由启动回填补齐。
+> 决策见 ADR-0012，验收 I1–I11 由自动化测试覆盖。
+> 遗留：分配空间 1000 个区间，任务上千时需扩展。
+
+#### ~~B07 补数与实时同步的并发写未做协调~~【已关闭 2026-11-24，实测确认】
+
+- **现象**：T007 的补数只负责历史区间写入，若同一区间正被 CDC 实时任务写入，
+  两个写入源会按到达顺序互相覆盖（UNIQUE KEY）。
+- **影响**：补数后字段可能被实时流的旧事件覆盖，核对出现偶发差异。
+- **建议做法**：补数前置检查该任务是否在跑；提供「暂停实时 → 补数 → 恢复」的编排；
+  或补数与 CDC 使用同一 sequence 语义。
+- **验收口径**：补数与实时并行时，最终数据与源库一致（逐键校验）。
+- **建议阶段**：T007 收尾 + T008 联合验证（本台账登记，不在 T007 强行解决）。
+
+> **关闭说明（2026-11-24，真实 Doris 3.1.4 实测）**：
+> 1. 无 sequence 列时并发写确实回退（CDC 写 v10、补数迟到写 v5 → 最终 v5）；
+> 2. 有 sequence 列时交替写四次收敛到最大版本（ver=11）；
+> 3. 平台已实现策略：**有 sequence 保护才允许并发，否则拒绝**（补数 create/start 与实时 submit 双向检查），
+>    拒绝文案给出「先停另一侧」或「配 sequence 列」两条出路；
+> 4. 补数界面在未配置 sequence 时直接提示覆盖风险。
+> 详见 ADR-0014；自动编排（暂停→补数→恢复）已由 B18 实现（后端），见 ADR-0031。
+
+#### ~~B29 多余键（EXTRA）没有修复入口~~【已关闭 2026-11-25，后端+契约；真实 DELETE 未验证】
+
+- **原现象**：核对把差异分成四类，其中缺失键（补数）、字段差异（重同步）都有出口，
+  **多余键没有任何出口**——源端删过、Doris 还留着的行只能人工连库删。
+- **影响**：核对永远无法归零；而"顺手加个 DELETE 接口"又违反安全红线（删生产数据不可逆）。
+- **已交付**（ADR-0037，PRD §6.31）：
+  - **两步确认**：`POST /tasks/{id}/repairs` 只做「复核 + 落快照 + 预览」返回 `PENDING`，一行都不删；
+    必须再 `POST /repairs/{id}/confirm` 才执行；
+  - **批准落在请求里**：必须带 `acknowledgeDestructive=true` 与非空 `reason`（审计要回答"为什么删"）；
+  - **删除依据是重新计算**：核对只存抽样差异（`sampleLimit`），用它删除等于修一部分；
+    因此新增 `ReconcileService#scanExtraKeys`，用核对作业同一套参数重新扫描两侧取差集；
+  - **执行前再复核一次**（最关键）：只删「计划时多余 ∧ 此刻仍多余」的键，源端已补回的计入
+    `skippedKeys` **绝不删**；若一个都不剩，返回 `SUCCEEDED` 且删 0 行；
+  - **删除前留快照**（键 + 映射列值）+ 审计 `REPAIR_CREATE/DONE/FAILED/CANCEL`；**不做自动回滚**；
+  - **三道硬闸**：核对/复核被截断 → 409；单次上限 1000 键（每批 500）；键必须是整数（B28 未关闭）；
+  - **SQL 单入口**：`JdbcDorisRowDeleter#buildDelete` 内部完成标识符白名单 + 反引号 + 整数重生成，
+    调用方无法绕过校验拼 SQL（这条是写测试时改出来的设计缺陷，见 ADR-0037 §7）。
+- **验收**：`ExtraKeyRepairApiTest` 14 例 + `JdbcDorisRowDeleterTest` 5 例（PRD §6.31 AF1–AF14）。
+- **未验证**：**AF15** 真实 Doris 3.1.4 上的 DELETE 语法/影响行数/与实时写入的相互影响——本机无集群，
+  **不得据此宣称"多余键已可安全自动修复"**。
+- **仍未做**：非整数主键（B28）；单次上限以上的批量；
+  删除后自动再核对；失败自动重试（重试须重新复核并由人再确认）。
+  **界面入口已由 B64 补上**（核对结果的「修复多余键（删除）」按钮）。
+
+### 三、性能与工程化
+
+#### ~~B08 任务列表存在 N+1 查询~~【已关闭 2026-11-25】
+
+- **现象（原）**：`TaskService.list()` 对每个任务各查一次版本、源/目标数据源（1 + 3N 次查询）。
+- **已完成**：改为固定 **3 条**语句（任务 + join 取当前版本 + 按 id 批取数据源，500 个 id 一批）。
+  **实测：30 个任务 = 3 条，120 个任务 = 3 条；旧实现为 364 条。** 见 ADR-0033。
+- **测试**：`TaskListNPlusOneTest`（调用形状）、`TaskListQueryCountMeasurementTest`（真库数字）、
+  `TaskListBatchQueryTest`（内容正确 + 120 个任务）。
+- **仍遗留**：**列表分页未做**（原文提到）。任务上千后语句数仍是常数，但响应体会变大；
+  分页涉及前端交互，单列后续项。
+- **一条教训**：第一版用 `@Primary` 替换 `JdbcTemplate` 计数，注入未生效导致计数恒 0，
+  「30 与 120 相等」会假通过。**测量类测试必须带自检**（ADR-0033）。
+
+#### ~~B09 任务运行页缺少真实浏览器 E2E~~【已关闭 2026-11-25，本地门禁；未进 CI】
+
+- **原现象**：运行记录弹窗、启动/停止按钮只有组件测试（jsdom），未在真实浏览器 + 真实后端跑过。
+- **影响**：布局、轮询/刷新等交互问题只在真实环境暴露。
+- **已交付**（ADR-0038）：
+  - `tests/e2e-browser/run.sh` 一条命令编排：构建 → 假引擎 → 后端容器 → 造数 → 前端 dev → 浏览器脚本；
+  - 后端跑在 Linux 容器里（平台用 `ProcessBuilder` 执行 `bin/flink-cdc.sh`，Windows 上跑不了），
+    **生产代码零改动**——拒绝给 `CdcEngineClient` 加"假引擎"开关（测试后门会带来"假装提交成功"的假象）；
+  - 假引擎是**外部进程 + 外部 HTTP**（假 CLI 打印 Job ID 并写状态、假 REST 实现四类端点），
+    状态跨进程演化，时序结构与真实环境一致；
+  - 浏览器走**真实登录**（前端路由守卫要求 token），并在启动前清 localStorage——
+    否则会踩到"上一轮后端的 token 残留 → 守卫放行 → 401 → 踢回登录页"这条跳转；
+  - 端口自动避让且互斥（本机 18080 被无关企业服务占用；曾因端口串了把自己当 Flink 报 404）。
+- **验收**：`bash tests/e2e-browser/run.sh` → 8 条断言通过（登录 / 启动按钮 / 运行中 / 弹窗活跃横幅 /
+  B64 切换区块真实渲染 / 停止按钮 / 收敛为已停止 / 关闭后列表不再运行中），逐步截图留证；
+  `--no-browser` 提供纯 HTTP 冒烟，便于把环境问题与浏览器问题分开。
+- **本任务抓到真缺陷**：运行弹窗**没有轮询**——点停止后只刷新一次（仍是 STOPPING），
+  之后再也不刷新，用户永远看到"停止中"，必须手点刷新。已修为"存在非终态 run 时每 3 秒静默刷新"，
+  并补了用假定时器的回归用例（126 例之一）。
+- **仍未做**：**未进 CI**（ego-browser 是本机浏览器应用，CI 无此能力；要进 CI 需引入 Playwright，
+  属新依赖决策）；只覆盖运行页主链路（补数/核对/切换/修复界面仍只有组件测试）。
+
+#### ~~B10 干净克隆构建需要作为强制门禁~~【已关闭 2026-11-25】
+
+- **原现象**：T006 中 `.gitignore` 的 `run/` 未锚定根目录，吞掉了整个 `task/run` Java 包，
+  导致提交缺少核心实现；本地构建能过（文件在磁盘上），只有干净克隆才会暴露。
+- **影响**：代码可能「看起来提交了、实际没进仓库」，而且没有任何反馈信号
+  （当时 CI 还是空壳）。
+- **已交付**（ADR-0035）：
+  - `tests/ci/check-repo-completeness.sh`：扫描**源码扩展名 + 源码根**范围里
+    未跟踪/被忽略的文件；被忽略时打印 `git check-ignore -v` 的命中规则与修法；
+    同时审计 `.gitignore` 的**裸目录规则**（行尾 `/` 且不含内部 `/`），指出行号；
+  - `tests/ci/clean-clone-build.sh`：克隆到临时目录（只含提交内容）→ 完整性检查 →
+    后端 `mvn verify` → 前端 `install/typecheck/test/build`；支持 `--skip-*`、`--keep`；
+  - `.gitignore` 14 条裸目录规则全部改写为显式深度（`/xxx/` 或 `**/xxx/`，文件头写明规则与事故背景）；
+  - CI：`backend` job 第一步跑完整性检查（约 1 秒，比编译失败更直接指出原因）；
+    新增 `clean-clone` job 显式 `git clone` 后构建，同时证明仓库可克隆。
+- **验收**：`check-repo-completeness.sh` 在干净树通过；三类负向构造（未跟踪源码 /
+  被忽略源码 / 裸规则 `run/`）均失败且信息精确；`clean-clone-build.sh` 在克隆内
+  后端 409 例 + 前端 103 例 + 构建全绿。**忽略行为未回退**：`target/`、`node_modules/`、
+  `dist/`、`/run/`、`/data/` 仍被忽略，而 `task/run/*.java` 保持可见。
+- **仍未做**：只扫源码扩展名白名单（新增语言需手动加）；不检查 Git LFS/子模块；
+  不装 pre-commit hook（本地靠 1 秒脚本自查）；`clean-clone` job 与既有 job
+  有重复构建，CI 时长约翻倍。
+
+#### ~~B63 文档与接口契约长期不同步~~【已关闭 2026-11-25】
+
+- **原现象**：功能交付速度盖过了文档更新，出现一批互相矛盾的表述：
+  1. `docs/openapi/dataark-api-v1.yaml` 停在 T002，缺保存点（B03）与编排（B18）共 **9 个操作**，
+     而 `docs/API.md` 与控制器里都有——前端按契约对接会漏掉整块功能；
+  2. PRD 状态表写「管理页面 T010 **未开始**」「T007 真实 E2E 待验证 G14」，
+     但页面早已交付、G14 已在 ADR-0016 记录为通过；
+  3. README 停在「T007 已交付」，路线图把 T004–T007 同时列成"已交付"和"待做"两遍；
+  4. `docs/API.md` §14「未实现接口」列着早已实现的 `validate`/`runs stop`/`reconciliations`；
+  5. PRD 缺少 B02/B03/B08/B14/B16/B24/B62 的验收章节（只有 ADR 与 API.md 有）；
+  6. 7 处 ADR 互相引用指向不存在的文件名（分布在 6 个文件，如 `ADR-0016-slot-budget.md`）。
+- **影响**：不影响运行，但会误导排期与联调，且"下次记得改"没有约束力——
+  本轮之后仍会漂移。
+- **已交付**：
+  - OpenAPI 补齐 9 个操作与 6 个 schema，`info.description` 不再写"CDC/补数未实现"；
+  - `OpenApiContractTest` **双向**校验「控制器有 → 契约必须有」「契约有 → 控制器必须有」，
+    带数量自检（解析失效即失败），并做过**负向验证**（删掉一个 path 会精确报出缺失项）；
+  - PRD 补 §6.22–6.28（B02/B03/B08/B14/B16/B24/B18+B62）与 §8 未闭环清单；
+    状态表、§6.3 T004 结论、文末"只允许 T001–T003"的过期限制一并修正；
+  - README 重写状态区与路线图（已交付/未闭环两张表），模块表里 `dataark-migrator` 从"未开始"改为已交付；
+  - API.md §14 改为"实现状态与新增接口流程"；ARCHITECTURE 补 §8.1 汇总并修正过期标注；
+  - RUNBOOK 新增 §10.10 运行治理（状态巡检/保存点/排队/编排），修正"保存点只支持 file://"
+    与"超时需手动刷新"两条过期说明；
+  - 修复 6 处 ADR 交叉引用。
+- **顺带修掉的真缺陷**：编排视图的 `active` 是 record 普通方法，Jackson 不序列化，
+  而前端 `canCancel()` 依赖它 → 进行中的编排「取消」按钮一直禁用。
+  已加 `@JsonProperty("active")`，由接口测试与契约测试双重守住（§6.28 AC10）。
+- **验收**：`mvn -f backend/pom.xml -pl dataark-server -am -Dtest=OpenApiContractTest test` 2 例通过；
+  删除任一 path 后该测试立即失败并报出缺失项（负向验证）；全仓 markdown 链接检查 0 失效。
+- **仍未做**：PRD/ARCHITECTURE 的正文（非状态部分）没有随 T007–T011 逐节重写，
+  只在 §8/§8.1 做汇总；`docs/PERF.md`、`docs/SIZING.md` 未复核。**文档门禁只覆盖契约路径一致性，
+  不覆盖文字矛盾**——后者仍需人工复核。
+
+#### ~~B11 审计日志无查询接口~~【已关闭 2026-11-25】
+
+- **原现象**：`sync_audit_log` 只写不读（T002 起），只能连库 `SELECT` 才能看到。
+- **已交付**（PRD §6.18，ADR-0022）：
+  - `GET /audit-logs` 按动作/对象/时间/操作者/结果/关键字过滤，`LIMIT/OFFSET` 分页 + 独立 `total`；
+  - `GET /audit-logs/actions` 动作清单供下拉；前端 `/audit` 页面（菜单仅 ADMIN，后端 403 兜底）；
+  - 时间戳改为**固定宽度**（9 位小数 UTC），字典序 == 时间序，否则范围过滤与排序会错；
+  - `V012` 补三条索引（`created_at`/`actor`/`action`）；
+  - 保留期：`deploy/scripts/audit-retention.sh`，**默认 dry-run**，`--days` 下限 30，`--apply` 才删；
+  - 平台**不提供**任何修改/删除审计的接口（可改的审计等于没有审计）。
+- **验收**：`AuditLogApiTest` 10 例 + 前端 8 例 + `SchemaMigratorTest` 索引断言 +
+  `tests/backup-restore/run.sh` 5 项保留期断言 + `tests/auth-smoke/run.sh` 6 项审计查询断言。
+- **仍未做**：读审计不入审计（决策见 ADR-0022 §4）；越权 403 留痕已由 B42 补齐。
+  审计**不自动清理**（刻意，删除必须是有人明确决定的动作）。
+
+#### ~~B12 平台无鉴权（仅内网假定）~~【已关闭 2026-11-24】
+
+- **原现象**：所有接口无认证；`created_by` 固定 `system`。
+- **已交付**（PRD §6.16，ADR-0020）：
+  - BCrypt 口令 + 不透明 token + **服务端内存会话**（登出即刻失效，可批量踢人）；
+  - 三角色最小授权：ADMIN / OPERATOR / VIEWER；`/auth/**` 自助接口对 VIEWER 开放；
+  - 账号枚举防护（同一文案）、恒定时间比较、5 次失败锁定 15 分钟；
+  - 审计记录真实登录事件（用户名脱敏），初始密码写受限文件而非日志；
+  - 验收：`AuthApiTest` 13 例 + `tests/auth-smoke/run.sh` 24 项真实进程断言 + 前端 12 例。
+- **仍未做**：多实例共享会话（B37）、token 续期（B38）、强制改初始密码（B39）、会话管理界面（B40）。
+- **备注**：B12 交付时 `created_by` 仍固定 `system`，业务动作的操作者归属由 B41 补齐（已关闭）。
+
+### 四、小问题（随手可改）
+
+| 编号 | 现象 | 建议 | 级别 |
+|---|---|---|---|
+| B13 | Doris `BUCKETS AUTO` 解析后 `buckets=null`，界面只能显示「自动」 | 增加 `bucketsAuto` 标记，界面明确区分「AUTO」与「未解析」 | P2 |
+| ~~B14~~ | ~~保存点/恢复只在 `file://` 验证过~~【已实现 2026-11-25，**端到端 HDFS/S3 恢复未验证**】 | 平台侧已支持多 scheme 校验、停止时自带 triggerId 取回 Flink 实际路径并落库、预检提示；真实写/读需按 RUNBOOK §10.9 实测，见 ADR-0026 | 待实测 |
+| B15 | 前端 Element Plus 深路径按需引入，升级易碎 | 升级时跑一次「构建 + 冒烟」清单，或改用官方 unplugin 自动解析 | P2 |
+| ~~B16~~ | ~~排队只按 slot 判断容量/无超时/依赖 rowid~~【已关闭 2026-11-25】 | 容量评估加入**内存余量**（取不到则降级并如实标注）、排队**超时**（默认 1h，留痕）、FIFO 改为**显式序号** `queue_seq`；**故意不预估单作业内存**（算不准，不做假精度）；**优先级未做**（缺产品语义），见 ADR-0032 | — |
+| B17 | 排队推进是 20s 轮询，资源释放后最多等一个周期 | 改为「作业结束事件 + 兜底轮询」双通道 | P2 |
+| ~~B18~~ | ~~「暂停实时 → 补数 → 恢复」自动编排未实现~~【后端已交付 2026-11-25；界面入口见 B62】 | 状态机 + 失败补偿（补数失败仍恢复实时）+ 人工确认（PENDING 不执行）+ 巡检推进可重启恢复，见 ADR-0031 / API §10.8.1 | — |
+| ~~B62~~ | ~~编排没有产品界面入口~~【已关闭 2026-11-25】 | 运行弹窗新增编排区块：建参数（PENDING，不执行）→ 确认（按钮文案写明会停实时）→ 状态与失败原因展示 → 失败按类型给动作（FAILED_RESUME 可重试恢复，FAILED_BACKFILL 只提示已恢复） | — |
+| ~~B64~~ | ~~B04 切换与 B29 修复都只有 API，没有界面入口~~【已关闭 2026-11-25】 | ① 运行弹窗新增切换区块：新建（只落 PENDING）→ 确认（危险确认框写明"双跑、资源翻倍、不能中止"）→ 状态与失败说明；`DRAINING_OLD` **故意不显示取消按钮**。② 核对结果新增「修复多余键（删除）」：勾选风险 + 填原因 → 只生成计划 → 展示要删的键与快照 → 二次确认才执行 → 展示实际删除行数与跳过数。组件测试 22 例（切换 11 + 修复 10 + 入口开关 1） | — |
+| B19 | 并发拦截只管平台侧写入；外部直写 Doris 无法感知 | T008 核对兜底，并在文档中声明边界 | P2 |
+| ~~B20~~ | ~~核对差异 → 生成补数（PRD 的「补数联动」）~~【已关闭 2026-11-24】 | 已实现 `KEYS` 模式 + `POST /tasks/{id}/backfills/from-reconcile`，见 ADR-0018 | — |
+| ~~B21~~ | ~~核对是全量扫描、单线程、单次硬上限 50 万键，500 万行必须人工切 10 次~~【已关闭 2026-11-25】 | 已实现分片核对：`shards` 切 N 片、`retry` 只重跑失败片、容量 = shards × maxKeys，见 ADR-0023 / PRD §6.19 | — |
+| ~~B22~~ | ~~核对只比映射列，未比对 schema（列类型/精度/缺失列）~~【已关闭 2026-11-25】 | 已实现核对前 schema 对比：ERROR（缺列/类型族不同）判发现差异，WARNING（容量收窄）仅提示；含 Doris 方言校正，见 ADR-0024 / PRD §6.20 | — |
+| ~~B23~~ | ~~真实 E2E 靠人工搭环境，未纳入常规门禁~~【已关闭 2026-11-24】 | 已提供 `tests/e2e/run.sh` 一键脚本（见下方关闭说明） | — |
+| ~~B24~~ | ~~真实 E2E 数据量仅 5000 行~~【已关闭 2026-11-25】 | E2E 支持 `E2E_ROWS` 造数（默认仍 5000）；百万行 83 项断言全绿，实测补数 5,643~7,712 行/秒、百万键核对 20.3 秒，见 PERF.md §0 / SIZING §3.1 | — |
+| ~~B25~~ | ~~Kettle 迁移只产出单表直连草稿~~【已关闭 2026-11-25】 | 按跳线连通分量拆分：一读多写拆成 N 条、独立链路各一条、**多读一写（JOIN）拒绝产出映射**（旧行为会生成错草稿）；缺跳线时退化为整组并提供人工确认提示，见 ADR-0030 | — |
+| B26 | Kettle 变量（`${VAR}`）与连接参数未替换，报告中只提示 | 解析 job/trans 的 parameters 与 kettle.properties 覆盖 | P2 |
+| B28 | 非整数主键（UUID/字符串/组合键）无法按差异键补数 | 需要一套安全的字面量转义规则（不能靠拼接），或改用「导出差异键→区间」策略 | P2 |
+| B30 | 补数完成后未自动触发核对确认 | 补数成功 → 自动建一次核对作业（同参数），结果通知用户 | P2 |
+| B31 | 分片 `attempts` 只反映本轮尝试，历史累计次数不可见 | 增加 total_attempts 列（V011），重试时累加而非清零 | P2 |
+| B32 | `strict_mode` 固定开启，未提供「放宽并记录过滤行」的显式配置 | 需要时增加作业级开关，且必须把过滤行数写进结果，不能只放宽 | P2 |
+| B33 | 分片失败原因只有 `last_error` 文本，缺结构化分类（类型/长度/权限/网络） | 解析 Doris 错误码归类，便于批量排障 | P2 |
+| B34 | 压测只到 100 万行（B24），PRD 的 500 万行基线未验证。**分级口径见 PRD §8.1**（L1 上线前平台侧 / L2 上线后产能承诺）。**2026-11-26 L1 已闭环**：本机 Docker（单 BE、replica=1、全部组件同网络、本地 NVMe）跑完 5M 全流程，退出码 0——补数 **5,000,000 行 / 64.8s → 77,182 行/秒**（作业自报与 `COUNT(*)` 一致）、核对 **5,000,000 键 / 34.4s → 145,298 键/秒**（差异 0/0/0）、平台内存峰值 **1,732 MiB**（`-Xmx2g`，约 85%）。细节与"不可与 1M 基线直接比较"的原因见 [PERF.md §5.9](PERF.md) | **L2（未做）**：3BE + replica 3 + 安静主机 + 低峰窗口，产出可对外承诺的吞吐/线性度（PERF.md §5.5） | L1 已闭环 / L2 待做 |
+| ~~B65~~ | ~~Stream Load 超时/状态不一致~~【已关闭 2026-11-26】**先证伪再修**：探针实测 1 秒超时 → 1019ms 抛错，`HttpRequest.timeout` **是生效的**，原判断「超时形同虚设」错误（栈里停在 `HttpClient.send` 只是慢：每批 1000 行约 5 秒）。真缺陷是**执行期间看不见进度**：分片 `rows_loaded`/状态只在结束时写一次，5M/12 片每片要跑 30-40 分钟，期间接口一直 `PENDING`+0 行 → "在推进"与"卡死"无法区分。修复（ADR-0039）：进入分片即落 RUNNING；每 10 批或每 2 秒（先到者）落进度；作业级 rowsLoaded 同步推进；超时错误改为明确「结果未知，重试按 label 幂等」。红绿验证：stash 掉修复后新用例报 `expected: "RUNNING"`，恢复后转绿。前端无需改动（`SHARD_STATUS_LABEL.RUNNING` 早就存在）。**未做**：单分片耗时本身（属环境/规模问题）；多分片并行时的写库频率评估 | 已闭环，见 ADR-0039 | P1 |
+| B35 | 备份未做「定时 + 异地 + 保留策略」的自动化，依赖人工执行 | 提供 cron/系统定时示例与保留清理脚本 | P2 |
+| B36 | 未做日志脱敏的**运行期**断言（只有源码扫描 + API 断言） | 加日志采集侧测试：跑一组请求后扫描日志文件，确认无明文凭据 | P2 |
+| ~~B27~~ | ~~迁移草稿没有「一键创建任务」入口~~【已关闭 2026-11-24】 | 已实现前端预填（`/tasks?draftFrom=` + 弹窗预填），见 ADR-0018 | — |
+
+### 五、鉴权与审计（B12 / B41 遗留）
+
+> B12（鉴权）与 B41（操作者归属）关闭时，把「明确不做」的部分登记在此，
+> 避免它们只存在于对话记录里。
+
+#### B37 会话存在进程内存，多实例部署不共享【P1，已确认暂不排期】
+
+- **现象**：`SessionStore` 用 `ConcurrentHashMap` 保存会话。多实例部署时每个实例各有一份，
+  负载均衡把用户的下一个请求打到另一台就会 401。
+- **影响**：**横向扩展前必须先解决**，否则表现为「随机掉登录」，且极难复现排查。
+- **当前处置（2026-11-25）**：业务方确认**不打算多实例部署**，因此本轮不去做共享存储，
+  而是把「**仅支持单实例部署**」写成明确约束并落到文档：
+  - `docs/RUNBOOK.md` §10.0（部署形态章节，含逐组件原因与错误做法）；
+  - §10.1 上线检查清单新增「部署为单个后端实例」一项；
+  - `docs/RUNBOOK.md` §10.7 已知限制表；
+  - `README.md` 部署章节。
+- **未解决的连带项**：排队推进（B01 的 `RunQueueScheduler`）与运行状态巡检在进程内驱动，
+  多实例会**重复推进同一批队列/重复刷新同一批作业**；这部分即便将来会话改成共享存储也必须单独
+  加分布式锁，不能只解决会话。
+- **建议做法**（需要扩容时）：会话换 Redis 等共享存储 + 调度加分布式锁/选主；
+  或者做成「只有主节点跑调度，其余只读」的形态。
+- **验收口径**：起两个实例 + 负载均衡，同一 token 交替访问两个实例均 200；登出后两边都 401；
+  队列推进在两个实例同时运行时不会重复提交同一 run。
+- **建议阶段**：横向扩展前（当前明确单实例，可继续用）。
+
+#### B38 token 无续期，12 小时后需重新登录【P2】
+
+- **现象**：`SessionStore.TTL` 固定 12 小时，到期即失效，无滑动续期或 refresh token。
+- **影响**：长时间操作（如盯一个大表的核对/补数）可能中途被踢出，丢掉正在看的结果。
+- **建议做法**：加「剩余有效期低于阈值时自动续期」的滑动窗口，或独立的 refresh token；
+  续期本身要落审计，避免 token 无限延长。
+- **验收口径**：活跃会话超过 12 小时仍可用；完全空闲超过 12 小时失效；
+  续期不改变 token 所属用户与角色快照策略。
+- **建议阶段**：B37 一并做（共享存储天然带 TTL）。
+
+#### B39 未强制修改初始密码【P2】
+
+- **现象**：`AdminBootstrap` 生成初始密码后仅**提示**「请登录后立即修改」，不强制。
+- **影响**：初始密码可能长期留存（文件被复制、被遗忘在部署目录），等于长期后门。
+- **建议做法**：`sync_user` 增加 `must_change_password` 标记；为真时除 `/auth/me`、
+  `/auth/password` 外一律返回 403 并提示先改密；改密后清除标记。
+- **验收口径**：用初始密码登录后除自助接口外全部被拒；改密后恢复正常；标记落库且可审计。
+- **建议阶段**：上线前（若初始密码由运维分发则更需要）。
+
+#### B40 无会话管理界面【P2】
+
+- **现象**：`SessionStore` 已具备 `revokeAllOf` 与单用户会话上限，但没有界面查看/踢除在线会话。
+- **影响**：应急响应（怀疑账号被盗）只能改密或重启进程。
+- **建议做法**：ADMIN 可见「在线会话」列表（用户、创建时间、到期时间、当前会话标记），
+  支持单个/按用户踢除；**不展示 token 明文**。
+- **验收口径**：踢除后该会话下一个请求 401；操作落审计；列表不泄漏 token。
+- **建议阶段**：B37 之后（共享存储后会话列表才有全局意义）。
+
+#### ~~B41 业务审计与任务版本的操作者固定为 `system`~~【已关闭 2026-11-24】
+
+- **原现象**：`AuditLogRepository` 与 `TaskService.versionRecord()` 把操作者写死 `"system"`；
+  任务创建/修改/删除**完全没有审计**；`result` 恒为 `SUCCESS`（连登录失败也是）。
+- **已交付**（ADR-0021）：
+  - `ActorContext`（ThreadLocal）由 `AuthFilter` 在会话解析后写入并在 `finally` 清理；
+  - `actor` 只取服务端会话，**不读请求头**；`system`/`anonymous` 禁止注册为用户名；
+  - 后台线程（调度/异步）一律记 `system`，不伪造发起人；完成记录可按 `object_id`
+    关联到发起动作，还原「谁发起 → 何时完成」；
+  - 登录/登出显式归属（登录时还没有会话，必须先取身份再撤销）；
+  - `result` 区分 `SUCCESS`/`FAILED`；补齐 `TASK_CREATE`/`TASK_UPDATE`/`TASK_DELETE`；
+  - 任务版本 `created_by` 记真实用户（界面「操作者」列不再是 `system`）。
+- **验收**：`ActorAttributionTest` 12 例 + `auth-smoke` 24 项（含 5 项归属 + 6 项审计查询）+ E2E 新增归属断言。
+
+#### ~~B42 拒绝类操作（403 越权）不留痕~~【已关闭 2026-11-25】
+
+- **原现象**：`AuthFilter` 对 `VIEWER` 写操作的 403 **不写审计**；控制器抛
+  `ApiException.forbidden` 的那些 403 同样不入库。无法回答「谁一直在尝试越权」。
+- **已交付**（ADR-0025，PRD §6.21）：
+  - 外层过滤器 `DeniedAccessAuditFilter` 观察响应状态 403（同时覆盖过滤器层与控制器层，
+    不改任何业务代码）；操作者只取服务端会话，拒绝前由 `AuthFilter` 登记到请求属性；
+  - 按「操作者+方法+路径+原因」聚合到 60 秒窗口：**首次立刻落库**（只试一次也已留证），
+    后续只计数，定时任务每 15 秒把次数回写 `detail`（`count=N`）；
+  - 实测：21 次越权 → **1 行** `count=21`；100 次 → 1 行 `count=100`（写放大可控）；
+  - 内存键上限 1000，超限丢弃并计数告警（不让审计机制自己成为内存风险）；
+  - 401 不记录（无可信身份）；`objectId` 只含方法与路径，**不含 query string**，
+    detail 不含 token/密码；
+  - 审计页把 `ACCESS_DENIED` 显示为「越权被拒」并带标记，查询复用 B11（`?action=ACCESS_DENIED`）。
+- **验收**：`DeniedAccessAuditTest` 6 例 + `DeniedAccessRecorderTest` 5 例 +
+  `auth-smoke` 6 项（真实进程）+ 前端 2 例。
+- **仍未做**（有意）：不做自动封禁（锁号策略需业务确认，误封代价高于漏记）；
+  计数尽力而为（重启丢失当前窗口未回写增量）；只按状态码识别。
+
+### 与阶段计划的对应
+
+| 阶段 | 本台账条目的状态（2026-11-25） |
+|---|---|
+| T007（历史补数） | 已交付（label 幂等 + 断点续跑）；B05/B07 均已关闭（ADR-0013/0014） |
+| T008（数据核对） | 已交付；B20/B21/B22 均已关闭 |
+| 调度与配额 | ~~B01~~、~~B06~~、~~B03~~、~~B16~~（均已关闭） |
+| T011（交付） | ~~B02~~、B11、B12、~~B03~~、~~B14~~（端到端待实测）；~~B10~~（已关闭） |
+| 文档与契约 | ~~B63~~（已关闭：新增接口必须同时改 API.md 与 OpenAPI，由契约测试守住） |
+| 工程化门禁 | ~~B10~~（已关闭：未跟踪源码扫描 + 干净克隆构建，见 ADR-0035） |
+| QA/工程化 | ~~B09~~（已关闭：本地浏览器 E2E，未进 CI）、B13、B15（B08 已关闭） |
+| 升级切换 | ~~B04~~（已关闭：后端+契约+B64 界面入口；真实双跑未验证） |
+| 数据修复 | ~~B29~~（已关闭：两步确认+执行前复核+快照+审计+B64 界面入口；真实 DELETE 未验证、仅整数主键） |
+| 未闭环 | B34 的 **L2**（产能承诺；L1 已于 2026-11-26 闭环） |
+| 未闭环 P2 | B17、B19、B26、B28、B30–B33、B35、B36、B38–B40 |
+
+> **B23 关闭说明（2026-11-24）**：`tests/e2e/run.sh` 一键跑完「起隔离 MySQL → 造数 → 建 Doris 库表 →
+> 起平台 → 补数 → 四轮核对 → 断言 → 清理」，23 项断言覆盖 ADR-0016 的 4 个真缺陷（B24 后扩展到 83 项、
+> 支持 `E2E_ROWS` 百万行）。
+> 已做**负向验证**：把 label 修复临时回退后脚本 rc=1，并精确报出 `4000/5000`、`read=1250 loaded=1000`、
+> 核对 `缺失键 1000`；恢复后 rc=0。脚本不依赖 Doris 凭据入库（只读环境变量），失败也会清理。
+
+
+---
+
+## 附录 B：历史验证记录
+
+> 以下为部署与现场验证时的原始记录，保留作为证据，不代表当前版本的持续状态。
+
+### B.1 跨网测试环境部署验证（原 DEPLOY-CROSS-NET §13）
+
+#### 13. 本次交付的验证状态（不吹牛）
+
+##### 13.1 已在本机真实验证（不是推演）
+
+| 内容 | 实测结果 |
+|---|---|
+| 两个镜像真实构建（linux/amd64） | ✅ `dataark-server` 193 MB、`dataark-web` 75.6 MB，`docker build` 退出码 0 |
+| `docker save` 打包 | ✅ 产物 98 MB 未压缩 tar（本机无 gzip，自动降级，`docker load` 正常） |
+| 打好的包能被 `docker load` | ✅ `Loaded image: dataark/dataark-server:0.2.0` / `dataark-web:0.2.0` |
+| **服务器端部署脚本全流程**（本机模拟同构环境实跑） | ✅ `load` → `compose up -d --no-build` → 后端 `healthy` |
+| 后端健康接口 | ✅ `{"status":"UP","version":"0.2.0","javaVersion":"21.0.13.1"}` |
+| 前端经 Nginx 反代 | ✅ 页面 HTTP 200，`/api/v1/health` 透传正常 |
+| 生成的凭据可用 | ✅ 主密钥 44 字符（合法 32 字节 Base64）；用生成的密码 `POST /auth/login` 返回 `code=OK` + token |
+| `check` 无副作用 | ✅ 不创建任何目录 |
+| `.env` 生成（端口/镜像坐标/JVM 收敛/凭据） | ✅ 对真实 `.env.example` 改写，行数不变 |
+| `pack-upload.sh` 打包 | ✅ 1.95 MB，无 node_modules/target/.git/.env |
+| `local-mysql.ps1` 语法（PowerShell 5.1） | ✅ AST 解析通过（UTF-8 BOM，避免中文乱码） |
+| 服务器 → 本机跨网回连 | ✅ <server-ip> → <dev-machine-ip>:13306 TCP 握手成功（经网关 <gateway-ip>） |
+| 服务器环境（端口/防火墙/外网） | ✅ 18098/18099 空闲、`INPUT ACCEPT`、外网 HTTP 200 |
+
+##### 13.2 实跑中发现并修复的 3 个真实缺陷
+
+| # | 缺陷 | 不修的后果 | 状态 |
+|---|---|---|---|
+| 1 | Dockerfile 只复制 `dataark-server`，缺 engine/migrator 模块 | `docker build` 必然失败（本机与服务器都会失败） | ✅ 已修（`COPY backend/ backend/`） |
+| 2 | jlink 运行时缺 `java.net.http` | 构建能过，容器起来即崩：`ClassNotFoundException` → `unhealthy` → `dependency failed to start` | ✅ 已修（补 `java.net.http`） |
+| 3 | 主密钥/管理员密码生成依赖 `openssl` 与 `/dev/urandom` | Git Bash 下两者都不可用 → 主密钥被写成**空值**，平台能起但保存数据源报 `MASTER_KEY_MISSING` | ✅ 已修（三级降级 + 非空校验） |
+
+> 说明：这让「本机构建镜像」这条路线**不只是换了个方式**——原仓库的镜像构建路径本身是坏的。
+> 若不做这次实跑，脚本会在服务器上（或本机构建时）直接失败。
+
+##### 13.2.4 本轮发现并修复的 3 个平台缺陷（都属"虚报/死锁"类）
+
+| # | 缺陷 | 现象 | 修复 |
+|---|---|---|---|
+| C | Flink 作业已被遗忘，平台仍报 RUNNING | JM 容器重建后重启平台，run 状态永远 RUNNING（刷新也改不了） | `refreshState` 捕获 404 → 收敛为 FAILED，消息说明"作业在 Flink 中已不存在" |
+| D | 保存点失败后 run 卡死在 STOPPING | 对已不存在的作业请求保存点必然失败 → 停在 STOPPING → **既不能 cancel 也不能重新提交**（实测死锁） | 保存点失败且作业已不存在 → 直接收敛 FAILED；另加 STOPPING 超时兜底（10 分钟） |
+| E | Flink JM/TM 容器一直 unhealthy | 镜像的 HEALTHCHECK 探的是平台 8080 端口，集群角色没有该服务 | compose 按角色覆盖：JM 探 Flink REST `/overview`，TM 关闭探针 |
+
+> 修复后实测：卡住的 run 自动变为 `FAILED`，随后重新提交返回 201，
+> 新作业 jobId `4306b9b82da5f5e5e960095c7f2e8cfa`，跨网 INSERT/UPDATE 再次正确同步到 Doris。
+
+##### 13.2.3 服务器上跨网 CDC 实测（2026-12-02，真实环境）
+
+部署到 <server-ip> 后，用平台 API 真实提交并验证：
+
+| 项 | 结果 |
+|---|---|
+| 镜像包上传（863MB） | ✅ SHA256 与字节数双校验一致，3.9 MB/s 约 220 秒 |
+| 服务器 `up --cdc` | ✅ 平台 + web + Flink JM/TM 四个容器全部 Up，平台 healthy |
+| Flink 集群 | ✅ `flink-version 1.20.1`，1 TM / 2 slots |
+| 平台容器 → Flink REST | ✅ `http://flink-jobmanager:8081/overview` 正常 |
+| 平台容器内执行 `flink-cdc.sh` | ✅ 正常输出 usage |
+| **跨网提交 CDC 作业** | ✅ `POST /tasks/{id}/submit` 返回 201，Job ID `edd80df8c06bf0daa75711f1b90966d1`，state=RUNNING（3 个 task） |
+| **INSERT 同步**（新增 id=5） | ✅ 服务器 Doris 出现 `5/eve/55.50` |
+| **UPDATE 同步**（id=3 → 123.45） | ✅ Doris 变为 `3/carol/123.45` |
+| **DELETE 同步**（删 id=4） | ✅ Doris 中 id=4 消失，两侧都是 3 行 |
+
+> **重建 Flink JM 会丢作业（重要运维事实）**：作业状态在 JobManager 内存里，
+> 改了 compose 或重建 JM 容器后，Flink 里就没有这个作业了，但平台的 run 记录仍是 RUNNING。
+> 本次把这个"虚报成功"的缺陷修掉了：现在刷新会收敛为
+> `FAILED — 作业在 Flink 中已不存在（JobManager 可能被重建，需重新提交）`，
+> 并且 STOPPING 超过 10 分钟会自动判失败，避免任务被永久锁死无法再次提交。
+
+
+> 真实跨越了两个网段（经网关 <gateway-ip>），不是同机自测。
+
+**本轮又修掉 2 个真实缺陷**：
+
+| # | 缺陷 | 现象 | 处理 |
+|---|---|---|---|
+| A | 端口体检把「本项目自己占着的端口」判为冲突 | 第二次部署直接失败：`端口 18098 已被占用` | 检查占用者是否属于本项目 compose project，是则视为正常（重建容器会释放） |
+| B | Flink Web UI 默认端口 18081 在共享主机上被 `uvicorn` 占用 | `bind: address already in use`，整个部署失败 | 改为**只绑 127.0.0.1 并自动挑空闲端口**（实测 18081/18082/18091/18092 全被占，最终选了 18083）；Web UI 只是排障用，不该阻断核心部署 |
+
+##### 13.2.2 CDC 也改成镜像方案（2026-12-02 实跑验证）
+
+| 项 | 结果 |
+|---|---|
+| 新增 `Dockerfile.engine`：JDK21 + Flink 1.20.1 + CDC 3.7.0 | ✅ 构建成功，镜像约 700MB |
+| 一个镜像两用（平台 / jobmanager / taskmanager） | ✅ `jobmanager`、`taskmanager` 与平台服务都从同一镜像启动 |
+| Flink 集群能否在镜像上起来 | ✅ JM 启动、TM 注册成功，`/overview` 返回 `flink-version 1.20.1`、1 TM / 2 slots |
+| CDC CLI 能否在容器内执行 | ✅ `flink-cdc.sh --help` 正常输出 |
+| **真实提交 MySQL→Doris 作业** | ✅ `Job ID: 20e95e9d...`，state=RUNNING，2 个 task 在跑 |
+| **Doris 是否真收到数据** | ✅ 4 行落库；`UPDATE amount=99.99` 同步 |
+| **DELETE 是否同步** | ✅ 源库删 id=2 后 Doris 同步消失（补数做不到，CDC 才行） |
+| `deploy-platform.sh up --cdc` 全流程 | ✅ 自动切镜像、写引擎配置、带 profile 起 4 个容器 |
+| 平台容器 → Flink REST 连通 | ✅ `http://flink-jobmanager:8081/overview` 正常 |
+| 服务器上是否还需要下载 Flink | ✅ 不需要，全在镜像里 |
+
+> 期间修掉 3 个真实缺陷：
+> ① 入口把 `sh` 也当启动平台（`docker run <img> sh` 直接跑起 Spring Boot）；
+> ② 镜像缺 `envsubst`/`gosu`/`flink` 用户，官方 Flink 入口跑不起来；
+> ③ 自造 `flink-conf.yaml` 会让 `config.yaml` 的内存默认值失效，JM 报
+> `jobmanager.memory.process.size` 未配置——已改为完全复用官方入口。
+
+##### 13.2.1 按真实使用反馈补的 3 处（PowerShell 环境）
+
+| # | 问题 | 表现 | 处理 |
+|---|---|---|---|
+| 4 | PowerShell 不认 `VAR=value bash ...` 前缀赋值 | `术语 'DATAARK_MAVEN_MIRROR=...' 不会被识别为 cmdlet...` | 新增 `build-images.ps1` / `pack-upload.ps1`，自动设环境变量并调用 Git Bash |
+| 5 | PowerShell 里的 `bash` 指向 WSL，而 WSL 没装发行版 | `<3>WSL (10 - Relay) ERROR: ... execvpe(/bin/bash) failed` | `.ps1` 入口自动定位 `C:\Program Files\Git\bin\bash.exe`；文档给出显式调用写法 |
+| 6 | `pack-upload.sh` 把 `dist-images/`（~100 MB 镜像包）一起打包 | 上传体积从 2 MB 涨到 100 MB | 排除 `./dist-images`，恢复 2 MB |
+| 7 | `pack-upload.sh` 的 `--exclude='./.env.*'` 把 `.env.example` 也排掉了 | 服务器上 `up` 直接失败：「找不到 .env.example」，体检不通过 | 排除项改为精确匹配；同时 `deploy-platform.sh` 增加内置模板兜底，缺 `.env.example` 也能部署 |
+
+> 顺带修了 2 个自身失误：Maven 镜像默认值改为阿里云（实测快 45 倍）；
+> 以及 python 改写脚本时把换行写成了 CRLF（会让 bash 报 `syntax error near unexpected token '||'`），已全部统一回 LF。
+
+##### 13.2.5 checkpoint / savepoint 实测（2026-12-02，已验证续跑）
+
+| 项 | 结果 |
+|---|---|
+| checkpoint 是否真产生 | ✅ `counts: total=2, completed=2, failed=0`，磁盘出现 `<jobId>/chk-3/_metadata` |
+| 保存点是否真落盘 | ✅ `savepoints/savepoint-<jobId8>-<hash>`，属主 `flink(9999)`，16 KB |
+| 优雅停止是否拿到保存点 | ✅ `已停止，保存点：file:/data/dataark/savepoints/savepoint-ad5823-b7f4f3003cbc` |
+| **从保存点恢复** | ✅ `POST /tasks/{id}/resume` 返回 201，新 jobId `134fdd73...` |
+| **是否真的恢复了状态** | ✅ Flink `checkpoints.counts.restored = 1`（不是重新起一个空作业） |
+| **停止期间的变更能否追上** | ✅ 停服期间改 `id=1` 金额、插 `id=7`；恢复后 Doris 立即变成 5 行且两项都对 |
+
+###### 过程中修掉的 4 个真实缺陷
+
+| # | 缺陷 | 现象 | 修复 |
+|---|---|---|---|
+| F | **checkpoint 配置只写在集群侧** | 作业 checkpoint 计数永远是 0，保存点必然失败 | checkpoint/savepoint 的 `-D` 必须随 CLI 提交（作业级配置来自平台容器的 Flink 配置），deploy 脚本已默认追加 5 个 `-D` |
+| G | **保存点/检查点目录属主是 root** | `IOException: Failed to create savepoint directory`、`CheckpointException: IO-problem detected`；而 Flink 进程以 `flink(9999)` 运行 | 入口脚本在 root 启动时先 `chown -R flink:flink` 这两个卷目录 |
+| H | **STOPPING 超时判据用了会被刷新的字段** | 用 `updatedAt` → 每轮保存点解析都会刷新它 → 超时永不成立（实测卡 1 小时） | 改用审计日志里最后一次 `TASK_STOP/TASK_CANCEL` 的时间（`AuditLogRepository.lastStopRequestedAt`） |
+| I | **UI 摘要列渲染整段 Java 堆栈** | 列表页那一格塞进 `{"class":...,"stack-trace":"几十行","serialized-throwable":"rO0AB...base64"}`，页面被撑爆 | `FlinkRestClient.summarizeFailure` 取 `Caused by:` 根因压成一句话（≤300 字），带单测 |
+
+> 修复后 UI 上失败原因显示为：
+> `作业在 Flink 中已不存在（JobManager 可能被重建，需重新提交）`
+> —— 可读、可行动，不再是一屏 base64。
+
+##### 13.2.6 checkpoint 指标接入 UI（2026-12-02，已上线验证）
+
+任务详情页原来挂着「Checkpoint 状态等指标平台尚未采集」，现在接上了真实数据。
+
+| 项 | 结果 |
+|---|---|
+| 数据源 | `GET /jobs/:id/checkpoints`（不是 `/metrics`：后者实测给 0 / -1，见 ADR-0050） |
+| 采集频率 | 与状态巡检同一轮，30 秒一次 |
+| 存放 | 独立表 `sync_run_checkpoint`（一个 run 一行快照） |
+| 接口 | `GET /v1/runs/{runId}/checkpoints`、`GET /v1/tasks/{taskId}/checkpoints` |
+| UI | 任务概览页「Checkpoint 状态」卡片 |
+
+实测（服务器 <server-ip>，真实作业）：
+
+```
+提交后 10s  available=false  status=NONE      ← 还没采到，不瞎报
+      30s  available=true   status=HEALTHY   completed=1  size=1.8 KB  dur=3.2 s
+      60s  available=true   status=HEALTHY   completed=2  size=1.8 KB  dur=23 ms
+
+从保存点恢复后：
+      status=HEALTHY  completed=2  restored=1  checkpoint 编号=6
+      ← 编号从 6 续上（不是从 1 开始），说明状态真的恢复了
+```
+
+UI 上的最终读数（DOM 实测）：
+
+```
+Checkpoint 状态 | 正常 | 采集于 2026/12/2 10:34:01（每 30 秒一轮）
+成功 / 失败 | 7 / 0    最近一次大小 | 1.8 KB    最近一次耗时 | 20 ms
+最近成功时间 | 2026/12/2 10:33:47    从检查点恢复 | 1 次    checkpoint 编号 | 11
+落盘路径：file:/data/dataark/checkpoints/<jobId>/chk-11
+```
+
+###### 本轮修掉的问题
+
+| # | 问题 | 处理 |
+|---|---|---|
+| J | 卡片用了 4 个**不存在的 CSS 变量**（`--da-surface-2`/`--da-radius-md`/`--da-font-md`/`--da-font-xs`） | 改为项目实际存在的 `--da-surface`、字面 `8px`、`--da-font-base/sm`。CSS 变量写错是**静默失效**（卡片透明、圆角消失），实测计算样式 `rgba(0,0,0,0)` 才发现 |
+| K | `OverviewSummaryApiTest` 是**时间炸弹**：采样时间写死 `2026-11-30`，查 `window=24h`，过两天就滑出窗口 | 改为相对当前时间，并压进同一小时桶（跨桶会让趋势断言变 120） |
+| L | OpenAPI 契约文件本身有语法错误（`EngineSettingsEnvelope:` 与 `type: object` 粘在一行，YAML 无法解析） | 补换行修好，并把 5 个未入契约的接口一并补录 |
+| M | `SchemaMigratorTest` 硬编码迁移数 21（实际 25） | 更新为 26 并加 `sync_run_checkpoint` 表断言 |
+
+##### 13.2.7 处理量 / CDC 延迟接入 UI + 列表页红点（2026-12-02）
+
+| 项 | 结果 |
+|---|---|
+| 任务指标接口 | `GET /v1/tasks/{taskId}/metrics?window=24h` |
+| 处理量口径 | 窗口内 `SUM(rows_delta)`，与首页总览一致；界面显示「处理量（近 24 小时）」 |
+| CDC 延迟 | 最近一条 `cdc_lag_ms`；读数超过 3 分钟显示「（读数已过时）」，灰色不标红 |
+| 窗口切换 | 1h / 24h / 7d，实测切到 1h 后 18 行 → 6 行 |
+| 红点接口 | `GET /v1/tasks/checkpoint-alerts` 返回异常任务 id 数组 |
+| 红点判定 | `failed > 0` 且（`completed == 0` 或 `failed > completed`），只看最近一次运行 |
+
+实测（服务器真实作业，故意把 checkpoint 目录改成不可写来制造故障）：
+
+```
+failed=7  completed=7   status=HEALTHY   告警=[]        ← 偶发失败不报警（正确）
+failed=8  completed=7   status=FAILING   告警=[task_7b...] ← 失败多于成功才报
+目录恢复权限后：
+failed=8  completed=9   status=HEALTHY   告警=[]        ← 自愈后红点自动消失
+```
+
+UI 实测（DOM + 计算样式）：
+
+```
+列表页红点：8px 圆形，rgb(245,108,108)，与「运行中」标签并存
+          ← 作业在跑但状态后端有病，两者必须能同时出现
+指标卡：处理量（近 24 小时）18 行 | CDC 延迟 58.4 s（读数已过时）| checkpoint 耗时 1.3 s
+```
+
+> 设计要点：红点放在**任务名前面**而不是「运行状态」列——那一列说的是"Flink 作业在不在跑"，
+> 红点说的是"状态后端健不健康"，一个 RUNNING 的作业完全可能 checkpoint 一直失败。
+
+##### 13.2.8 吞吐趋势折线图（2026-12-02）
+
+任务详情页的「实时指标」卡里补上了按小时的吞吐趋势图。
+
+| 项 | 结果 |
+|---|---|
+| 实现 | 内联 SVG 手写（`ThroughputSparkline.vue`），**未引入图表库**，依赖数不变（仍 11 个） |
+| 数据 | 复用 `GET /v1/tasks/{id}/metrics` 的 `throughput` 点集，无需新接口 |
+| 缺桶处理 | 不补 0，直接连线，图下注明「只画有采样的整点（缺口不补 0）」 |
+
+实测（服务器真实数据，window=24h）：
+
+```
+横轴 08:00 09:00 10:00 11:00
+4 个数据点 / 折线 4 个坐标
+峰值 11 行/小时
+SVG 尺寸 1599 × 110 px（宽自适应，高固定）
+```
+
+###### 修掉的问题
+
+| # | 问题 | 处理 |
+|---|---|---|
+| N | `viewBox` + `height:auto` 让高度按固有比例被算成 293px（应为 110px），把详情页撑开 | 高度改用 `:style="{height: height+'px'}"` 固定；描边加 `vector-effect: non-scaling-stroke` 防拉伸变形 |
+| O | `rows` 全为 0 时 `maxRows` 为 0 → `0/0 = NaN`，SVG 不渲染；单点数据 `n-1=0` 除零 | `Math.max(1, ...)` 兜底；`n===1` 时点放中间。已有 2 个单测覆盖 |
+
+##### 13.3 仍未验证（如实标注）
+
+| 内容 | 原因 |
+|---|---|
+| 镜像上传到 <server-ip> 并在该机 `docker load` + `compose up` | 按要求未在你的服务器上部署 |
+| `local-mysql.ps1` 真实起容器 | 需你确认后执行（会占 13306 端口与本机磁盘） |
+| Flink + CDC 实时链路（第 9 步） | 服务器只有 Flink 1.15.2，需另装 1.20.1 |
+| 补数端到端落数 | 第 8 步为待执行步骤 |
+
+
+跑完第 8 步后，建议把实测数字补回 `docs/PERF.md`，并把踩到的坑写进 `docs/ADR/`。
+
+### B.2 现场部署验证（原 DEPLOY-ONSITE 附录 A/B）
+
+#### 附录 A 已验证 / 未验证（如实说明）
+
+| 项 | 状态 |
+|---|---|
+| Linux amd64 离线安装（`install.sh` 全流程） | ✅ 已实测：交付包 → 解包 → `--check` → 安装 → `smoke.sh` → 登录 |
+| 镜像内含 Flink + CDC，服务器无需下载 | ✅ 已实测（Flink 1.20.1 起来，2 slots） |
+| checkpoint / 保存点 / 从保存点续跑 | ✅ 已实测（见 `DEPLOY-CROSS-NET.md` 13.2.5） |
+| 升级复用 `.env` 保住主密钥 | ✅ 已实测：连跑两次，主密钥与管理员密码均未变 |
+| `--status` / `--down` | ✅ 已实测：状态列出 4 容器；down 停容器、保留数据卷 |
+| 同机装第二套（端口自适） | ✅ 已实测：Flink UI 自动避开被占端口 |
+| 容量调整（slot / TM 内存） | ✅ 已实测：`1728m → 2g → 1728m` 生效；`smoke.sh` 能认出不一致 |
+| `smoke.sh` 负向验证 | ✅ 已实测：只改 `.env` 不重建 → 3 项 FAIL、退出码 1；恢复后全绿 |
+| **无缝升级 `upgrade.sh`** | ✅ 已实测：0.2.0 → 0.2.1，作业取保存点 → 换镜像 → 恢复，Flink `restored=1`，Doris 数据 5 行未变（无丢失/重复） |
+| 升级安全路径 | ✅ 已实测：保存点取不到时中止且平台未改动；`--rollback` 回到旧版本 |
+| **arm64（鲲鹏/飞腾）** | ⚠️ **未实测**。脚本支持 `--arch arm64` 并会在架构不符时拦住，但需确认 `flink:1.20.1` 与 `eclipse-temurin:21-jre` 有 arm64 变体；若无，打包阶段会失败并提示。**首次交付 ARM 现场前，请先在有 ARM 环境的机器上打一次包验证** |
+| 同机加第二个 TaskManager（`--scale=2`） | ⚠️ 未实测：文档给了命令，但没在真机跑过（怕影响共享机器）。首次使用请留意内存余量 |
+
+---
+
+#### 附录 B 现场化验证记录（给开发方看）
+
+> 这一节是工程日志，运维可以跳过。留着是为了让后来的人知道"哪些坑已经被踩过"。
+
+##### B.1 首次交付前的全流程验证（2026-12-02）
+
+拿一台干净的 Linux amd64 服务器，用**真实交付包**走完整流程，修掉 5 个开发机上不可能暴露的问题：
+
+| # | 问题 | 现象 | 修法 |
+|---|---|---|---|
+| 1 | 架构比对把全角括号一起取进来 | `--check` 报「包是 amd64，本机是 amd64」，同架构也被拒 | MANIFEST 取值时先去掉 `（...）` |
+| 2 | Flink UI 端口写死在 compose 默认值 | 同机装第二套报 `port is already allocated`，容器建了一半 | 安装时自动挑空闲端口并写进 `.env` |
+| 3 | 预检把默认 18083 当成本次要用 | 端口被别的服务占用时直接拒装，其实本可以换 | 只在**显式指定**时才预检该端口 |
+| 4 | 预检不区分「自己的容器」 | 升级时端口被自己占着 → 误报占用，升级永远做不成 | 用 `docker ps --filter publish` 判断占用者是否本项目 |
+| 5 | `--down` 只把项目名用于提示文案 | `down` 命令"成功返回"但一个容器都没停（项目名与 `.env` 不符） | 改用 `.env` 里记的项目名执行 |
+
+> 第 5 条尤其值得记：它**静默成功**。运维会以为停了，实际还在跑——
+> 和"作业还在跑"那类问题一样，都是"命令返回 0 但事实不符"，比报错更危险。
+
+##### B.2 无缝升级的真机演练（2026-12-02）
+
+真实交付包 + 真实 MySQL/Doris + 真实 Flink 作业：
+
+```
+0.2.0 安装 → 建数据源/任务 → 提交（checkpoint completed=2）
+  → upgrade.sh 0.2.1
+  → 作业停止取保存点 savepoint-76ae50-38ae6c932b46
+  → 换镜像重建（4 容器 healthy）
+  → 从保存点恢复：新 run trigger=RESUME，Flink counts.restored=1
+  → checkpoint 状态 NONE → HEALTHY（新 checkpoint 成功）
+  → Doris 数据 5 行不变（无丢失、无重复）
+  → --rollback 回到 0.2.0，.env tag 一并回滚
+```
+
+修掉 2 个会让功能"看着成功实则没做"的缺陷：
+
+| # | 问题 | 现象 | 修法 |
+|---|---|---|---|
+| 6 | 升级脚本解析接口返回时漏了信封 | `/runs/active` 明明显示 1 个 RUNNING，脚本却报「运行中作业: 0 个」，于是**什么都没停就直接换镜像**——正是这个脚本要避免的场景 | `json_each` 自动识别 `{code,data:[...]}` 信封 |
+| 7 | 状态文件开始时被清空 | 若在「换镜像」阶段失败，已拿到的保存点被抹掉，下次只能人工猜 | 状态跨次保留，只有**全部恢复成功**后才归档 |
+
+> 第 6 条是这一轮最值钱的一条：它不会报错，只会让升级"顺利"地跳过所有作业——
+> 结果就是数据在无保存点的情况下被中断。dry-run 里那句「运行中作业: N 个」是唯一的预警，
+> 所以 5.1 把它列为升级前必看项。
+
+##### B.3 写"容量/端口"文档时修的 2 个缺陷 + 1 个认知错误（2026-12-02）
+
+| # | 问题 | 现象 | 修法 |
+|---|---|---|---|
+| 8 | `--api-port` 传 `127.0.0.1:18081` 时探活 URL 拼错 | 变成 `http://127.0.0.1:127.0.0.1:18081`，健康检查永远失败，安装卡在"等待就绪" | 新增 `bare_port()`，探活/占用判断只取端口号 |
+| 9 | 改完 `.env` 再跑 `bash install.sh`，端口被改回默认 | 脚本用命令行默认值 8080/8081 覆盖 `.env`，**不报任何错**，表现为"改了没生效" | 未显式指定时从 `.env` 继承端口 |
+| 10 | 把 **TM 默认内存**记成了 1600m | 按 1600m 出厂会**悄悄把每个现场 TM 减少 128m** | 实测 `config.yaml`：TM 是 **1728m**，JM 才是 1600m；默认值改回 1728m |
+
+`smoke.sh` 自己也修了 2 处：
+
+| # | 问题 | 现象 | 修法 |
+|---|---|---|---|
+| 11 | 内存值抓 `jobmanager` 段而不是 `taskmanager` 段 | 误报"TM 内存与 .env 不一致" | 限定只在 `taskmanager:` 段内取值 |
+| 12 | TM 数为 0 时 `0 × 2 = 0` 等于实际 0，判 PASS | **TM 根本起不来也显示"容量正确"** | TM=0 直接 FAIL |
+
+> 第 9、12 条都是同一类病：**不报错，但结论是错的**。
+> 这类问题单看日志永远发现不了，只能按文档一步一步真跑一遍 + 用负数测试打一遍。
+
+### B.3 V0.4 刷新策略验证证据
+
+> 原 `docs/architecture/dataark-refresh-strategy-v0.4.md` §10.4 的原始记录。
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 后端全量 | `mvn -B -pl dataark-server -am test` | **506 通过**（新增 `CapacityProbeCacheTest` 5 例；`OverviewSummaryApiTest` 扩到 5 例含 `dataAsOf` 断言） |
+| 前端全量 | `pnpm test` | **238 通过**（新增 `use-auto-refresh.spec.ts` 13 例、`live-badge.spec.ts` 7 例、列表/总览各补充用例） |
+| 类型 | `pnpm typecheck` | 通过 |
+| 构建 | `pnpm build` | 通过 |
+| 契约 | `docs/openapi/dataark-api-v1.yaml` | 补齐 `OverviewSummary` / `OverviewSummaryEnvelope`（原文件只 `$ref` 未定义），YAML 解析通过 |
+| 真实浏览器时序（R1） | `bash tests/e2e-browser/run.sh` | **已执行**：13 条断言全绿；停止后 **2470ms** 自动收敛；R6 三页静置 35s 零轮询 |
+| 真实部署复验（跨网） | `bash tests/e2e-browser/remote-verify.sh --web http://<server-ip>:18098` | **已执行**：13 条断言全绿；运行中静置 8 秒自发 **8 个请求**（轮询证据）；R6 三页各 0 个请求；真实 CDC 提交耗时约 36 秒、停止落保存点 |

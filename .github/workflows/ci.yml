@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: backend (Java 21 / Maven)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      # B10：先做仓库完整性检查（约 1 秒）。这条比"编译失败"更早、更直接地指出
+      # 「源码只在磁盘上、没进 git」，T006 就是被裸 `run/` 规则吞掉了一个 Java 包。
+      - name: 仓库完整性门禁（未跟踪源码 + .gitignore 深度规则）
+        # 本 job 的默认工作目录是 backend/，这里必须显式指回仓库根
+        working-directory: ${{ github.workspace }}
+        run: bash tests/ci/check-repo-completeness.sh
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Verify (test + package)
+        run: mvn -B -ntp clean verify
+
+      - name: Upload jar on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: backend/**/target/surefire-reports/*
+          if-no-files-found: ignore
+
+  frontend:
+    name: frontend (Node 22 / pnpm)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Unit tests
+        run: pnpm test
+
+      - name: Production build
+        run: pnpm build
+
+      - name: Upload dist on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: ignore
+
+  # B10：把"本地能过、干净克隆过不了"变成必失败的一条门禁。
+  # 上面的 backend/frontend job 已经跑在干净 checkout 上，但这条**显式 git clone 到临时目录**
+  # 再构建，验证的是"别人/CI 拿到提交内容之后能不能跑"，并顺带证明仓库可克隆。
+  clean-clone:
+    name: clean-clone (tracked files only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: 干净克隆构建（克隆 → 完整性 → 后端 verify → 前端 typecheck/test/build）
+        run: bash tests/ci/clean-clone-build.sh
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clean-clone-logs
+          path: |
+            **/target/surefire-reports/*
+          if-no-files-found: ignore

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.dataark</groupId>
+        <artifactId>dataark-backend</artifactId>
+        <version>0.2.0</version>
+    </parent>
+
+    <artifactId>dataark-migrator</artifactId>
+    <packaging>jar</packaging>
+
+    <name>dataark-migrator</name>
+    <description>载数方舟 Kettle 迁移：KJB/KTR/ZIP 只读解析、迁移报告、TaskSpec 草稿（不运行 Kettle）</description>
+
+    <!--
+      安全边界（AGENTS.md 红线）：
+        1. 只读解析，**绝不执行** KJB/KTR 里的 SQL/Shell/JavaScript/Java 代码；
+        2. XML 解析禁用 DTD / 外部实体 / XInclude（防 XXE）；
+        3. ZIP 只做内存条目读取，校验路径与体积（防 Zip Slip / Zip 炸弹）。
+      本模块刻意不依赖 Spring：解析逻辑可被单测与后续 CLI 复用。
+    -->
+    <dependencies>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

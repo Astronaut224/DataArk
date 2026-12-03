@@ -1,0 +1,88 @@
+# ---- 通用 ----
+# 目录规则必须写明深度（B10）：
+#   /xxx/  = 仅仓库根；**/xxx/ = 任意层（有意为之）；裸 xxx/ = 任意层且**看不出是故意的**。
+# T006 踩过的坑：裸 `run/` 把 backend 里的 Java 包 `task/run/` 一起忽略了，
+# 本地能编译（文件在磁盘上），干净克隆却缺核心实现。门禁见 tests/ci/。
+.DS_Store
+Thumbs.db
+*.log
+/logs/
+/tmp/
+/.tmp/
+
+# ---- 本地环境变量（禁止提交真实凭据；只提交 .env.example）----
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# ---- Java / Maven ----
+**/target/
+*.class
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+.mvn/timing.properties
+dependency-reduced-pom.xml
+hs_err_pid*
+replay_pid*
+
+# ---- Node / 前端 ----
+**/node_modules/
+**/dist/
+**/dist-ssr/
+**/coverage/
+**/.vite/
+*.tsbuildinfo
+/.npm/
+/.pnpm-store/
+
+# ---- IDE ----
+**/.idea/
+*.iml
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+
+# ---- 运行期产物（本地联调、上传样例等）----
+/run/
+/data/
+/uploads/
+deploy/data/
+
+# ---- 明确禁止提交的内容 ----
+*.pem
+*.p12
+*.jks
+*.keystore
+# 任意层的 secrets 一律不提交（安全优先，故有意用 **/）
+**/secrets/
+
+# E2E 临时工作目录与日志
+/tests/e2e/.work/
+
+# 压测临时目录与日志
+/tests/perf/.work/
+/tests/perf/.work-state/
+/tests/backup-restore/.work/
+# 浏览器 E2E：容器数据、stub 状态、截图与日志（可重建，不入库）
+/tests/e2e-browser/.work/
+**/__pycache__/
+/backups/
+
+# 后台运行的偶发产物
+nohup.out
+
+# 本地全栈联调（deploy/scripts/loop-stack.sh）：口令、CDC 发行版、SQLite 元数据、演示数据
+/.loop/
+
+# 跨网部署：本机构建出的镜像包（100 MB 级，只用于传到服务器，绝不入库）
+/dist-images/
+# 现场离线交付包产物（含镜像，单个约 860MB）
+/dist-bundle/
+
+# 压测证据日志是刻意保留的证物，不是临时日志
+!docs/perf-evidence/*.log
+
+# 构建「带 CDC 引擎」镜像时的临时上下文（CDC 发行版拷贝，约 84MB）
+/.engine/

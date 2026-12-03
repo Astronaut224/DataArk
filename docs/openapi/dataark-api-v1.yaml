@@ -1,0 +1,4704 @@
+openapi: 3.0.3
+info:
+  title: 载数方舟（DataArk）管理 API
+  version: 0.2.0
+  description: |
+    MySQL → Apache Doris 数据同步管理平台管理端 API。
+
+    已实现（T001–T011 + 已关闭遗留项）：
+
+      * 健康检查、登录鉴权（BCrypt + 不透明 token + 三角色）
+      * 数据源 CRUD（MySQL / Doris）与分级连接测试、库表字段元数据只读读取
+      * 同步任务、不可变版本、字段映射与试校验、server-id 唯一性（B06）
+      * CDC 提交/状态/停止/恢复、运行记录、运行状态自动收敛（B02）
+      * 保存点登记/清单/删除（B03）与跨文件系统路径校验（B14）
+      * 提交准入（slot + 内存余量）、排队（显式序号 + 超时）（B01/B16）
+      * 历史补数（分片/Stream Load/label 幂等/重试/断点续跑）
+      * 数据核对（四类差异/分片/表结构对比/差异→补数）
+      * Kettle 迁移（KJB/KTR/ZIP 只读解析、迁移报告、TaskSpec 草稿）
+      * 「暂停实时 → 补数 → 恢复」编排（B18）
+      * 审计查询（B11）与越权留痕（B42）
+
+    维护规则：本文件与 `docs/API.md` 同源；新增/变更接口必须同时改两处，
+    并由 `OpenApiContractTest` 守住「控制器有、契约里也必须有」。
+
+    **密码约定**：所有请求中的 `password` 只写不读，任何响应都不包含密码或密文。
+  contact:
+    name: DataArk Team
+servers:
+  - url: /api
+    description: 同源访问前缀（开发期由 Vite 代理，生产期由 Nginx 反代）
+  - url: http://127.0.0.1:8080/api
+    description: 本地后端直连
+tags:
+  - name: auth
+    description: 登录与用户（B12）
+  - name: system
+    description: 系统自检与运行信息
+  - name: datasource
+    description: 数据源登记与连接测试
+  - name: metadata
+    description: 表与字段元数据只读读取
+  - name: task
+    description: 同步任务与不可变版本
+  - name: run
+    description: 任务运行（提交/状态/停止/恢复）
+  - name: backfill
+    description: 历史补数（分片规划/执行/重试/续跑）
+  - name: orchestration
+    description: 「暂停实时 → 补数 → 恢复」编排（B18，失败必补偿恢复实时）
+  - name: savepoint
+    description: 保存点登记与删除（B03；只给清单，不做自动清理）
+  - name: switchover
+    description: 配置升级「先起后停」切换（B04；双跑期间必须配 sequence 列）
+  - name: repair
+    description: 多余键修复（B29；**删除生产数据**，两步确认 + 删除前快照 + 审计）
+  - name: reconcile
+    description: 数据核对（数量/缺失键/多余键/字段差异）
+  - name: migration
+    description: Kettle 迁移（KJB/KTR/ZIP 只读解析、迁移报告、TaskSpec 草稿）
+  - name: audit
+    description: 审计日志查询（只读，仅 ADMIN，B11）
+
+# 除 health 与 auth/login 外，所有接口都要求登录
+security:
+  - bearerAuth: []
+
+paths:
+  /v1/auth/login:
+    # 登录本身当然不能要求登录
+    security: []
+    post:
+      tags: [auth]
+      operationId: login
+      summary: 登录并获取 token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+      responses:
+        '200':
+          description: 登录成功（token 只在此出现一次）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginEnvelope'
+        '401':
+          description: 用户名或密码不正确（不区分账号是否存在）
+        '403':
+          description: 账号被停用或锁定
+
+  /v1/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: 登出（服务端立即撤销 token）
+      responses:
+        '200':
+          description: 已撤销
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /v1/auth/me:
+    get:
+      tags: [auth]
+      operationId: me
+      summary: 当前登录用户
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthUserEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /v1/auth/password:
+    post:
+      tags: [auth]
+      operationId: changePassword
+      summary: 修改自己的密码（成功后该用户全部会话失效）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [oldPassword, newPassword]
+              properties:
+                oldPassword:
+                  type: string
+                newPassword:
+                  type: string
+                  description: 至少 8 位，且不能包含常见弱口令片段
+      responses:
+        '200':
+          description: 已修改，需重新登录
+        '400':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/auth/users:
+    get:
+      tags: [auth]
+      operationId: listUsers
+      summary: 用户列表（仅 ADMIN）
+      responses:
+        '200':
+          description: 成功
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [auth]
+      operationId: createUser
+      summary: 新建用户（仅 ADMIN）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password, role]
+              properties:
+                username:
+                  type: string
+                displayName:
+                  type: string
+                password:
+                  type: string
+                role:
+                  type: string
+                  enum: [ADMIN, OPERATOR, VIEWER]
+      responses:
+        '201':
+          description: 已创建
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/health:
+    # 探活必须公开，否则负载均衡/监控无法工作
+    security: []
+    get:
+      tags: [system]
+      operationId: getHealth
+      summary: 进程存活检查
+      description: |
+        只读取管理端进程自身信息，不访问数据库或外部系统。
+        `status=UP` 仅代表进程可处理请求（liveness），不代表 MySQL / Doris / Flink 可用。
+      parameters:
+        - name: X-Trace-Id
+          in: header
+          required: false
+          description: 可选追踪号；形如 `[A-Za-z0-9_-]{8,64}` 时原样沿用，否则服务端生成 UUID。
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{8,64}$'
+      responses:
+        '200':
+          description: 服务可用
+          headers:
+            X-Trace-Id:
+              description: 与响应体 traceId 一致的追踪号
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthEnvelope'
+              example:
+                code: OK
+                message: ok
+                data:
+                  status: UP
+                  application: dataark-server
+                  version: 0.2.0
+                  profile: local
+                  javaVersion: 21.0.11
+                  startedAt: '2026-11-23T11:00:00Z'
+                  uptimeSeconds: 42
+                traceId: 3f1c9a2e-7b0d-4c2a-9f7e-1a2b3c4d5e6f
+
+  /v1/datasources:
+    get:
+      tags: [datasource]
+      operationId: listDataSources
+      summary: 查询数据源列表
+      description: 返回非敏感视图，包含最近一次测试状态；不返回密码或密文。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataSourceListEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [datasource]
+      operationId: createDataSource
+      summary: 新建数据源
+      description: |
+        密码使用 AES-256-GCM 加密后保存；若服务端未配置主密钥（`DATAARK_MASTER_KEY`），
+        返回 `MASTER_KEY_MISSING`，不会退化为明文存储。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDataSourceRequest'
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataSourceEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          description: 名称已存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/datasources/{id}:
+    parameters:
+      - $ref: '#/components/parameters/DataSourceId'
+    get:
+      tags: [datasource]
+      operationId: getDataSource
+      summary: 查询单个数据源
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataSourceEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [datasource]
+      operationId: updateDataSource
+      summary: 修改数据源
+      description: |
+        `password` 省略或为空字符串表示“保持原密码”。修改主机/端口/库/账号/类型会
+        把状态重置为 `UNKNOWN` 并清空 `lastCheckedAt`，避免旧测试结论误导。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDataSourceRequest'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataSourceEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 名称与其他数据源冲突
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    delete:
+      tags: [datasource]
+      operationId: deleteDataSource
+      summary: 删除数据源
+      description: 级联删除已保存的密码密文。
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VoidEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/datasources/test:
+    post:
+      tags: [datasource]
+      operationId: testConnection
+      summary: 使用临时连接信息测试（不落库）
+      description: |
+        按 `type` 执行分级探测，任一步失败即停止并返回 `success=false` 与步骤明细。
+        失败原因经过脱敏，不回传原始异常信息。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TestConnectionRequest'
+      responses:
+        '200':
+          description: 测试完成（业务成功/失败都返回 200，结果在 data.success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionTestEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/datasources/{id}/test:
+    parameters:
+      - $ref: '#/components/parameters/DataSourceId'
+    post:
+      tags: [datasource]
+      operationId: testStoredDataSource
+      summary: 测试已保存的数据源
+      description: |
+        默认解密已保存密码；可在请求体中临时覆盖密码（覆盖值不写库）。
+        测试完成会刷新数据源的 `status` 与 `lastCheckedAt`。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TestStoredConnectionRequest'
+      responses:
+        '200':
+          description: 测试完成
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionTestEnvelope'
+        '400':
+          description: 未保存密码且未提供密码等
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/datasources/{id}/tables:
+    parameters:
+      - $ref: '#/components/parameters/DataSourceId'
+    get:
+      tags: [metadata]
+      operationId: listTables
+      summary: 读取数据源默认库的表列表（只读）
+      description: |
+        库名固定取数据源配置，不接受请求方指定；只查询 information_schema，
+        不建表、不改表、不写数据。`estimatedRows` 来自统计信息，可能缺失或过期，仅作参考。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableInfoListEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/MetadataReadError'
+
+  /v1/datasources/{id}/schema:
+    parameters:
+      - $ref: '#/components/parameters/DataSourceId'
+      - name: table
+        in: query
+        required: true
+        description: 表名；只允许字母、数字、下划线、$，长度 1-64
+        schema:
+          type: string
+          pattern: '^[A-Za-z0-9_$]{1,64}$'
+    get:
+      tags: [metadata]
+      operationId: getTableSchema
+      summary: 读取指定表结构（只读）
+      description: |
+        MySQL 返回列与索引；Doris 额外解析 `SHOW CREATE TABLE` 得到 Key 模型（UNIQUE/DUPLICATE/
+        AGGREGATE）与分桶信息。列数超过 500 时 `truncated=true`。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableSchemaEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/MetadataReadError'
+
+  /v1/datasources/{id}/tables/{table}/rows:
+    parameters:
+      - $ref: '#/components/parameters/DataSourceId'
+      - name: table
+        in: path
+        required: true
+        description: 表名；只允许字母、数字、下划线、$，长度 1-64
+        schema:
+          type: string
+          pattern: '^[A-Za-z0-9_$]{1,64}$'
+      - name: limit
+        in: query
+        required: false
+        description: 单页行数；缺省用平台默认值（500），超过硬上限按硬上限处理
+        schema:
+          type: integer
+          minimum: 1
+      - name: offset
+        in: query
+        required: false
+        description: 跳过行数（从 0 开始）
+        schema:
+          type: integer
+          minimum: 0
+      - name: orderBy
+        in: query
+        required: false
+        description: 排序列（必须是该表真实存在的列）；缺省用主键，无主键时不排序并给出 warnings
+        schema:
+          type: string
+      - name: order
+        in: query
+        required: false
+        description: 排序方向
+        schema:
+          type: string
+          enum: [ASC, DESC]
+          default: ASC
+    get:
+      tags: [query]
+      operationId: browseTableRows
+      summary: 分页浏览表数据（只读）
+      description: |
+        服务端拼接 `SELECT * FROM 表 ORDER BY 列 LIMIT/OFFSET`：表名走白名单、
+        排序列必须是该表真实列、方向只能是 ASC/DESC，前端无法注入任意 SQL 片段。
+        结果被行数或字节上限截断时 `truncated=true`（不会假装是全部数据）。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueryResultEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          description: 查询并发已满（`code=QUERY_BUSY`）
+        '502':
+          $ref: '#/components/responses/QueryError'
+
+  /v1/datasources/{id}/query:
+    parameters:
+      - $ref: '#/components/parameters/DataSourceId'
+    post:
+      tags: [query]
+      operationId: runReadOnlyQuery
+      summary: 执行只读 SQL（ADR-0042）
+      description: |
+        只允许 `SELECT` / `WITH` / `SHOW` / `DESC` / `EXPLAIN`，且必须是单条语句。
+        写操作（DML/DDL/DCL、事务控制、`CALL`、`LOAD DATA`、`HANDLER`、`LOCK`、`SET`）
+        一律 400；`INTO OUTFILE/DUMPFILE`、`FOR UPDATE`、`LOCK IN SHARE MODE`、
+        `LOAD_FILE(`、`PROCEDURE ANALYSE`、MySQL 可执行注释 `/*! */`、`EXPLAIN ANALYZE` 同样拒绝。
+
+        连接以只读方式打开（`readOnly=true` + 会话只读事务），
+        行数/超时/结果字节都有上限，**每次查询写审计 `DATASOURCE_QUERY`**。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunQueryRequest'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueryResultEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          description: 查询并发已满（`code=QUERY_BUSY`）
+        '502':
+          $ref: '#/components/responses/QueryError'
+
+  /v1/tasks:
+    get:
+      tags: [task]
+      operationId: listTasks
+      summary: 任务列表
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskListEnvelope'
+    post:
+      tags: [task]
+      operationId: createTask
+      summary: 新建任务（产生 v1）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveTaskRequest'
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/tasks/validate:
+    post:
+      tags: [task]
+      operationId: validateDraftTask
+      summary: 草稿试校验（不落库、不产生版本）
+      description: |
+        返回问题列表与**脱敏** pipeline YAML（密码为 `******`）。
+        校验复用引擎 TaskSpecValidator，一次返回全部问题。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveTaskRequest'
+      responses:
+        '200':
+          description: 校验结果（valid=false 时 problems 非空）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskValidationEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/tasks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      tags: [task]
+      operationId: getTask
+      summary: 任务详情
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [task]
+      operationId: updateTask
+      summary: 修改任务（追加新版本，历史版本只读）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveTaskRequest'
+      responses:
+        '200':
+          description: 成功，currentVersion 递增
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [task]
+      operationId: deleteTask
+      summary: 删除任务（级联删除历史版本）
+      responses:
+        '200':
+          description: 成功
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/tasks/{id}/versions:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      tags: [task]
+      operationId: listTaskVersions
+      summary: 版本列表（按版本号倒序）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskVersionListEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/tasks/{id}/versions/{version}:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+      - name: version
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      tags: [task]
+      operationId: getTaskVersion
+      summary: 单个版本（含脱敏 YAML）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskVersionEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/tasks/{id}/validate:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [task]
+      operationId: validateStoredTask
+      summary: 重新校验已保存任务的当前版本
+      responses:
+        '200':
+          description: 校验结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskValidationEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/tasks/{id}/submit:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [run]
+      operationId: submitTask
+      summary: 提交任务当前版本到 Flink 集群
+      description: |
+        解密数据源密码 → 生成完整 pipeline YAML → 写入权限 600 的临时文件 → Flink CDC CLI 提交 → 删除临时文件。
+        提交失败也会留下一条 FAILED 运行记录（便于排障），并返回 201。
+        同一任务同时只允许一个活跃运行（否则 409）。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitRequest'
+      responses:
+        '201':
+          description: 已发起提交（status 可能为 RUNNING 或 FAILED）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/tasks/{id}/resume:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [run]
+      operationId: resumeTask
+      summary: 从保存点恢复（必须提供 savepointPath）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitRequest'
+      responses:
+        '201':
+          description: 已发起恢复
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/tasks/{id}/runs:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      tags: [run]
+      operationId: listTaskRuns
+      summary: 任务运行记录（倒序）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunListEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/runs/active:
+    get:
+      tags: [run]
+      operationId: listActiveRuns
+      summary: 当前所有活跃运行（不查询 Flink，用于列表标记）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunListEnvelope'
+
+  /v1/runs/refresh:
+    post:
+      tags: [run]
+      operationId: refreshActiveRuns
+      summary: 批量刷新活跃运行（查询 Flink REST 并落库）
+      responses:
+        '200':
+          description: 刷新后的活跃运行列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunListEnvelope'
+
+  /v1/runs/{runId}:
+    parameters:
+      - $ref: '#/components/parameters/RunId'
+    get:
+      tags: [run]
+      operationId: getRun
+      summary: 运行详情
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/runs/{runId}/refresh:
+    parameters:
+      - $ref: '#/components/parameters/RunId'
+    post:
+      tags: [run]
+      operationId: refreshRun
+      summary: 刷新单个运行状态（Flink REST → 落库）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/runs/{runId}/stop:
+    parameters:
+      - $ref: '#/components/parameters/RunId'
+    post:
+      tags: [run]
+      operationId: stopRun
+      summary: 优雅停止（触发保存点后停止）
+      description: |
+        使用 Flink 1.20 的 `POST /jobs/{id}/stop`（`?mode=stop` 已移除）。
+        已有 STOPPING 的运行再次停止返回 409，避免重复触发保存点。
+      responses:
+        '200':
+          description: 已请求停止（status=STOPPING）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/runs/{runId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/RunId'
+    post:
+      tags: [run]
+      operationId: cancelRun
+      summary: 立即取消（不等保存点）
+      responses:
+        '200':
+          description: 已请求取消
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/tasks/{id}/backfills/from-reconcile:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [backfill]
+      operationId: createBackfillFromReconcile
+      summary: 按核对差异发起补数（B20 补数联动）
+      description: |
+        只补 MISSING（缺失键）与 FIELD（字段差异）；使用补数 KEYS 模式（`id IN (...)` 分片），
+        复用既有分片执行与 label 幂等。
+        拒绝情形：只有 EXTRA（补数删不掉目标端多出的行）、核对被截断、组合键、非整数主键。
+        返回的 message 会写明覆盖的键数与未覆盖差异。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reconcileJobId]
+              properties:
+                reconcileJobId:
+                  type: string
+                kinds:
+                  type: array
+                  description: 默认 ["MISSING","FIELD"]；EXTRA 不可修复
+                  items:
+                    type: string
+                    enum: [MISSING, EXTRA, FIELD]
+                batchSize:
+                  type: integer
+      responses:
+        '201':
+          description: 补数已创建并启动
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackfillEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/tasks/{id}/backfills:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      tags: [backfill]
+      operationId: listBackfills
+      summary: 补数作业列表（倒序）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackfillListEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [backfill]
+      operationId: createBackfill
+      summary: 创建补数作业（只规划分片，不执行）
+      description: |
+        一次性规划分片并落库，执行阶段只推进分片状态（可复现、可续跑）。
+        同一任务同时只允许一个未结束的补数作业（409）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBackfillRequest'
+      responses:
+        '201':
+          description: 已规划（status=PLANNED）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackfillEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/backfills/{jobId}:
+    parameters:
+      - $ref: '#/components/parameters/BackfillJobId'
+    get:
+      tags: [backfill]
+      operationId: getBackfill
+      summary: 补数作业详情（含进度）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackfillEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/backfills/{jobId}/shards:
+    parameters:
+      - $ref: '#/components/parameters/BackfillJobId'
+    get:
+      tags: [backfill]
+      operationId: listBackfillShards
+      summary: 分片列表（含 platform 生成的 predicate 与行数）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackfillShardListEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/backfills/{jobId}/start:
+    parameters:
+      - $ref: '#/components/parameters/BackfillJobId'
+    post:
+      tags: [backfill]
+      operationId: startBackfill
+      summary: 开始/继续执行（跳过已成功分片）
+      responses:
+        '200':
+          description: 已启动（status=RUNNING 或已收敛为终态）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackfillEnvelope'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/backfills/{jobId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/BackfillJobId'
+    post:
+      tags: [backfill]
+      operationId: cancelBackfill
+      summary: 取消（未执行分片标记 SKIPPED，已完成分片保留）
+      responses:
+        '200':
+          description: 已取消
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackfillEnvelope'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/backfills/{jobId}/retry-failed:
+    parameters:
+      - $ref: '#/components/parameters/BackfillJobId'
+    post:
+      tags: [backfill]
+      operationId: retryFailedBackfill
+      summary: 只重试失败分片（成功分片跳过）
+      responses:
+        '200':
+          description: 已重试
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackfillEnvelope'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/engine/capacity:
+    get:
+      tags: [run]
+      operationId: getCapacity
+      summary: 集群容量与排队情况（B01）
+      description: |
+        返回集群 slot 总数/可用数、平台已占用、排队数。
+        引擎未配置或集群不可达时 `message` 给出原因（此时 `slotsTotal/slotsAvailable` 为 0）。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CapacityEnvelope'
+
+  /v1/engine/queue/drain:
+    post:
+      tags: [run]
+      operationId: drainQueue
+      summary: 手动推进排队队列
+      description: 按插入顺序（FIFO）推进 QUEUED 运行，返回本次真正提交的数量。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    example: OK
+                  message:
+                    type: string
+                  data:
+                    type: integer
+                    description: 本次提交的 run 数
+                  traceId:
+                    type: string
+
+  /v1/engine/settings:
+    get:
+      tags: [engine]
+      operationId: getEngineSettings
+      summary: 引擎准入策略（生效值 + 配置默认值 + 被改过的项）
+      description: |
+        只影响**平台自己的准入门槛**：slot 上限、内存余量下限、排队开关与节奏、
+        单任务并行度上限。集群里真实有多少 slot 由 Flink 部署决定，本接口改不了（ADR-0041）。
+        读：所有登录用户可见；写：仅 ADMIN。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EngineSettingsEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    put:
+      tags: [engine]
+      operationId: updateEngineSettings
+      summary: 修改引擎准入策略（全量提交，仅 ADMIN）
+      description: |
+        全量语义：写入与默认值不同的项，删除与默认值相同的项（等于"恢复默认"，以后改 yml 依然生效）。
+        保存后下一次提交/排队推进即生效，无需重启；写入会留审计 `ENGINE_SETTINGS_UPDATE`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateEngineSettingsRequest'
+      responses:
+        '200':
+          description: 已保存，返回生效值
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EngineSettingsEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /v1/runs/{runId}/retry:
+    parameters:
+      - $ref: '#/components/parameters/RunId'
+    post:
+      tags: [run]
+      operationId: retryQueuedRun
+      summary: 手动重试排队中的运行
+      description: 容量够则立即提交；不足则保持 QUEUED 并更新 message 说明原因。
+      responses:
+        '200':
+          description: 成功（status 可能仍是 QUEUED）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/tasks/server-ids:
+    get:
+      tags: [task]
+      operationId: listServerIdAssignments
+      summary: 已占用的 server-id 清单（B06）
+      description: |
+        server-id 的唯一性由 `sync_task.server_id` 唯一索引保证；本接口只用于界面提示与排障。
+        创建任务时留空则自动分配，更新时留空则保持原值。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerIdAssignmentListEnvelope'
+
+  /v1/tasks/{id}/reconciliations:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      tags: [reconcile]
+      operationId: listReconciliations
+      summary: 某任务的历次核对（倒序）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcileJobListEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [reconcile]
+      operationId: createReconciliation
+      summary: 创建核对（只落库，不执行）
+      description: |
+        校验：表必须在任务里；组合键与比对列必须都在字段映射里；**组合键必须包含在比对列里**。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateReconcileRequest'
+      responses:
+        '201':
+          description: 已创建（status=PENDING）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcileEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/reconciliations/{jobId}:
+    parameters:
+      - $ref: '#/components/parameters/ReconcileJobId'
+    get:
+      tags: [reconcile]
+      operationId: getReconciliation
+      summary: 核对结果（四类差异分开返回）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcileEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/reconciliations/{jobId}/start:
+    parameters:
+      - $ref: '#/components/parameters/ReconcileJobId'
+    post:
+      tags: [reconcile]
+      operationId: startReconciliation
+      summary: 执行核对（异步；同步执行器下直接返回终态）
+      responses:
+        '200':
+          description: 已启动
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcileEnvelope'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/reconciliations/{jobId}/retry:
+    parameters:
+      - $ref: '#/components/parameters/ReconcileJobId'
+    post:
+      tags: [reconcile]
+      operationId: retryReconciliation
+      summary: 断点续跑（只重跑未成功的分片）
+      description: |
+        保留已成功的分片及其差异样本，只重跑未成功/未执行的分片，结束后由分片重新汇总作业数字。
+        与 `/start` 的区别：`/start` 是**全部重来**（清空所有分片与样本）。
+      responses:
+        '200':
+          description: 已启动续跑
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcileEnvelope'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/reconciliations/{jobId}/shards:
+    parameters:
+      - $ref: '#/components/parameters/ReconcileJobId'
+    get:
+      tags: [reconcile]
+      operationId: listReconcileShards
+      summary: 分片进度与结果（B21）
+      description: 按分片序号返回；单片核对的作业返回一个 shardIndex=0 的记录。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcileShardListEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/reconciliations/{jobId}/schema-diffs:
+    parameters:
+      - $ref: '#/components/parameters/ReconcileJobId'
+    get:
+      tags: [reconcile]
+      operationId: listReconcileSchemaDiffs
+      summary: 表结构差异明细（B22）
+      description: |
+        核对执行前比对映射列在两侧的实际类型。ERROR（缺列/类型族不同）会使结论不为 SUCCEEDED；
+        WARNING（容量收窄）仅提示。ERROR 排在前面。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcileSchemaDiffListEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/reconciliations/{jobId}/diffs:
+    parameters:
+      - $ref: '#/components/parameters/ReconcileJobId'
+      - name: kind
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: [MISSING, EXTRA, FIELD]
+        description: 只看某一类差异
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 100
+          maximum: 1000
+        description: 样本条数上限（计数不受影响）
+    get:
+      tags: [reconcile]
+      operationId: listReconcileDiffs
+      summary: 可复现差异样本（键 + 列 + 两侧原值）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcileDiffListEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/migrations:
+    get:
+      tags: [migration]
+      operationId: listMigrations
+      summary: 迁移解析记录（倒序）
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+            maximum: 200
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MigrationListEnvelope'
+    post:
+      tags: [migration]
+      operationId: uploadMigration
+      summary: 上传 KJB/KTR/ZIP 并解析（**不执行**文件内容）
+      description: |
+        只读解析：不执行文件中的 SQL/Shell/JavaScript/Java 代码。
+        安全拦截（XXE / Zip Slip / 压缩炸弹 / 嵌套包）返回 400 并说明原因。
+        zip 内多个 .kjb/.ktr 会逐个解析，返回多条记录。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: .kjb / .ktr / .zip
+      responses:
+        '201':
+          description: 解析完成（可能多条）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MigrationListEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/migrations/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [migration]
+      operationId: getMigration
+      summary: 单条迁移记录（报告 + 草稿）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MigrationEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/audit-logs:
+    get:
+      tags: [audit]
+      operationId: searchAuditLogs
+      summary: 分页查询审计日志（仅 ADMIN）
+      description: |
+        按条件分页查询，按 `created_at` 倒序（同一时刻用 `id` 倒序兜底，保证翻页稳定）。
+        所有参数可选，空串等同于不传。任一非法参数返回 400，不静默忽略。
+        `total` 是满足条件的总数，与 `items.length` 无关。
+      parameters:
+        - name: actor
+          in: query
+          description: 操作者，精确匹配（登录用户名 / system / anonymous）
+          schema:
+            type: string
+        - name: action
+          in: query
+          description: 动作，精确匹配（如 DATASOURCE_CREATE）
+          schema:
+            type: string
+        - name: objectType
+          in: query
+          description: 对象类型，精确匹配（如 task）
+          schema:
+            type: string
+        - name: objectId
+          in: query
+          description: 对象 id，精确匹配
+          schema:
+            type: string
+        - name: result
+          in: query
+          schema:
+            $ref: '#/components/schemas/AuditResult'
+        - name: from
+          in: query
+          description: 起始时刻（含），ISO-8601 UTC，如 2026-11-24T00:00:00Z
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: 结束时刻（含），ISO-8601 UTC
+          schema:
+            type: string
+            format: date-time
+        - name: keyword
+          in: query
+          description: detail 子串匹配；% 与 _ 按字面量处理
+          schema:
+            type: string
+            maxLength: 100
+        - name: page
+          in: query
+          description: 页码，从 1 开始
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: size
+          in: query
+          description: 每页条数
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditLogPageEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /v1/audit-logs/actions:
+    get:
+      tags: [audit]
+      operationId: listAuditActions
+      summary: 实际出现过的动作清单（仅 ADMIN）
+      description: 供前端筛选下拉；去重并按动作名排序。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditActionListEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ---------------------------------------------------------------- 编排（B18）
+  # 状态机：PENDING → PAUSING → PAUSED → BACKFILLING → BACKFILL_DONE → RESUMING → SUCCEEDED
+  #         ↘ FAILED_BACKFILL（补数失败，但实时已恢复）/ FAILED_RESUME（同步未运行，需人工）
+  #         ↘ CANCELED（取消也会恢复实时）
+  /v1/tasks/{taskId}/orchestrations:
+    parameters:
+      - $ref: '#/components/parameters/TaskIdPath'
+    post:
+      tags: [orchestration]
+      operationId: createOrchestration
+      summary: 创建编排（PENDING，不执行）
+      description: |
+        只落一条 `PENDING` 记录，**不发任何请求**；必须再 `POST /orchestrations/{id}/confirm`
+        才会停止实时同步。停止生产同步这种破坏性动作不应由一次点击自动发生。
+        请求体与补数创建参数一致（`CreateBackfillRequest`）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBackfillRequest'
+      responses:
+        '201':
+          description: 已创建（status=PENDING）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrchestrationEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    get:
+      tags: [orchestration]
+      operationId: listOrchestrations
+      summary: 某任务的编排记录
+      responses:
+        '200':
+          description: 成功（按创建时间倒序）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrchestrationListEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/orchestrations/{id}:
+    parameters:
+      - $ref: '#/components/parameters/OrchestrationId'
+    get:
+      tags: [orchestration]
+      operationId: getOrchestration
+      summary: 单条编排（含当前状态与失败原因）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrchestrationEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/orchestrations/{id}/confirm:
+    parameters:
+      - $ref: '#/components/parameters/OrchestrationId'
+    post:
+      tags: [orchestration]
+      operationId: confirmOrchestration
+      summary: 确认并开始（第一步是停实时）
+      description: 只有 `PENDING` 可确认；其它状态返回 409。确认后由 10 秒巡检推进状态机。
+      responses:
+        '200':
+          description: 已开始（status=PAUSING）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrchestrationEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/orchestrations/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/OrchestrationId'
+    post:
+      tags: [orchestration]
+      operationId: cancelOrchestration
+      summary: 取消（同时取消补数并尽力恢复实时）
+      description: 只要停过实时，取消也会补偿恢复实时同步——取消不等于放任断流。
+      responses:
+        '200':
+          description: 已取消（终态 CANCELED，或补偿后转失败态）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrchestrationEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/orchestrations/{id}/retry-resume:
+    parameters:
+      - $ref: '#/components/parameters/OrchestrationId'
+    post:
+      tags: [orchestration]
+      operationId: retryOrchestrationResume
+      summary: 恢复失败后的重试（FAILED_RESUME 专用）
+      description: |
+        `FAILED_RESUME` 是唯一需要立刻人工介入的状态（实时同步当前未运行）。
+        重试会**清空上一次的 resumeRunId**，否则会沿用那条已失败的 run 立刻再判失败。
+      responses:
+        '200':
+          description: 已重新发起恢复
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrchestrationEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  # ---------------------------------------------------------------- 保存点（B03）
+  /v1/tasks/{taskId}/savepoints:
+    parameters:
+      - $ref: '#/components/parameters/TaskIdPath'
+    get:
+      tags: [savepoint]
+      operationId: listTaskSavepoints
+      summary: 某任务的保存点清单
+      description: |
+        按 `path` 登记（同一路径只有一行）。`inUse=true` 表示正被活跃运行引用，
+        此时**不能删**——删了下次升级可能无法回滚。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavepointListEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/savepoints:
+    get:
+      tags: [savepoint]
+      operationId: listActiveSavepoints
+      summary: 所有 ACTIVE 保存点（供清理评估）
+      description: 平台**不做自动清理**：保存点就是恢复点，删不删由人决定。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavepointListEnvelope'
+
+  /v1/savepoints/{id}:
+    parameters:
+      - $ref: '#/components/parameters/SavepointId'
+    delete:
+      tags: [savepoint]
+      operationId: deleteSavepoint
+      summary: 删除保存点（由 Flink `/savepoint-disposal` 执行）
+      description: |
+        顺序是「先调 Flink 再标记」：`file://` 路径删除后会**复查目录**，
+        目录仍在则返回 409 且状态不标 `DELETED`（不谎报）；分布式路径如实写「无法复查」。
+        被活跃运行引用的保存点拒绝删除（409）；已删除再删也是 409；不存在 404。
+      responses:
+        '200':
+          description: 已删除（status=DELETED），或已发起异步删除（DELETING）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavepointEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  # ---------------------------------------------------------------- 切换（B04）
+  # 目的：升级任务配置时**不出现同步空窗**——新版本先起，旧作业继续跑，
+  # 等新作业稳定 settle 秒后再优雅停止旧作业。因此双跑期间两个作业写同一张表，
+  # 必须配置 sequence 列（否则旧值可能覆盖新值，ADR-0013/0014 实测），服务层强制校验。
+  /v1/tasks/{taskId}/switchovers:
+    parameters:
+      - $ref: '#/components/parameters/TaskIdPath'
+    post:
+      tags: [switchover]
+      operationId: createSwitchover
+      summary: 创建切换（PENDING，不启动任何作业）
+      description: |
+        只落一条 `PENDING` 记录；必须再 `confirm` 才会启动新版本。
+        前置条件（不满足返回 409 并说明出路）：任务已配置 `sequenceColumn`；
+        当前有一个 `RUNNING` 的旧作业；当前版本高于旧作业跑的版本；同任务没有进行中的切换。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSwitchoverRequest'
+      responses:
+        '201':
+          description: 已创建（status=PENDING）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SwitchoverEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    get:
+      tags: [switchover]
+      operationId: listSwitchovers
+      summary: 某任务的切换记录
+      responses:
+        '200':
+          description: 成功（按创建时间倒序）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SwitchoverListEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/switchovers/{id}:
+    parameters:
+      - $ref: '#/components/parameters/SwitchoverId'
+    get:
+      tags: [switchover]
+      operationId: getSwitchover
+      summary: 单条切换（含当前状态与失败原因）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SwitchoverEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/switchovers/{id}/confirm:
+    parameters:
+      - $ref: '#/components/parameters/SwitchoverId'
+    post:
+      tags: [switchover]
+      operationId: confirmSwitchover
+      summary: 确认并开始（第一步是启动新版本，旧作业不动）
+      description: |
+        只有 `PENDING` 可确认。确认后立即提交新版本；新作业 `RUNNING` 后进入
+        `RUNNING_BOTH`，等到 `settleUntil` 才请求停止旧作业（`DRAINING_OLD`），
+        旧作业终态后为 `SUCCEEDED`。新作业任何失败都会回到 `ABORTED`，旧作业继续同步。
+      responses:
+        '200':
+          description: 已开始（STARTING_NEW / RUNNING_BOTH / 已中止）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SwitchoverEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/switchovers/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/SwitchoverId'
+    post:
+      tags: [switchover]
+      operationId: cancelSwitchover
+      summary: 取消（停掉新作业，旧作业继续同步）
+      description: |
+        `DRAINING_OLD` 之后拒绝取消（409）：那时旧作业已经在停，取消会把两个作业都停掉 = 断流。
+        取消成功后切换为 `ABORTED`，旧作业不受影响。
+      responses:
+        '200':
+          description: 已取消或正在取消新作业
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SwitchoverEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  # ---------------------------------------------------------------- 多余键修复（B29）
+  # 这是唯一会删除生产数据的接口族，因此刻意是两步：
+  #   plan（复核 + 留快照 + 预览，一行都不删） → confirm（再复核一次，只删"此刻仍多余"的键）。
+  /v1/tasks/{taskId}/repairs:
+    parameters:
+      - $ref: '#/components/parameters/TaskIdPath'
+    post:
+      tags: [repair]
+      operationId: planExtraKeyRepair
+      summary: 创建多余键修复计划（**不删除任何数据**）
+      description: |
+        依据一次已完成的核重复核「当前多余键」，把键集合与删除前快照落库，返回 `PENDING`。
+        必须显式传 `acknowledgeDestructive=true` 与 `reason`（审计要回答「为什么删」）。
+
+        拒绝条件（409）：核对未成功 / 核对被截断（未完整）/ 核对无多余键 / 复核扫描触顶 /
+        复核已无多余键 / 键不是整数（非整数主键的转义规则见 B28）/ 已有待确认的修复。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRepairRequest'
+      responses:
+        '201':
+          description: 已创建（status=PENDING，尚无删除）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepairEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    get:
+      tags: [repair]
+      operationId: listExtraKeyRepairs
+      summary: 某任务的修复记录
+      responses:
+        '200':
+          description: 成功（按创建时间倒序）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepairListEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/repairs/{id}:
+    parameters:
+      - $ref: '#/components/parameters/RepairId'
+    get:
+      tags: [repair]
+      operationId: getExtraKeyRepair
+      summary: 单条修复（含计划键数、实际删除行数、跳过数、快照样本）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepairEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/repairs/{id}/confirm:
+    parameters:
+      - $ref: '#/components/parameters/RepairId'
+    post:
+      tags: [repair]
+      operationId: confirmExtraKeyRepair
+      summary: 确认并执行删除（执行前会再复核一次）
+      description: |
+        **删除生产数据，不可自动回滚。** 执行前重新扫描：只删「计划时多余 **且** 此刻仍多余」的键，
+        其余计入 `skippedKeys`；若一个都不剩，返回 `SUCCEEDED` 且 `deletedRows=0`（这是正确结果，
+        说明源端已经补回来了）。删除失败返回 `SUCCEEDED` 之外的 `FAILED`，消息里写明原因与"不会自动回滚"。
+
+        只有 `PENDING` 可执行；重复确认返回 409。
+      responses:
+        '200':
+          description: 已执行（SUCCEEDED / FAILED）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepairEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/repairs/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/RepairId'
+    post:
+      tags: [repair]
+      operationId: cancelExtraKeyRepair
+      summary: 取消修复计划（未删除任何数据）
+      responses:
+        '200':
+          description: 已取消
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepairEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  # ---------------------------------------------------------------- 总览（V0.3.0 既有，补录）
+  /v1/runs:
+    get:
+      tags: [overview]
+      operationId: listRecentRuns
+      summary: 运行总览用的最近运行列表
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 20
+            maximum: 100
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunListEnvelope'
+
+  /v1/overview/summary:
+    get:
+      tags: [overview]
+      operationId: overviewSummary
+      summary: 首页汇总（窗口内的运行数、异常数、吞吐与延迟指标）
+      description: |
+        `metrics` 里每个指标都带 `state`：
+        `OK` 有数据、`NOT_AVAILABLE` 还没采到。
+        前端必须按 `state` 显示“未接入”，不能把空值画成 0。
+      parameters:
+        - name: window
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ['1h', '24h', '7d']
+            default: 24h
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OverviewSummaryEnvelope'
+
+  # ---------------------------------------------------------------- 迁移草稿
+  /v1/migrations/{id}/draft:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [migration]
+      operationId: regenerateMigrationDraft
+      summary: 按当前映射规则重算迁移草稿（**不执行**，仅生成 SQL）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MigrationEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ---------------------------------------------------------------- checkpoint（V0.3.1）
+  /v1/runs/{runId}/checkpoints:
+    get:
+      tags: [run]
+      operationId: getRunCheckpoints
+      summary: 某次运行的 checkpoint 状态（读巡检采集的快照，不实时打 Flink）
+      description: |
+        数据由平台巡检每 30 秒采集一次并落库；本接口只读快照，
+        详情页刷新不会给集群加压，也不受集群短暂不可用影响。
+
+        `available=false` 表示还没采到（引擎未配置 / 作业刚启动 / 作业已结束），
+        此时所有数值字段都不出现——**不要渲染成 0**。
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckpointEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/tasks/{taskId}/metrics:
+    get:
+      tags: [run]
+      operationId: getTaskMetrics
+      summary: 任务维度的实时指标（处理量 / CDC 延迟 / checkpoint 耗时 / 吞吐趋势）
+      description: |
+        口径与首页总览一致（ADR-0049）：
+        `processedRows` 是**窗口内**源端读取行数增量，不是"新增目标行数"，也不是 Doris 落库成功数。
+
+        `available=false` 表示窗口内没有任何采样（任务没在跑），此时不要渲染成 0。
+      parameters:
+        - $ref: '#/components/parameters/TaskIdPath'
+        - name: window
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ['1h', '24h', '7d']
+            default: 24h
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskMetricsEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/tasks/checkpoint-alerts:
+    get:
+      tags: [run]
+      operationId: listCheckpointAlerts
+      summary: 有 checkpoint 异常的任务 id（列表页红点）
+      description: |
+        只包含"有失败且没成功过，或失败多于成功"的任务，且只看每个任务**最近一次运行**——
+        历史失败不该让红点永久点亮。一次请求返回全部 id，避免列表页 N+1。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdListEnvelope'
+
+  /v1/tasks/{taskId}/checkpoints:
+    get:
+      tags: [run]
+      operationId: getTaskCheckpoints
+      summary: 任务最近一次运行的 checkpoint 状态（不必先知道 runId）
+      parameters:
+        - $ref: '#/components/parameters/TaskIdPath'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckpointEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        B12：登录后拿到的不透明 token，放在 `Authorization: Bearer <token>`。
+        会话在服务端内存中，登出即刻失效；多实例部署需换共享存储（B37）。
+  parameters:
+    ReconcileJobId:
+      name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+      description: 核对作业 ID
+    BackfillJobId:
+      name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+      description: 补数作业 ID
+    RunId:
+      name: runId
+      in: path
+      required: true
+      schema:
+        type: string
+      description: 运行记录 ID
+    TaskId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+      description: 任务 ID
+    DataSourceId:
+      name: id
+      in: path
+      required: true
+      description: 数据源 ID（形如 `ds_xxx`）
+      schema:
+        type: string
+    TaskIdPath:
+      name: taskId
+      in: path
+      required: true
+      description: 任务 ID（形如 `task_xxx`；注意与 `TaskId` 的参数名 `id` 区分）
+      schema:
+        type: string
+    OrchestrationId:
+      name: id
+      in: path
+      required: true
+      description: 编排 ID（形如 `orc_xxx`）
+      schema:
+        type: string
+    SavepointId:
+      name: id
+      in: path
+      required: true
+      description: 保存点登记 ID（整数）
+      schema:
+        type: integer
+        format: int64
+    SwitchoverId:
+      name: id
+      in: path
+      required: true
+      description: 切换 ID（形如 `sw_xxx`）
+      schema:
+        type: string
+    RepairId:
+      name: id
+      in: path
+      required: true
+      description: 修复作业 ID（形如 `rep_xxx`）
+      schema:
+        type: string
+
+  responses:
+    ValidationError:
+      description: 参数校验失败（字段错误见 errors）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    NotFound:
+      description: 资源不存在
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    InternalError:
+      description: 服务内部错误（响应只含 traceId，不含堆栈）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    Conflict:
+      description: 状态冲突（重复提交、引擎未配置、server-id 冲突、运行已结束等）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    MetadataReadError:
+      description: 读取元数据失败（连接不可用、权限不足或库表不存在于远端）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    QueryError:
+      description: |
+        查询执行失败（`code=QUERY_FAILED`）：SQL 语法错、超时、远端断开或权限不足。
+        消息里只保留异常消息与 SQLState/错误码，不返回连接串。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    Unauthorized:
+      description: 未登录，或 token 无效/已过期
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    Forbidden:
+      description: 角色不足，或账号被停用/因多次失败被锁定
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+
+  schemas:
+    TaskMetricsPoint:
+      type: object
+      required: [bucket, rows]
+      properties:
+        bucket:
+          type: string
+          format: date-time
+        rows:
+          type: integer
+
+    TaskMetricsView:
+      type: object
+      description: 任务实时指标（V0.3.2）
+      required: [taskId, window, available, throughput]
+      properties:
+        taskId:
+          type: string
+        window:
+          type: string
+          description: 查询窗口（1h/24h/7d）；界面必须显示，否则 0 会被误读成"从没同步过"
+        available:
+          type: boolean
+        processedRows:
+          type: integer
+          nullable: true
+          description: 窗口内源端读取行数增量
+        cdcLagMs:
+          type: integer
+          nullable: true
+          description: 最近一次 CDC 延迟（毫秒），取各 subtask 最大值
+        cdcLagAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: 该延迟的采样时间；过时读数界面要提示
+        checkpointMs:
+          type: integer
+          nullable: true
+        throughput:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskMetricsPoint'
+
+    TaskMetricsEnvelope:
+      type: object
+      required: [code, message, data]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/TaskMetricsView'
+        traceId:
+          type: string
+
+    IdListEnvelope:
+      type: object
+      required: [code, message, data]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            type: string
+        traceId:
+          type: string
+
+    CheckpointView:
+      type: object
+      description: checkpoint 状态（V0.3.1）
+      required: [taskId, available, status]
+      properties:
+        runId:
+          type: string
+          nullable: true
+          description: 任务维度查询时为 null
+        taskId:
+          type: string
+        available:
+          type: boolean
+          description: false 表示还没采到；此时不要渲染数值
+        status:
+          type: string
+          enum: [NONE, HEALTHY, FAILING]
+          description: |
+            NONE=作业还没跑满一个 checkpoint 周期（正常启动态）；
+            HEALTHY=有成功且失败未超过成功；
+            FAILING=只失败没成功，或失败比成功多（需要人处理）
+        completed:
+          type: integer
+          nullable: true
+        failed:
+          type: integer
+          nullable: true
+        restored:
+          type: integer
+          nullable: true
+          description: 大于 0 表示这次运行是从 checkpoint/保存点恢复出来的
+        inProgress:
+          type: integer
+          nullable: true
+        total:
+          type: integer
+          nullable: true
+        lastId:
+          type: integer
+          nullable: true
+        lastSizeBytes:
+          type: integer
+          nullable: true
+        lastSizeText:
+          type: string
+          nullable: true
+          description: 后端格式化好的可读大小（如 "1.8 KB"），前端直接显示
+        lastDurationMs:
+          type: integer
+          nullable: true
+        lastDurationText:
+          type: string
+          nullable: true
+        lastCompletedAt:
+          type: string
+          format: date-time
+          nullable: true
+        externalPath:
+          type: string
+          nullable: true
+          description: 落盘路径（file:/ 或 hdfs:/），排障用
+        collectedAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    CheckpointEnvelope:
+      type: object
+      required: [code, message, data]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/CheckpointView'
+        traceId:
+          type: string
+
+    # ---------------------------------------------------------------- 通用
+    ErrorEnvelope:
+      type: object
+      required: [code, message, traceId]
+      properties:
+        code:
+          type: string
+          example: VALIDATION_FAILED
+          enum:
+            - VALIDATION_FAILED
+            - BAD_REQUEST
+            - NOT_FOUND
+            - CONFLICT
+            - FORBIDDEN
+            - MASTER_KEY_MISSING
+            - SECRET_DECRYPT_FAILED
+            - INTERNAL_ERROR
+        message:
+          type: string
+          example: 请求参数校验失败
+        data:
+          nullable: true
+          description: 失败时恒为 null
+        traceId:
+          type: string
+          example: 3f1c9a2e-7b0d-4c2a-9f7e-1a2b3c4d5e6f
+        errors:
+          type: object
+          nullable: true
+          additionalProperties:
+            type: string
+          example:
+            name: 名称不能为空
+    VoidEnvelope:
+      type: object
+      required: [code, message, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+          example: ok
+        data:
+          nullable: true
+        traceId:
+          type: string
+
+    # ---------------------------------------------------------------- 健康
+    HealthEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+          example: ok
+        data:
+          $ref: '#/components/schemas/HealthData'
+        traceId:
+          type: string
+          example: 3f1c9a2e-7b0d-4c2a-9f7e-1a2b3c4d5e6f
+    HealthData:
+      type: object
+      required: [status, application, version, profile, javaVersion, startedAt, uptimeSeconds]
+      properties:
+        status:
+          type: string
+          enum: [UP, DOWN]
+          description: 进程状态；T001 只返回 UP（liveness）
+        application:
+          type: string
+          example: dataark-server
+        version:
+          type: string
+          description: 构建版本，由 Maven 资源过滤写入
+          example: 0.2.0
+        profile:
+          type: string
+          description: 当前 Spring profile，未指定为 default
+          example: local
+        javaVersion:
+          type: string
+          example: 21.0.11
+        startedAt:
+          type: string
+          format: date-time
+          description: 进程启动时间（UTC）
+        uptimeSeconds:
+          type: integer
+          format: int64
+          minimum: 0
+          example: 42
+
+    # ---------------------------------------------------------------- 数据源
+    DataSourceType:
+      type: string
+      enum: [MYSQL, DORIS]
+    DataSourceStatus:
+      type: string
+      enum: [UNKNOWN, UP, DOWN]
+      description: UNKNOWN 表示从未测试或连接信息已变更，不能视为可用
+    DataSourceView:
+      type: object
+      required:
+        [id, name, type, host, port, username, status, configVersion, createdAt, updatedAt, secretConfigured]
+      properties:
+        id:
+          type: string
+          example: ds_3f2a9c1b7d4e
+        name:
+          type: string
+          example: 业务库-只读
+        type:
+          $ref: '#/components/schemas/DataSourceType'
+        host:
+          type: string
+          example: 127.0.0.1
+        port:
+          type: integer
+          example: 3306
+        httpPort:
+          type: integer
+          nullable: true
+          description: 仅 Doris 有值（FE HTTP 端口）
+          example: 8030
+        database:
+          type: string
+          nullable: true
+          example: demo
+        username:
+          type: string
+          example: reader
+        status:
+          $ref: '#/components/schemas/DataSourceStatus'
+        lastCheckedAt:
+          type: string
+          format: date-time
+          nullable: true
+        configVersion:
+          type: integer
+          minimum: 1
+          description: 每次修改自增，供后续任务版本快照引用
+          example: 1
+        description:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        secretConfigured:
+          type: boolean
+          description: 是否已保存密码（响应永不返回密码本身）
+    DataSourceListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+          example: ok
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataSourceView'
+        traceId:
+          type: string
+    DataSourceEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+          example: ok
+        data:
+          $ref: '#/components/schemas/DataSourceView'
+        traceId:
+          type: string
+    CreateDataSourceRequest:
+      type: object
+      required: [name, type, host, username, password]
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          example: 业务库-只读
+        type:
+          $ref: '#/components/schemas/DataSourceType'
+        host:
+          type: string
+          maxLength: 253
+          description: 主机名或 IPv4，不含协议、端口、路径
+          example: 127.0.0.1
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: 省略时 MySQL 用 3306、Doris 用 9030
+        httpPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: 仅 Doris 允许；省略时默认 8030
+        database:
+          type: string
+          maxLength: 64
+          description: 只能包含字母、数字、下划线、$ 和 -
+        username:
+          type: string
+          maxLength: 100
+        password:
+          type: string
+          maxLength: 256
+          format: password
+          writeOnly: true
+        description:
+          type: string
+          maxLength: 500
+    UpdateDataSourceRequest:
+      allOf:
+        - $ref: '#/components/schemas/CreateDataSourceRequest'
+      description: 与创建相同，但 `password` 可省略（表示不修改）
+    TestConnectionRequest:
+      type: object
+      required: [type, host, username, password]
+      properties:
+        type:
+          $ref: '#/components/schemas/DataSourceType'
+        host:
+          type: string
+        port:
+          type: integer
+        httpPort:
+          type: integer
+        database:
+          type: string
+        username:
+          type: string
+        password:
+          type: string
+          format: password
+    TestStoredConnectionRequest:
+      type: object
+      properties:
+        password:
+          type: string
+          format: password
+          description: 临时覆盖密码，不写库；省略则使用已保存密码
+    ProbeStep:
+      type: object
+      required: [name, status, detail, durationMs]
+      properties:
+        name:
+          type: string
+          example: JDBC 认证与查询
+        status:
+          type: string
+          enum: [PASS, FAIL, SKIPPED]
+        detail:
+          type: string
+          example: SELECT 1 通过：MySQL 8.0.36
+        durationMs:
+          type: integer
+          format: int64
+          example: 42
+    ConnectionTestResult:
+      type: object
+      required: [success, summary, steps, checkedAt]
+      properties:
+        success:
+          type: boolean
+        summary:
+          type: string
+          example: 连接测试通过（MySQL 8.0.36）
+        serverVersion:
+          type: string
+          nullable: true
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProbeStep'
+        checkedAt:
+          type: string
+          format: date-time
+    ConnectionTestEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+          example: ok
+        data:
+          $ref: '#/components/schemas/ConnectionTestResult'
+        traceId:
+          type: string
+    # ---------------------------------------------------------------- 元数据（只读）
+    TableInfo:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          example: orders
+        type:
+          type: string
+          example: BASE TABLE
+          description: BASE TABLE / VIEW
+        comment:
+          type: string
+          nullable: true
+          example: 订单表
+        estimatedRows:
+          type: integer
+          format: int64
+          nullable: true
+          description: 统计信息估算行数，可能为空或过期，不能当作准确数量
+          example: 120
+    ColumnInfo:
+      type: object
+      required: [name, dataType, nullable, columnKey, comment, position]
+      properties:
+        name:
+          type: string
+          example: id
+        dataType:
+          type: string
+          example: bigint
+          description: 带长度/精度的类型（MySQL 使用 column_type）
+        nullable:
+          type: boolean
+        defaultValue:
+          type: string
+          nullable: true
+          example: '0.00'
+        columnKey:
+          type: string
+          example: PRI
+          description: PRI / UNI / MUL；Doris 通常为空（键信息见 keyModel）
+        comment:
+          type: string
+          example: 主键
+        position:
+          type: integer
+          example: 1
+    IndexInfo:
+      type: object
+      required: [name, unique, columns]
+      properties:
+        name:
+          type: string
+          example: PRIMARY
+        unique:
+          type: boolean
+        columns:
+          type: array
+          items:
+            type: string
+          example: [id]
+    DorisKeyModel:
+      type: object
+      required: [type, keyColumns, distributionColumns]
+      properties:
+        type:
+          type: string
+          enum: [UNIQUE, DUPLICATE, AGGREGATE]
+        keyColumns:
+          type: array
+          items:
+            type: string
+          example: [STRCALLSERIALNO, DTCALLSTARTTIME]
+        distributionColumns:
+          type: array
+          items:
+            type: string
+          example: [STRCALLSERIALNO]
+        buckets:
+          type: integer
+          nullable: true
+          example: 10
+        replicationNum:
+          type: integer
+          nullable: true
+          example: 1
+    TableSchema:
+      type: object
+      required: [database, table, columns, indexes, truncated]
+      properties:
+        database:
+          type: string
+          example: demo
+        table:
+          type: string
+          example: orders
+        tableType:
+          type: string
+          example: BASE TABLE
+        tableComment:
+          type: string
+          nullable: true
+          example: 订单表
+        engine:
+          type: string
+          nullable: true
+          example: InnoDB
+        columns:
+          type: array
+          items:
+            $ref: '#/components/schemas/ColumnInfo'
+        indexes:
+          type: array
+          description: MySQL 索引；Doris 返回空数组（键信息见 keyModel）
+          items:
+            $ref: '#/components/schemas/IndexInfo'
+        keyModel:
+          allOf:
+            - $ref: '#/components/schemas/DorisKeyModel'
+          nullable: true
+        ddl:
+          type: string
+          nullable: true
+          description: Doris 的 SHOW CREATE TABLE 原文
+        truncated:
+          type: boolean
+          description: 是否因列数超过 500 被截断
+    TableInfoListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+          example: ok
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/TableInfo'
+        traceId:
+          type: string
+    TableSchemaEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+          example: ok
+        data:
+          $ref: '#/components/schemas/TableSchema'
+        traceId:
+          type: string
+    # ---------------------------------------------------------------- 任务（T005）
+    ColumnMapping:
+      type: object
+      required: [sourceColumn, sinkColumn]
+      properties:
+        sourceColumn:
+          type: string
+          example: order_no
+        sinkColumn:
+          type: string
+          example: order_code
+          description: 与 sourceColumn 不同即列改名，引擎会生成 transform.projection AS
+    TableRouteSpec:
+      type: object
+      required: [sourceTable, sinkTable]
+      properties:
+        sourceTable:
+          type: string
+          example: demo.orders
+        sinkTable:
+          type: string
+          example: ods.orders
+        columns:
+          type: array
+          description: 字段映射；为空表示全列直通
+          items:
+            $ref: '#/components/schemas/ColumnMapping'
+    SaveTaskRequest:
+      type: object
+      required: [name, sourceDatasourceId, sinkDatasourceId, tables]
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          example: 订单表同步
+        description:
+          type: string
+          maxLength: 500
+        sourceDatasourceId:
+          type: string
+          description: 必须为 MYSQL 类型数据源
+        sinkDatasourceId:
+          type: string
+          description: 必须为 DORIS 类型数据源
+        tables:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/TableRouteSpec'
+        parallelism:
+          type: integer
+          minimum: 1
+          maximum: 128
+          default: 1
+        schemaChangeBehavior:
+          type: string
+          enum: [evolve, lenient, ignore, exception]
+          default: lenient
+        serverId:
+          type: string
+          description: |
+            MySQL CDC server-id 区间。创建时留空则自动分配，更新时留空则保持原值；
+            显式给值会被校验唯一性（冲突时 400 并指出占用任务）。
+            **任务级权威值**，由 sync_task.server_id 唯一索引保证不重复（B06）。
+          example: 5400-5404
+        sequenceColumn:
+          type: string
+          nullable: true
+          description: Doris sequence 列（目标列名）；设置后迟到的旧值不会覆盖新值（ADR-0013）
+        sharedTableWriteAcknowledged:
+          type: boolean
+          description: |
+            是否确认「接受与其它任务写同一张目标表的重叠列」。
+
+            存在重叠而未确认时保存返回 **400**（消息里列出对方任务与重叠列）；
+            确认后保存成功，确认动作与重叠清单一起写进审计。
+            严格模式 `dataark.task.allow-shared-write=false` 下即使确认也拒绝（等于强制列级互斥）。
+        partialColumnUpdate:
+          type: boolean
+          description: |
+            只同步部分列时是否开启 Doris 部分列更新（`sink.properties.partial_columns=true`）。
+
+            **必须开启**：不开启时 Doris 会把未同步的列覆盖成默认值/NULL（静默丢数）。
+            仅 `UNIQUE KEY`（merge-on-write）目标表支持；不满足时提交返回 409 并说明原因。
+            全列同步时该字段无意义，保持 false 即可。
+    TaskDatasourceRef:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+          example: MYSQL
+        database:
+          type: string
+          example: demo
+    SyncTask:
+      type: object
+      required: [id, name, status, currentVersion, tables]
+      properties:
+        id:
+          type: string
+          example: task_1a2b3c4d5e6f7788
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        source:
+          allOf:
+            - $ref: '#/components/schemas/TaskDatasourceRef'
+          nullable: true
+        sink:
+          allOf:
+            - $ref: '#/components/schemas/TaskDatasourceRef'
+          nullable: true
+        status:
+          type: string
+          enum: [ENABLED, DISABLED]
+        currentVersion:
+          type: integer
+          example: 2
+        parallelism:
+          type: integer
+        schemaChangeBehavior:
+          type: string
+        serverId:
+          type: string
+        sequenceColumn:
+          type: string
+          nullable: true
+        partialColumnUpdate:
+          type: boolean
+          description: 是否开启 Doris 部分列更新（只同步部分列时必须开启）
+        sharedTableWriteAcknowledged:
+          type: boolean
+          description: 是否已确认接受同表重叠写入（编辑时回显勾选状态）
+        tables:
+          type: array
+          items:
+            $ref: '#/components/schemas/TableRouteSpec'
+        warnings:
+          type: array
+          description: 保存/查询时发现的风险提示（同表部分列写入重叠等）；不是错误
+          items:
+            type: string
+        latestChecksum:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TaskVersion:
+      type: object
+      required: [version, checksum, createdAt, tables]
+      properties:
+        version:
+          type: integer
+        checksum:
+          type: string
+          description: spec_json 的 SHA-256，用于审计与重复判断
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: string
+          description: 保存该版本的用户名（B41/ADR-0021）。`system` 表示平台后台动作，`anonymous` 仅出现在鉴权关闭的测试环境。
+          example: zhangsan
+        parallelism:
+          type: integer
+        schemaChangeBehavior:
+          type: string
+        serverId:
+          type: string
+        tables:
+          type: array
+          items:
+            $ref: '#/components/schemas/TableRouteSpec'
+        yamlPreview:
+          type: string
+          nullable: true
+          description: 脱敏 pipeline YAML（密码为 ******）
+    TaskValidationResult:
+      type: object
+      required: [valid, problems]
+      properties:
+        valid:
+          type: boolean
+        problems:
+          type: array
+          items:
+            type: string
+        yamlPreview:
+          type: string
+          nullable: true
+    TaskEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/SyncTask'
+        traceId:
+          type: string
+    TaskListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/SyncTask'
+        traceId:
+          type: string
+    TaskVersionEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/TaskVersion'
+        traceId:
+          type: string
+    TaskVersionListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskVersion'
+        traceId:
+          type: string
+    TaskValidationEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/TaskValidationResult'
+        traceId:
+          type: string
+    # ---------------------------------------------------------------- 运行（T006）
+    SubmitRequest:
+      type: object
+      properties:
+        savepointPath:
+          type: string
+          nullable: true
+          description: 保存点路径；给出时 CLI 以 -s 从该保存点恢复
+          example: file:///tmp/savepoints/savepoint-3022b9-a5a72ba11b5b
+    RunView:
+      type: object
+      required: [id, taskId, taskVersion, status, trigger]
+      properties:
+        id:
+          type: string
+          example: run_1a2b3c4d5e6f7788
+        taskId:
+          type: string
+        taskName:
+          type: string
+        taskVersion:
+          type: integer
+          description: 运行所用的不可变任务版本
+        jobId:
+          type: string
+          nullable: true
+          description: Flink job id；提交成功前为空
+        status:
+          type: string
+          enum: [QUEUED, SUBMITTING, RUNNING, STOPPING, STOPPED, CANCELED, FAILED, FINISHED]
+        trigger:
+          type: string
+          enum: [SUBMIT, RESUME]
+        savepointPath:
+          type: string
+          nullable: true
+        message:
+          type: string
+          nullable: true
+          description: 脱敏摘要（不含 YAML / 密码 / 连接串）
+        createdAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+          nullable: true
+        endedAt:
+          type: string
+          format: date-time
+          nullable: true
+        updatedAt:
+          type: string
+          format: date-time
+    RunEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/RunView'
+        traceId:
+          type: string
+    RunListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/RunView'
+        traceId:
+          type: string
+    # ---------------------------------------------------------------- 补数（T007）
+    CreateBackfillRequest:
+      type: object
+      required: [tableName, mode, rangeColumn, rangeStart, rangeEnd]
+      properties:
+        tableName:
+          type: string
+          description: 源表裸名（必须已在任务同步表里）
+          example: orders
+        mode:
+          type: string
+          enum: [TIME, KEY]
+          description: TIME=按时间列切分；KEY=按整型主键切分
+        rangeColumn:
+          type: string
+          description: 分片列；服务端按标识符白名单校验
+          example: id
+        rangeStart:
+          type: string
+          description: TIME 用 ISO 时间，KEY 用整数；左闭
+          example: '1'
+        rangeEnd:
+          type: string
+          description: 右开
+          example: '100001'
+        shardCount:
+          type: integer
+          minimum: 1
+          maximum: 256
+          default: 4
+        batchSize:
+          type: integer
+          minimum: 100
+          maximum: 100000
+          default: 2000
+          description: 每批读取/导入行数
+        maxAttempts:
+          type: integer
+          minimum: 1
+          maximum: 10
+          default: 3
+    BackfillJob:
+      type: object
+      required: [id, taskId, tableName, sinkTable, mode, status, totalShards]
+      properties:
+        id:
+          type: string
+          example: bf_1a2b3c4d5e6f7788
+        taskId:
+          type: string
+        taskName:
+          type: string
+        taskVersion:
+          type: integer
+        tableName:
+          type: string
+        sinkTable:
+          type: string
+          example: ods.orders
+        mode:
+          type: string
+          enum: [TIME, KEY]
+        rangeColumn:
+          type: string
+        rangeStart:
+          type: string
+        rangeEnd:
+          type: string
+        shardCount:
+          type: integer
+        batchSize:
+          type: integer
+        maxAttempts:
+          type: integer
+        status:
+          type: string
+          enum: [PLANNED, RUNNING, SUCCEEDED, PARTIAL, FAILED, CANCELED]
+        cancelRequested:
+          type: boolean
+        totalShards:
+          type: integer
+        succeededShards:
+          type: integer
+        failedShards:
+          type: integer
+        rowsLoaded:
+          type: integer
+          format: int64
+        message:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+          nullable: true
+        endedAt:
+          type: string
+          format: date-time
+          nullable: true
+        updatedAt:
+          type: string
+          format: date-time
+    BackfillShard:
+      type: object
+      required: [shardIndex, predicate, status]
+      properties:
+        shardIndex:
+          type: integer
+        predicate:
+          type: string
+          description: 平台生成的 WHERE 片段（白名单列 + 字面量，左闭右开）
+          example: id >= 1 AND id < 25001
+        status:
+          type: string
+          enum: [PENDING, RUNNING, SUCCEEDED, FAILED, SKIPPED]
+        attempts:
+          type: integer
+        rowsRead:
+          type: integer
+          format: int64
+        rowsLoaded:
+          type: integer
+          format: int64
+        lastError:
+          type: string
+          nullable: true
+        startedAt:
+          type: string
+          format: date-time
+          nullable: true
+        endedAt:
+          type: string
+          format: date-time
+          nullable: true
+    BackfillEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/BackfillJob'
+        traceId:
+          type: string
+    BackfillListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/BackfillJob'
+        traceId:
+          type: string
+    BackfillShardListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/BackfillShard'
+        traceId:
+          type: string
+    CapacityView:
+      type: object
+      properties:
+        configured:
+          type: boolean
+        slotsTotal:
+          type: integer
+        slotsAvailable:
+          type: integer
+        slotBudget:
+          type: integer
+          description: 平台 slot 预算；0 表示未配置（不限制）
+        slotsInUse:
+          type: integer
+          description: 平台已占用 slot（活跃 run 并行度之和，不含排队）
+        queuedRuns:
+          type: integer
+        message:
+          type: string
+          example: ok
+    CapacityEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/CapacityView'
+        traceId:
+          type: string
+    RunQueryRequest:
+      type: object
+      required: [sql]
+      description: 只读查询请求；服务端仍会独立校验（不信任前端）
+      properties:
+        sql:
+          type: string
+          maxLength: 20000
+          example: SELECT id, name FROM orders LIMIT 10
+        maxRows:
+          type: integer
+          minimum: 1
+          description: 期望返回行数；缺省用平台默认值（500），超过硬上限按硬上限处理
+        timeoutSeconds:
+          type: integer
+          minimum: 1
+          description: 期望超时秒数；缺省用平台默认值（10），超过硬上限（60）按硬上限处理
+    QueryColumn:
+      type: object
+      required: [name, type]
+      properties:
+        name:
+          type: string
+          description: 列名或别名
+        type:
+          type: string
+          description: 数据库类型原文（如 BIGINT、decimalv3(12, 2)）
+    QueryResult:
+      type: object
+      description: |
+        单元格取值规则（ADR-0042 §5）：`null` = SQL NULL（与空串区分）、
+        **字符串** = 文本 / BIGINT 超出 2^53-1 / DECIMAL / 日期时间 / 二进制十六进制预览、
+        **数字** = 安全范围内的整数或浮点。
+      required: [columns, rows, rowCount, truncated, elapsedMs, warnings]
+      properties:
+        columns:
+          type: array
+          items:
+            $ref: '#/components/schemas/QueryColumn'
+        rows:
+          type: array
+          description: 行数组，元素顺序与 columns 一致
+          items:
+            type: array
+            items: {}
+        rowCount:
+          type: integer
+          description: 实际返回行数（= rows 长度）
+        truncated:
+          type: boolean
+          description: 是否被行数或结果字节上限截断；为 true 时必须提示"这不是全部数据"
+        elapsedMs:
+          type: integer
+          format: int64
+          description: 服务端耗时（毫秒）
+        warnings:
+          type: array
+          description: 非致命提示（结果截断、单元格截断、无主键导致翻页顺序不稳定等）
+          items:
+            type: string
+    QueryResultEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/QueryResult'
+        traceId:
+          type: string
+    EngineSettingsEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/EngineSettingsView'
+        traceId:
+          type: string
+    EngineSettingsView:
+      type: object
+      description: |
+        生效值（`slotBudget` 等）+ 配置默认值 + 被改过的项。
+        `slotBudget` 为 null 表示不限；`defaults` 让界面能展示"原本是多少"并支持恢复默认。
+      required: [minFreeMemoryMb, queueEnabled, queueIntervalSeconds, queueTimeoutSeconds,
+                 maxParallelismPerTask, overridden, defaults]
+      properties:
+        slotBudget:
+          type: integer
+          nullable: true
+          example: 4
+          description: 平台可用 slot 上限；null = 不限
+        minFreeMemoryMb:
+          type: integer
+          format: int64
+          example: 512
+          description: 准入要求的内存余量下限（MiB），0 = 不按内存限制
+        queueEnabled:
+          type: boolean
+          example: true
+        queueIntervalSeconds:
+          type: integer
+          example: 20
+        queueTimeoutSeconds:
+          type: integer
+          example: 3600
+          description: 排队超时（秒），0 = 不超时
+        maxParallelismPerTask:
+          type: integer
+          example: 64
+        overridden:
+          type: array
+          description: 有覆盖行的配置键（其余项跟随 application.yml）
+          items:
+            type: string
+            example: slot-budget
+        defaults:
+          $ref: '#/components/schemas/EngineSettingsDefaults'
+    EngineSettingsDefaults:
+      type: object
+      description: application.yml 里的默认值（只读，供设置页对照）
+      required: [minFreeMemoryMb, queueEnabled, queueIntervalSeconds, queueTimeoutSeconds,
+                 maxParallelismPerTask]
+      properties:
+        slotBudget:
+          type: integer
+          nullable: true
+        minFreeMemoryMb:
+          type: integer
+          format: int64
+        queueEnabled:
+          type: boolean
+        queueIntervalSeconds:
+          type: integer
+        queueTimeoutSeconds:
+          type: integer
+        maxParallelismPerTask:
+          type: integer
+    UpdateEngineSettingsRequest:
+      type: object
+      description: 全量提交；与默认值相同的项会被自动删除覆盖（恢复跟随 yml）
+      required: [minFreeMemoryMb, queueEnabled, queueIntervalSeconds, queueTimeoutSeconds,
+                 maxParallelismPerTask]
+      properties:
+        slotBudget:
+          type: integer
+          nullable: true
+          minimum: 0
+          maximum: 100000
+          description: 平台可用 slot 上限；null = 不限
+        minFreeMemoryMb:
+          type: integer
+          minimum: 0
+          maximum: 1048576
+        queueEnabled:
+          type: boolean
+        queueIntervalSeconds:
+          type: integer
+          minimum: 1
+          maximum: 3600
+        queueTimeoutSeconds:
+          type: integer
+          minimum: 0
+          maximum: 86400
+        maxParallelismPerTask:
+          type: integer
+          minimum: 1
+          maximum: 1024
+    ServerIdAssignment:
+      type: object
+      properties:
+        taskId:
+          type: string
+        taskName:
+          type: string
+        serverId:
+          type: string
+          example: 5400-5404
+    ServerIdAssignmentListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServerIdAssignment'
+        traceId:
+          type: string
+    CreateReconcileRequest:
+      type: object
+      required: [tableName, keyColumns]
+      properties:
+        tableName:
+          type: string
+          description: 源表裸名（必须在任务的同步表里）
+          example: orders
+        keyColumns:
+          type: array
+          maxItems: 8
+          description: 组合键（**目标列名**）；必须包含在 comparedColumns 里
+          items:
+            type: string
+          example: [id]
+        comparedColumns:
+          type: array
+          description: 参与比对的列（目标列名）；缺省 = 全部映射列
+          items:
+            type: string
+        rangeMode:
+          type: string
+          enum: [TIME, KEY]
+          description: 范围模式；配合 rangeColumn/Start/End 做「按月/日」核对
+        rangeColumn:
+          type: string
+        rangeStart:
+          type: string
+        rangeEnd:
+          type: string
+        maxKeys:
+          type: integer
+          default: 50000
+          maximum: 500000
+          description: 单侧扫描键数上限；超出即 truncated=true（未完整核对）
+        sampleLimit:
+          type: integer
+          default: 100
+          maximum: 1000
+          description: 每类差异保留的样本条数
+        shards:
+          type: integer
+          default: 1
+          minimum: 1
+          maximum: 64
+          description: |
+            分片数（B21）。1 = 单次全表扫描（旧行为）；>1 时必须提供 rangeColumn，
+            有效容量 = shards × maxKeys。分片按范围列切成互不重叠的区间，可断点续跑。
+    ReconcileJob:
+      type: object
+      properties:
+        id:
+          type: string
+          example: rec_1a2b3c4d5e6f7788
+        taskId:
+          type: string
+        taskName:
+          type: string
+        taskVersion:
+          type: integer
+          description: 核对依据的任务版本（可解释性）
+        tableName:
+          type: string
+        sinkTable:
+          type: string
+        keyColumns:
+          type: array
+          items:
+            type: string
+        comparedColumns:
+          type: array
+          items:
+            type: string
+        rangeMode:
+          type: string
+          nullable: true
+        rangeColumn:
+          type: string
+          nullable: true
+        rangeStart:
+          type: string
+          nullable: true
+        rangeEnd:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [PENDING, RUNNING, SUCCEEDED, DIFF_FOUND, FAILED, CANCELED]
+        sourceRows:
+          type: integer
+          format: int64
+        sinkRows:
+          type: integer
+          format: int64
+        sourceKeys:
+          type: integer
+          format: int64
+        sinkKeys:
+          type: integer
+          format: int64
+        missingKeys:
+          type: integer
+          format: int64
+        extraKeys:
+          type: integer
+          format: int64
+        fieldDiffs:
+          type: integer
+          format: int64
+          description: 同键但内容不同的**键数**
+        truncated:
+          type: boolean
+          description: true = 达到扫描上限，**未完整核对**，结论不能当作一致
+        sequenceProtected:
+          type: boolean
+          description: 任务是否配置 sequence 列（否则报告提示乱序/并发写入风险）
+        message:
+          type: string
+          nullable: true
+        maxKeys:
+          type: integer
+          description: 每片扫描键数上限（B21 起是「每片」而不是整次）
+        sampleLimit:
+          type: integer
+        shardCount:
+          type: integer
+          description: 计划的分片数；片级进度见 /v1/reconciliations/{jobId}/shards
+        schemaChecked:
+          type: boolean
+          description: 是否做过表结构对比（B22）；false 表示读不到结构，不能当作「结构一致」
+        schemaErrors:
+          type: integer
+          description: 结构性不兼容条数（缺列/类型族不同）；>0 时结论不会是 SUCCEEDED
+        schemaWarnings:
+          type: integer
+          description: 容量收窄条数（长度/精度/整数位）；仅提示，不改变状态
+        createdAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+          nullable: true
+        endedAt:
+          type: string
+          format: date-time
+          nullable: true
+        updatedAt:
+          type: string
+          format: date-time
+    ReconcileShard:
+      type: object
+      description: 一个核对分片（B21）
+      properties:
+        shardIndex:
+          type: integer
+          example: 0
+        predicate:
+          type: string
+          nullable: true
+          description: 实际使用的范围谓词（平台生成，结论可复现）
+          example: id >= 1 AND id < 500000
+        status:
+          type: string
+          enum: [PLANNED, RUNNING, SUCCEEDED, FAILED, SKIPPED]
+        sourceKeys:
+          type: integer
+        sinkKeys:
+          type: integer
+        missingKeys:
+          type: integer
+        extraKeys:
+          type: integer
+        fieldDiffs:
+          type: integer
+        truncated:
+          type: boolean
+          description: 该片是否达到 maxKeys 上限（任一片截断 ⇒ 整次核对不完整）
+        attempts:
+          type: integer
+          description: 该片被执行过的次数（续跑会累加）
+        lastError:
+          type: string
+          nullable: true
+        startedAt:
+          type: string
+          format: date-time
+          nullable: true
+        endedAt:
+          type: string
+          format: date-time
+          nullable: true
+    ReconcileShardListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReconcileShard'
+        traceId:
+          type: string
+    ReconcileSchemaDiff:
+      type: object
+      description: 一条表结构差异（B22，ADR-0024）
+      required: [severity, reason, columnName, message]
+      properties:
+        severity:
+          type: string
+          enum: [ERROR, WARNING]
+          description: ERROR 会让结论不为 SUCCEEDED；WARNING 仅提示
+        reason:
+          type: string
+          enum: [MISSING_IN_SOURCE, MISSING_IN_SINK, TYPE_MISMATCH, PRECISION_LOSS]
+        columnName:
+          type: string
+          description: 映射里的目标列名
+          example: note
+        sourceColumn:
+          type: string
+          nullable: true
+        sinkColumn:
+          type: string
+          nullable: true
+        sourceType:
+          type: string
+          nullable: true
+          description: 源端类型原文（information_schema 原样，可能为 decimalv3(10, 2)）
+          example: varchar(64)
+        sinkType:
+          type: string
+          nullable: true
+          example: varchar(8)
+        message:
+          type: string
+          example: 目标列容量比源列窄（长度 64 → 8）：源 varchar(64) → 目标 varchar(8)，超长/高精度数据可能被截断或导入失败
+    ReconcileSchemaDiffListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReconcileSchemaDiff'
+        traceId:
+          type: string
+    ReconcileDiff:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        kind:
+          type: string
+          enum: [MISSING, EXTRA, FIELD]
+        keyValue:
+          type: string
+          description: 组合键规范化文本（形如 1=123），可直接拿去两边回查
+          example: 1=123
+        columnName:
+          type: string
+          nullable: true
+          description: 仅 FIELD 差异有值
+        sourceValue:
+          type: string
+          nullable: true
+        sinkValue:
+          type: string
+          nullable: true
+    ReconcileEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/ReconcileJob'
+        traceId:
+          type: string
+    ReconcileJobListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReconcileJob'
+        traceId:
+          type: string
+    ReconcileDiffListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReconcileDiff'
+        traceId:
+          type: string
+    MigrationStepReport:
+      type: object
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+          example: TableInput
+        supported:
+          type: boolean
+        reason:
+          type: string
+          nullable: true
+          description: 不支持时的可读原因（脚本/命令/HTTP 等分类说明）
+    MigrationColumnMapping:
+      type: object
+      properties:
+        sourceColumn:
+          type: string
+        sinkColumn:
+          type: string
+    MigrationTableMapping:
+      type: object
+      properties:
+        sourceTable:
+          type: string
+          nullable: true
+          description: 无法确定时为 null（**不猜**）
+        sinkTable:
+          type: string
+          nullable: true
+        columns:
+          type: array
+          items:
+            $ref: '#/components/schemas/MigrationColumnMapping'
+        needsManualFix:
+          type: boolean
+    MigrationDraft:
+      type: object
+      description: TaskSpec 草稿（**不是**已创建的任务）
+      properties:
+        sourceHostHint:
+          type: string
+          nullable: true
+        sourceDatabaseHint:
+          type: string
+          nullable: true
+        suggestedName:
+          type: string
+          nullable: true
+        parallelism:
+          type: integer
+        tables:
+          type: array
+          items:
+            $ref: '#/components/schemas/MigrationTableMapping'
+        notes:
+          type: array
+          items:
+            type: string
+    MigrationReport:
+      type: object
+      properties:
+        fileName:
+          type: string
+        kettleName:
+          type: string
+          nullable: true
+        kind:
+          type: string
+          enum: [TRANSFORMATION, JOB]
+        stepCount:
+          type: integer
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/MigrationStepReport'
+        tables:
+          type: array
+          items:
+            $ref: '#/components/schemas/MigrationTableMapping'
+        warnings:
+          type: array
+          description: 需要人工确认的点（不确定的写这里，不猜）
+          items:
+            type: string
+        draft:
+          $ref: '#/components/schemas/MigrationDraft'
+    MigrationView:
+      type: object
+      properties:
+        id:
+          type: string
+          example: mig_1a2b3c4d5e6f7788
+        fileName:
+          type: string
+        fileSize:
+          type: integer
+          format: int64
+        kind:
+          type: string
+          enum: [TRANSFORMATION, JOB, ZIP]
+        kettleName:
+          type: string
+          nullable: true
+        stepCount:
+          type: integer
+        migratable:
+          type: boolean
+          description: 是否可全自动迁移（无脚本等不支持步骤、且映射完整）
+        unsupported:
+          type: integer
+          description: 不支持的步骤数
+        report:
+          $ref: '#/components/schemas/MigrationReport'
+        draft:
+          $ref: '#/components/schemas/MigrationDraft'
+        createdAt:
+          type: string
+          format: date-time
+    MigrationEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/MigrationView'
+        traceId:
+          type: string
+    MigrationListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/MigrationView'
+        traceId:
+          type: string
+
+    AuthUser:
+      type: object
+      description: 用户视图（**不含**密码哈希）
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+        displayName:
+          type: string
+          nullable: true
+        role:
+          type: string
+          enum: [ADMIN, OPERATOR, VIEWER]
+        enabled:
+          type: boolean
+        lastLoginAt:
+          type: string
+          format: date-time
+          nullable: true
+    LoginResult:
+      type: object
+      properties:
+        token:
+          type: string
+          description: 不透明随机 token，只在登录响应出现一次
+        expiresAt:
+          type: string
+          format: date-time
+          description: 会话过期时间（默认 12 小时）
+        user:
+          $ref: '#/components/schemas/AuthUser'
+    LoginEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/LoginResult'
+        traceId:
+          type: string
+    AuthUserEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/AuthUser'
+        traceId:
+          type: string
+    AuditResult:
+      type: string
+      description: 操作结果（B41 起失败动作也写审计，不再一律 SUCCESS）
+      enum: [SUCCESS, FAILED]
+    AuditLogEntry:
+      type: object
+      description: 一条审计记录（ADR-0021 / ADR-0022）
+      required: [id, actor, action, objectType, result, createdAt]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 128
+        actor:
+          type: string
+          description: 操作者；system 表示平台后台动作，anonymous 仅出现在鉴权关闭的测试环境
+          example: zhangsan
+        action:
+          type: string
+          example: DATASOURCE_CREATE
+        objectType:
+          type: string
+          example: datasource
+        objectId:
+          type: string
+          nullable: true
+          example: ds_ab12
+        result:
+          $ref: '#/components/schemas/AuditResult'
+        detail:
+          type: string
+          nullable: true
+          description: 可读细节；不含口令、密文、完整连接串
+          example: type=MYSQL,name=业务库
+        createdAt:
+          type: string
+          format: date-time
+          description: 固定宽度 ISO-8601 UTC（9 位小数），前端按本地时区展示
+          example: '2026-11-24T11:32:47.123456789Z'
+    AuditLogPage:
+      type: object
+      description: 审计查询分页结果；total 是满足条件的总数，与 items 长度无关
+      required: [items, page, size, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditLogEntry'
+        page:
+          type: integer
+          example: 1
+        size:
+          type: integer
+          example: 50
+        total:
+          type: integer
+          format: int64
+          example: 137
+    AuditLogPageEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/AuditLogPage'
+        traceId:
+          type: string
+    AuditActionListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            type: string
+          example: [BACKFILL_CREATE, DATASOURCE_CREATE, LOGIN_FAILED]
+        traceId:
+          type: string
+
+    # ---------------------------------------------------------------- 保存点（B03）
+    SavepointView:
+      type: object
+      required: [id, taskId, path, status, createdAt, inUse]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 1
+        taskId:
+          type: string
+          example: task_ab
+        runId:
+          type: string
+          nullable: true
+          description: 产出该保存点的运行（巡检补回路径时可能为空）
+          example: run_cd
+        path:
+          type: string
+          description: 保存点全路径（按 path 唯一登记）
+          example: 'hdfs://nn:8020/flink/savepoints/savepoint-1a2b-3c4d'
+        status:
+          type: string
+          enum: [ACTIVE, DELETING, DELETED, FAILED]
+          description: ACTIVE 可用；DELETING 异步删除中；DELETED 已删；FAILED 删除失败（message 有原因）
+        message:
+          type: string
+          nullable: true
+          description: 人可读说明（是否复查过、为什么删不掉）
+        createdAt:
+          type: string
+          format: date-time
+        deletedAt:
+          type: string
+          format: date-time
+          nullable: true
+        inUse:
+          type: boolean
+          description: 正被活跃运行（QUEUED/SUBMITTING/RUNNING/STOPPING）引用——此时禁止删除
+    SavepointListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/SavepointView'
+        traceId:
+          type: string
+    SavepointEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/SavepointView'
+        traceId:
+          type: string
+
+    # ---------------------------------------------------------------- 编排（B18）
+    OrchestrationView:
+      type: object
+      required: [id, taskId, taskVersion, status, active, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          example: orc_ab12cd34ef56
+        taskId:
+          type: string
+          example: task_ab
+        taskVersion:
+          type: integer
+          description: 创建编排时冻结的任务版本（补数参数跟着这一版走）
+          example: 3
+        status:
+          type: string
+          enum: [PENDING, PAUSING, PAUSED, BACKFILLING, BACKFILL_DONE, RESUMING, SUCCEEDED,
+                 FAILED_BACKFILL, FAILED_RESUME, CANCELED]
+          description: |
+            `FAILED_BACKFILL` 表示补数没跑成但**实时已恢复**（不断流，可重跑补数）；
+            `FAILED_RESUME` 表示恢复失败、同步当前未运行，必须人工介入。
+        pausedRunId:
+          type: string
+          nullable: true
+          description: 被暂停的实时运行
+        savepointPath:
+          type: string
+          nullable: true
+          description: 暂停时拿到的保存点；恢复用它续跑，不重做全量快照
+        backfillJobId:
+          type: string
+          nullable: true
+        resumeRunId:
+          type: string
+          nullable: true
+        message:
+          type: string
+          nullable: true
+          description: 当前进展或失败原因（失败时写明是否需要人工介入）
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+          nullable: true
+        active:
+          type: boolean
+          description: 是否仍在推进（前端据此轮询与启用「取消」）。终态为 false。
+    OrchestrationEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/OrchestrationView'
+        traceId:
+          type: string
+    OrchestrationListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrchestrationView'
+        traceId:
+          type: string
+
+    # ---------------------------------------------------------------- 切换（B04）
+    CreateSwitchoverRequest:
+      type: object
+      description: 可省略；省略时用平台默认 settle 窗口（`dataark.switchover.default-settle-seconds`，默认 120）
+      properties:
+        settleSeconds:
+          type: integer
+          minimum: 1
+          description: 新作业稳定多久后才停止旧作业（秒）
+          example: 120
+    SwitchoverView:
+      type: object
+      required: [id, taskId, taskVersion, previousRunId, status, settleSeconds, active, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          example: sw_ab12cd34ef56
+        taskId:
+          type: string
+          example: task_ab
+        taskVersion:
+          type: integer
+          description: 切换到的版本（必须高于旧作业跑的版本）
+          example: 4
+        previousRunId:
+          type: string
+          description: 继续运行的旧作业；切换成功前不会停它
+          example: run_old123
+        newRunId:
+          type: string
+          nullable: true
+          description: 切换产生的新作业（确认后才有）
+          example: run_new456
+        status:
+          type: string
+          enum: [PENDING, STARTING_NEW, RUNNING_BOTH, DRAINING_OLD, SUCCEEDED, ABORTED, FAILED]
+          description: |
+            `ABORTED` 表示新作业没起来/被取消，**旧作业继续同步**（没有断流）；
+            `FAILED` 表示旧作业停不下来、两个作业同时在写，必须人工处理。
+        settleSeconds:
+          type: integer
+          example: 120
+        settleUntil:
+          type: string
+          format: date-time
+          nullable: true
+          description: 到点后才允许停止旧作业，因此在此之前取消是安全的
+        message:
+          type: string
+          nullable: true
+          description: 人可读进展或失败原因（失败时写明是否需要人工介入）
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+          nullable: true
+        active:
+          type: boolean
+          description: 是否仍在推进（前端据此轮询；`DRAINING_OLD` 之后不可取消）
+    SwitchoverEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/SwitchoverView'
+        traceId:
+          type: string
+    SwitchoverListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/SwitchoverView'
+        traceId:
+          type: string
+
+    # ---------------------------------------------------------------- 多余键修复（B29）
+    CreateRepairRequest:
+      type: object
+      required: [reconcileJobId, reason, acknowledgeDestructive]
+      properties:
+        reconcileJobId:
+          type: string
+          description: 依据哪次核对发起（必须已完成且未被截断）
+          example: rec_ab12cd34
+        reason:
+          type: string
+          maxLength: 200
+          description: 删除原因（必填，进审计）
+          example: 目标端存在源端已删除的历史订单，按运营确认清理
+        acknowledgeDestructive:
+          type: boolean
+          description: 必须为 true——显式表示已了解「删除生产数据、不可自动回滚」
+          example: true
+    RepairView:
+      type: object
+      required: [id, taskId, reconcileJobId, repairType, status, plannedKeys, deletedRows, skippedKeys, canConfirm]
+      properties:
+        id:
+          type: string
+          example: rep_ab12cd34ef56
+        taskId:
+          type: string
+          example: task_ab
+        reconcileJobId:
+          type: string
+          example: rec_ab12cd34
+        repairType:
+          type: string
+          enum: [EXTRA_KEYS]
+        sinkTable:
+          type: string
+          example: ods.orders
+        keyColumns:
+          type: string
+          description: 逗号分隔的键列（删除依据）
+          example: id
+        status:
+          type: string
+          enum: [PENDING, SUCCEEDED, FAILED, CANCELED]
+        plannedKeys:
+          type: integer
+          description: 计划删除的键数（计划时刻复核结果）
+          example: 12
+        deletedRows:
+          type: integer
+          description: 实际删除行数（Doris 影响行数之和；可能小于 plannedKeys）
+          example: 12
+        skippedKeys:
+          type: integer
+          description: 执行前复核发现"已不再多余"的键数（**没有删**）
+          example: 1
+        reason:
+          type: string
+          example: 目标端存在源端已删除的历史订单
+        message:
+          type: string
+          description: 人可读结论（失败时写明原因与"不会自动回滚"）
+        snapshotSample:
+          type: array
+          description: 删除前快照的样本（完整快照在库中，供追溯与手工回补）
+          items:
+            type: object
+            required: [key]
+            properties:
+              key:
+                type: string
+                example: "10086"
+              values:
+                type: array
+                description: 该行映射列的值（键列在前）
+                items:
+                  type: string
+        canConfirm:
+          type: boolean
+          description: 是否还能确认执行（仅 PENDING 为 true）
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+          nullable: true
+    RepairEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/RepairView'
+        traceId:
+          type: string
+    RepairListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/RepairView'
+        traceId:
+          type: string
+
+    # ---------------------------------------------------------------- 运行总览（V0.3.0 / V0.4）
+    #
+    # 说明：本 schema 之前只在 /v1/overview/summary 里被 $ref 引用却没有定义，
+    # V0.4 补上并同时加入 dataAsOf（"数据时间"与"刷新时间"必须分开）。
+    OverviewSummary:
+      type: object
+      description: |
+        运行总览聚合。所有指标都带 `state`：`OK` / `NOT_AVAILABLE` / `NOT_CONFIGURED` / `NOT_TESTED`，
+        界面据此区分"确实是 0"与"平台没有这个数"。
+      properties:
+        collectedAt:
+          type: string
+          format: date-time
+          description: 本次聚合时刻（界面显示"刷新于"）。自动刷新会持续前进，**不代表数据新**。
+        dataAsOf:
+          type: string
+          format: date-time
+          nullable: true
+          description: |
+            最近一条指标采样的时间（界面显示"数据时间"）。
+            与 `collectedAt` 分开：采集停摆时 `collectedAt` 仍在走，`dataAsOf` 会停住——
+            这正是界面能发现"数字是旧的"的依据。没有采样时不返回该字段。
+        window:
+          type: string
+          example: 24h
+        tasks:
+          type: object
+          properties:
+            total:
+              type: integer
+            running:
+              type: integer
+            queued:
+              type: integer
+            failed:
+              type: integer
+            stopped:
+              type: integer
+        abnormalTaskCount:
+          type: integer
+        datasources:
+          type: object
+          properties:
+            total:
+              type: integer
+            mysql:
+              type: integer
+            doris:
+              type: integer
+            up:
+              type: integer
+            down:
+              type: integer
+            unknown:
+              type: integer
+        reconciliation:
+          type: object
+          properties:
+            checked:
+              type: integer
+              nullable: true
+            passed:
+              type: integer
+              nullable: true
+            failed:
+              type: integer
+              nullable: true
+            lastFinishedAt:
+              type: string
+              format: date-time
+              nullable: true
+            state:
+              type: string
+        backfill:
+          type: object
+          properties:
+            active:
+              type: integer
+              nullable: true
+            failedShards:
+              type: integer
+              nullable: true
+            state:
+              type: string
+        capacity:
+          $ref: '#/components/schemas/CapacityView'
+        capacityState:
+          type: string
+          example: OK
+        metrics:
+          type: object
+          description: 指标区块；每项含 value/state/unit/definition/reason
+        metricsCollection:
+          type: object
+          description: 采集链路健康（连续失败轮次、最近成功时间、最近错误）
+        recentRuns:
+          type: array
+          items:
+            type: object
+        abnormalTasks:
+          type: array
+          items:
+            type: object
+        recentReconciliations:
+          type: array
+          items:
+            type: object
+        recentBackfills:
+          type: array
+          items:
+            type: object
+
+    OverviewSummaryEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/OverviewSummary'
+        traceId:
+          type: string

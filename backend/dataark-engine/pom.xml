@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.dataark</groupId>
+        <artifactId>dataark-backend</artifactId>
+        <version>0.2.0</version>
+    </parent>
+
+    <artifactId>dataark-engine</artifactId>
+    <packaging>jar</packaging>
+
+    <name>dataark-engine</name>
+    <description>载数方舟 CDC 编排引擎：TaskSpec、Flink CDC YAML 生成、CLI 与 Flink REST 适配</description>
+
+    <!--
+      本模块刻意不依赖 Spring：引擎需可被 CLI/测试/后续独立进程复用，
+      Spring 装配留在 dataark-server（T005 起）。
+      Flink CDC 3.7 + Flink 1.20 为锁定版本，通过 YAML 契约对接，不引入其 Java 依赖。
+    -->
+    <dependencies>
+        <!-- Flink REST 响应解析（版本由 Spring Boot BOM 管理） -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.dataformat</groupId>
+            <artifactId>jackson-dataformat-yaml</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

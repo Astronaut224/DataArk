@@ -1,0 +1,13 @@
+/** GET /api/v1/health 的业务数据（统一响应包装见 types/api.ts）。 */
+export interface HealthData {
+  /** T001 只区分 UP（进程可用）；外部依赖状态在后续里程碑引入 */
+  status: 'UP' | 'DOWN'
+  application: string
+  version: string
+  /** 当前激活的 Spring profile；未显式指定时为 default */
+  profile: string
+  javaVersion: string
+  /** ISO-8601 UTC 时间 */
+  startedAt: string
+  uptimeSeconds: number
+}

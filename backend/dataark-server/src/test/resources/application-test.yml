@@ -1,0 +1,25 @@
+# 测试环境配置：临时 SQLite 文件 + 固定的“仅测试用”主密钥（不可用于任何真实部署）
+dataark:
+  storage:
+    sqlite-path: ${java.io.tmpdir}/dataark-test-${random.uuid}.db
+  overview:
+    # 容量读数的展示缓存（V0.4）。测试里关掉：否则同一 Spring 上下文内
+    # 前一个用例缓存的 OK 快照会让"引擎未配置 → NOT_CONFIGURED"这类断言变绿/变红随机。
+    capacity-cache-seconds: 0
+  security:
+    # 明文为 0123456789abcdef0123456789abcdef，仅用于测试断言加解密链路
+    master-key: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+    master-key-id: test-k1
+    # 绝大多数接口测试不关心鉴权；鉴权本身由 AuthApiTest 显式开启验证。
+    # 这样既避免给几百个请求都加 token，又保证鉴权有独立的真实覆盖。
+    auth-disabled: true
+    admin-username: admin
+    admin-password: Test-Admin-Pass-1
+  datasource:
+    # 保存后自动探测默认关闭：用例不应依赖外部数据库可达性
+    auto-probe-enabled: false
+  probe:
+    connect-timeout-ms: 1500
+    read-timeout-ms: 2000
+    http-timeout-ms: 1500
+    allow-public-key-retrieval: true

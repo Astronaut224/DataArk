@@ -1,0 +1,110 @@
+
+[1;36m[b34] 低影响档：batch=1000 shards=12；行数=5000000[0m
+
+[1;36m[b34] 看门狗：本机 /proc 每 20s 采样，load 超过基线+6（硬上限 18）或内存低于 6144MB 即中止[0m
+
+[1;36m[b34] 开始压测（5000000 行）[0m
+
+[1;36m[perf] 起跑前状态（同机运行时用于解释数字噪声）[0m
+11.56 11.01 10.39 1/5180 4038
+MemAvailable:   20962148 kB
+
+[1;36m[perf] 启动隔离 MySQL 并造数（5000000 行 × 2 张表）[0m
+  ... 仍在等待 MySQL 初始化（30s）
+  ... 仍在等待 MySQL 初始化（60s）
+  ... 仍在等待 MySQL 初始化（90s）
+  ... 仍在等待 MySQL 初始化（120s）
+  ... 仍在等待 MySQL 初始化（150s）
+  ... 仍在等待 MySQL 初始化（180s）
+  ... 仍在等待 MySQL 初始化（210s）
+  ... 仍在等待 MySQL 初始化（240s）
+  ... 仍在等待 MySQL 初始化（270s）
+  ... 仍在等待 MySQL 初始化（300s）
+  ... 仍在等待 MySQL 初始化（330s）
+  ... 仍在等待 MySQL 初始化（360s）
+  ... 仍在等待 MySQL 初始化（390s）
+  ... 仍在等待 MySQL 初始化（420s）
+  ... 仍在等待 MySQL 初始化（450s）
+  ... 仍在等待 MySQL 初始化（480s）
+  ... 仍在等待 MySQL 初始化（510s）
+  MySQL 就绪（513s）
+  造数：5000000 行，digits 层数 7（容量上限 10000000 行）
+  源端行数：5000000
+
+[1;36m[perf] 创建 Doris 目标表[0m
+
+[1;36m[perf] 启动平台[0m
+
+[1;36m[perf] 低影响档已启用：JVM -Xmx2g / MySQL 2g+2cpu / batch=1000 / shards=12[0m
+== 压测（行数 5000000）==
+  数据源：ds_1f9h02xb2pold / ds_1ribclf02oc37
+
+[并发] 2 个任务同时补数
+Traceback (most recent call last):
+  File "/usr/lib/python3.7/urllib/request.py", line 1324, in do_open
+    encode_chunked=req.has_header('Transfer-encoding'))
+  File "/usr/lib/python3.7/http/client.py", line 1256, in request
+    self._send_request(method, url, body, headers, encode_chunked)
+  File "/usr/lib/python3.7/http/client.py", line 1302, in _send_request
+    self.endheaders(body, encode_chunked=encode_chunked)
+  File "/usr/lib/python3.7/http/client.py", line 1251, in endheaders
+    self._send_output(message_body, encode_chunked=encode_chunked)
+  File "/usr/lib/python3.7/http/client.py", line 1030, in _send_output
+    self.send(msg)
+  File "/usr/lib/python3.7/http/client.py", line 970, in send
+    self.connect()
+  File "/usr/lib/python3.7/http/client.py", line 942, in connect
+    (self.host,self.port), self.timeout, self.source_address)
+  File "/usr/lib/python3.7/socket.py", line 727, in create_connection
+    raise err
+  File "/usr/lib/python3.7/socket.py", line 716, in create_connection
+    sock.connect(sa)
+ConnectionRefusedError: [Errno 111] Connection refused
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/data/dataark-perf/tests/perf/perf.py", line 229, in <module>
+    sys.exit(main())
+  File "/data/dataark-perf/tests/perf/perf.py", line 224, in main
+    return Perf(args).run()
+  File "/data/dataark-perf/tests/perf/perf.py", line 197, in run
+    task_a = self.concurrency()
+  File "/data/dataark-perf/tests/perf/perf.py", line 136, in concurrency
+    data_a = self.wait_job(f"/backfills/{job_a}")
+  File "/data/dataark-perf/tests/perf/perf.py", line 78, in wait_job
+    _, body = self.api("GET", path)
+  File "/data/dataark-perf/tests/perf/perf.py", line 39, in api
+    with urllib.request.urlopen(request, timeout=900) as response:
+  File "/usr/lib/python3.7/urllib/request.py", line 222, in urlopen
+    return opener.open(url, data, timeout)
+  File "/usr/lib/python3.7/urllib/request.py", line 525, in open
+    response = self._open(req, data)
+  File "/usr/lib/python3.7/urllib/request.py", line 543, in _open
+    '_open', req)
+  File "/usr/lib/python3.7/urllib/request.py", line 503, in _call_chain
+    result = func(*args)
+  File "/usr/lib/python3.7/urllib/request.py", line 1352, in http_open
+    return self.do_open(http.client.HTTPConnection, req)
+  File "/usr/lib/python3.7/urllib/request.py", line 1326, in do_open
+    raise URLError(err)
+urllib.error.URLError: <urlopen error [Errno 111] Connection refused>
+
+[1;36m[perf] 清理[0m
+
+[1;36m[b34] 看门狗采样摘要[0m
+[watchdog] load1=14.86（线 17.23）/ 可用内存 19150MB
+[watchdog] load1=14.04（线 17.23）/ 可用内存 19131MB
+[watchdog] load1=14.73（线 17.23）/ 可用内存 19146MB
+[watchdog] load1=18.01（线 17.23）/ 可用内存 25491MB  ⚠负载超线
+[watchdog] load1=16.80（线 17.23）/ 可用内存 25434MB
+[watchdog] load1=17.16（线 17.23）/ 可用内存 25413MB
+[watchdog] load1=16.87（线 17.23）/ 可用内存 25389MB
+[watchdog] load1=23.18（线 17.23）/ 可用内存 20792MB  ⚠负载超线
+[watchdog] load1=26.80（线 17.23）/ 可用内存 18710MB  ⚠负载超线
+[watchdog] 中止压测：load1 连续 2 次超过 17.23
+[watchdog] 已请求终止平台进程 pid=30587
+[watchdog] 采样明细已写入 /data/dataark-perf/tests/perf/.work-state/watchdog.csv（209 条）
+
+[1;36m[b34] 压测被看门狗中止（原因：load1 连续 2 次超过 17.23）[0m
+[b34] 采样明细：/data/dataark-perf/tests/perf/.work-state/watchdog.csv

@@ -1,0 +1,72 @@
+# 载数方舟（DataArk）本地容器化联调
+#
+# 用法（仓库根目录执行）：
+#   cp .env.example .env
+#   docker compose -f deploy/compose/compose.dev.yml up -d --build
+#   curl -s http://127.0.0.1:${DATAARK_COMPOSE_WEB_PORT:-8080}/api/v1/health
+#
+# 说明：
+#   * 只有 dataark-server 与 dataark-web 两个真实服务；MySQL / Doris / Flink
+#     在 T002/T004 引入时再按资源占用追加 compose profile，不预置空服务。
+#   * 构建上下文为仓库根目录（见各 Dockerfile 头部说明）。
+#   * 本文件在 T001 交付时**未在本机验证**（Docker 守护进程未运行）。
+
+name: ${DATAARK_COMPOSE_PROJECT:-dataark-dev}
+
+services:
+  dataark-server:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/server/Dockerfile
+    image: ${DATAARK_IMAGE_NAMESPACE:-dataark}/dataark-server:${DATAARK_TAG:-0.2.0}
+    environment:
+      DATAARK_SERVER_PORT: "8080"
+      DATAARK_SERVER_LOG_LEVEL: ${DATAARK_SERVER_LOG_LEVEL:-INFO}
+      # 数据源密码加密主密钥：留空则容器可启动，但保存数据源会返回 MASTER_KEY_MISSING
+      DATAARK_MASTER_KEY: ${DATAARK_MASTER_KEY:-}
+      DATAARK_MASTER_KEY_ID: ${DATAARK_MASTER_KEY_ID:-k1}
+      # 初始管理员密码：留空则在元数据库目录生成 initial-admin-password.txt（登录后请立即改）
+      DATAARK_ADMIN_PASSWORD: ${DATAARK_ADMIN_PASSWORD:-}
+      DATAARK_STORAGE_PATH: /var/lib/dataark/dataark.db
+      # 连接探测超时（毫秒）：跨网/慢链路时调大，否则明明能通也会被判超时
+      DATAARK_PROBE_CONNECT_TIMEOUT_MS: ${DATAARK_PROBE_CONNECT_TIMEOUT_MS:-3000}
+      DATAARK_PROBE_READ_TIMEOUT_MS: ${DATAARK_PROBE_READ_TIMEOUT_MS:-5000}
+      # 非 TLS 下 caching_sha2_password 需要取服务端公钥；具备 TLS 时应关闭（ADR-0004）
+      DATAARK_PROBE_ALLOW_PUBLIC_KEY_RETRIEVAL: ${DATAARK_PROBE_ALLOW_PUBLIC_KEY_RETRIEVAL:-true}
+      DATAARK_ALLOWED_HOSTS: ${DATAARK_ALLOWED_HOSTS:-}
+      # T006 引擎：留空表示未配置（只能保存/试校验，不能提交）
+      DATAARK_ENGINE_FLINK_CDC_HOME: ${DATAARK_ENGINE_FLINK_CDC_HOME:-}
+      DATAARK_ENGINE_FLINK_HOME: ${DATAARK_ENGINE_FLINK_HOME:-}
+      DATAARK_ENGINE_FLINK_REST_URL: ${DATAARK_ENGINE_FLINK_REST_URL:-}
+      DATAARK_ENGINE_JARS: ${DATAARK_ENGINE_JARS:-}
+      DATAARK_ENGINE_CLIENT_OPTIONS: ${DATAARK_ENGINE_CLIENT_OPTIONS:-}
+      DATAARK_ENGINE_SUBMIT_TIMEOUT_SECONDS: ${DATAARK_ENGINE_SUBMIT_TIMEOUT_SECONDS:-180}
+      DATAARK_ENGINE_SAVEPOINT_DIRECTORY: ${DATAARK_ENGINE_SAVEPOINT_DIRECTORY:-}
+      DATAARK_ENGINE_QUEUE_ENABLED: ${DATAARK_ENGINE_QUEUE_ENABLED:-true}
+      DATAARK_ENGINE_QUEUE_INTERVAL_SECONDS: ${DATAARK_ENGINE_QUEUE_INTERVAL_SECONDS:-20}
+      DATAARK_ENGINE_SLOT_BUDGET: ${DATAARK_ENGINE_SLOT_BUDGET:-}
+      DATAARK_ENGINE_MAX_PARALLELISM_PER_TASK: ${DATAARK_ENGINE_MAX_PARALLELISM_PER_TASK:-64}
+      JAVA_OPTS: ${DATAARK_SERVER_JAVA_OPTS:--XX:MaxRAMPercentage=75}
+    ports:
+      # 默认 8081，避免与 dataark-web 的 8080 冲突
+      - "${DATAARK_COMPOSE_SERVER_PORT:-8081}:8080"
+    volumes:
+      # 元数据库持久化：容器重建后数据源配置与密文不丢失
+      - dataark-data:/var/lib/dataark
+    restart: unless-stopped
+
+  dataark-web:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/web/Dockerfile
+    image: ${DATAARK_IMAGE_NAMESPACE:-dataark}/dataark-web:${DATAARK_TAG:-0.2.0}
+    depends_on:
+      dataark-server:
+        # 等后端健康检查通过再启动 Nginx，避免首屏长期 502
+        condition: service_healthy
+    ports:
+      - "${DATAARK_COMPOSE_WEB_PORT:-8080}:80"
+    restart: unless-stopped
+
+volumes:
+  dataark-data:

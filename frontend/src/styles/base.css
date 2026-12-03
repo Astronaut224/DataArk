@@ -1,0 +1,370 @@
+/**
+ * 全局基础样式与设计 token。
+ *
+ * 这里只放三件东西：变量、被多页复用的密度规则、极少量布局工具类。
+ * 页面级排版留在各组件的 scoped style 里，避免「全局什么都管」导致改一处崩一片。
+ *
+ * 2026-11 信息密度改造新增的 token 分三组：
+ * 1. **间距**：统一 4px 栅格，区分内容间距（--da-space-*）与区块间距（--da-gap-block）；
+ * 2. **密度**：字号阶梯、行高、控件高度、表格单元格留白；
+ * 3. **布局**：内容区最大宽度与栅格两侧留白（响应式宽度由布局容器自己决定）。
+ */
+:root {
+  /* ── 色彩 ── */
+  --da-bg: #f4f6fb;
+  --da-surface: #ffffff;
+  --da-border: #e3e8f2;
+  --da-text-strong: #1f2637;
+  --da-text: #364152;
+  /* 原 #6b7688 对 --da-bg 只有 4.3:1，12px 正文达不到 WCAG AA(4.5:1)；加深后约 5.2:1 */
+  --da-text-muted: #5b6473;
+  --el-color-primary: #2f6bd8;
+  /* EP 的 secondary(#909399) 对白底仅 3.4:1，而大面积用于表头/副标题 → 提到 4.9:1 */
+  --el-text-color-secondary: #5a6577;
+  color-scheme: light;
+
+  /* ── 间距（4px 栅格） ── */
+  --da-space-1: 4px;
+  --da-space-2: 8px;
+  --da-space-3: 12px;
+  --da-space-4: 16px;
+  --da-space-5: 24px;
+  --da-space-6: 32px;
+  /* 区块之间（页面级纵向节奏），内容之间用 --da-space-2/3 */
+  --da-gap-block: 12px;
+
+  /* ── 密度 ── */
+  --da-font-sm: 12px;
+  --da-font-base: 13px;
+  --da-font-lg: 17px;
+  --da-line-tight: 1.4;
+  --da-line: 1.5;
+  --da-control-h: 32px;
+  --da-cell-py: 5px;
+  --da-cell-px: 8px;
+
+  /* ── 布局 ── */
+  --da-header-h: 52px;
+  --da-footer-h: 30px;
+  --da-gutter-x: 20px;
+  --da-gutter-y: 16px;
+  /*
+   * 内容区上限：1180px 在 1440/1920 下会留下 20%~40% 的纯空白，
+   * 1680px 让 1920 屏每侧只留 120px 呼吸位，超宽屏(≥2400)仍可整行铺满表格。
+   */
+  --da-content-max: 1680px;
+  --da-font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, ui-monospace, monospace;
+}
+
+/*
+ * 暗色：只覆盖自有 token。
+ *
+ * Element Plus 的 `--el-*` 由 `element-plus/theme-chalk/dark/css-vars.css` 在 `html.dark` 下提供，
+ * 优先级(0,1,1)高于本文件的 :root(0,1,0)，所以「浅色下我为对比度调过的 secondary」在暗色下会
+ * 让位给 EP 自己的深色调色板——这正是想要的：两套配色各自成体系，不要互相污染。
+ * 但 `--da-*` 是我自己的 token，EP 不认识，必须在这里给出暗色值，否则深灰文字会落在深底上。
+ */
+html.dark {
+  color-scheme: dark;
+  /*
+   * 数值刻意对齐 EP 暗色调色板，而不是自己另配一套蓝调深色：
+   * EP 的卡片/表格/弹窗底色都取自 --el-bg-color(#141414)，页面底若另用一套颜色，
+   * 就会出现「卡片比页面还暗」的拼色。这里页面底更深一档，形成 底 < 卡片 = 组件 的单向层次。
+   */
+  --da-bg: #0f1115;
+  --da-surface: #141414;
+  --da-border: #2a2d33;
+  --da-text-strong: #e5eaf3;
+  --da-text: #cfd3dc;
+  /* 对 #141414 约 7:1（浅色模式的次要文字是 5.2:1），深底上更宽松 */
+  --da-text-muted: #a3a6ad;
+  /*
+   * 注意这里**故意不覆盖 --el-color-primary**：EP 的暗色块(html.dark, 0,1,1)自带 #409eff，
+   * 优先级高于本文件的 :root(0,1,0)，所以浅色模式的品牌蓝 #2f6bd8 在暗色下本来就不会生效。
+   * 那正好是我们要的：深底上 #2f6bd8 只有约 3:1（它是启动/编辑等链接按钮的文字色），
+   * 而 EP 的 #409eff 约 6:1，且 primary-light-N 都是按它推导的，底色与文字同源。
+   */
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--da-bg);
+  color: var(--da-text);
+  font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  font-size: var(--da-font-base);
+  line-height: var(--da-line);
+  -webkit-font-smoothing: antialiased;
+}
+
+#app {
+  min-height: 100vh;
+}
+
+/* 同样用双类抬高优先级：EP 的 .el-card 从组件 chunk 后注入，同优先级会盖掉这里的圆角与描边 */
+.el-card.el-card {
+  border-radius: 10px;
+  border-color: var(--da-border);
+}
+
+/*
+ * 键盘可达性：EP 组件多数自带浅色 focus 描边，在密集表格里几乎看不见。
+ * 统一给可见的焦点环，但只在 :focus-visible（键盘）时出现，鼠标点不画。
+ */
+/*
+ * 键盘可达性：EP 组件多数自带浅色 focus 描边，在密集表格里几乎看不见；
+ * 深色模式下 EP 的默认焦点环是 rgb(42,89,138)，在深底上更不可见。
+ *
+ * 两条规则为什么都带双类/类型选择器：
+ * EP 的 `.el-button:focus-visible`(0,2,0) 比我最初的裸 `:focus-visible`(0,1,0) 高，
+ * 实测截到的还是 EP 的 1.6px 深蓝描边 —— 必须显式压过它，并且不依赖 CSS 注入顺序。
+ */
+:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.el-button.el-button:focus-visible,
+.el-button.is-link:focus-visible,
+.el-tabs__item:focus-visible,
+.el-table__expand-icon:focus-visible,
+.el-pagination button:focus-visible,
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+}
+
+/* ───────────────────────── 表格密度 ───────────────────────── */
+/*
+ * size="small" 的 EP 默认是 12px 字号 + 23px 固定行高 + 4px 上下内边距（≈31px 行）。
+ * 这里把行高交给 font-size/line-height 决定，行高约 28px，一屏多出 2~3 行，
+ * 同时保持正文 12px、行高 1.5（不为密度牺牲可读性）。
+ */
+/* `.el-table.el-table` 是刻意的双类写法：把优先级抬到 (0,2,0)，避免 EP 后注入的同名变量覆盖 */
+.el-table.el-table {
+  --el-table-header-bg-color: var(--el-fill-color-lighter);
+  --el-table-header-text-color: var(--el-text-color-secondary);
+  font-size: var(--da-font-sm);
+  color: var(--da-text);
+}
+
+/*
+ * 选择器全部写成「双类」形式（.el-table.el-table--small …，优先级 0,3,0/0,4,0）。
+ *
+ * 教训（真机实测发现）：EP 的表格样式既在 index.css、也在懒加载 chunk（el-table-column-*.css）里，
+ * 运行时会**后注入**。只写 `.el-table--small .el-table__cell`(0,2,0) 与 EP 同优先级，
+ * 于是被 EP 的 4px 内边距与 23px 固定行高覆盖——密度改造在打包产物里等于没做（开发态顺序不同，看不出来）。
+ */
+.el-table.el-table--small .el-table__cell {
+  padding: var(--da-cell-py) 0;
+}
+
+.el-table.el-table--small .el-table__cell .cell {
+  padding: 0 var(--da-cell-px);
+  line-height: var(--da-line);
+}
+
+.el-table .el-table__cell .cell {
+  line-height: var(--da-line);
+  overflow-wrap: break-word;
+}
+
+.el-table.el-table--small th.el-table__cell .cell {
+  font-weight: 600;
+}
+
+/* 表头不要随滚动消失：EP 的表头与表体本来就是两个元素，只要表体滚动即可 */
+.el-table__header-wrapper {
+  flex-shrink: 0;
+}
+
+/*
+ * ───────────────────────── 对话框视口治理 ─────────────────────────
+ *
+ * 改之前：8 个业务弹窗都是固定 px 宽度 + 内容自然高度，内容一长（运行记录、核对差异、
+ * 表结构）整个 dialog 就超出视口，用户必须滚动遮罩层才能找到底部的「关闭/确定」按钮，
+ * 标题也一起滚走；1024 宽的小屏上 1080px 的弹窗还会直接横向溢出。
+ *
+ * 改之后：dialog 变成纵向 flex 容器并被 max-height 卡在视口内 —— 标题与底部按钮固定，
+ * 只有 body 滚动。这是纯 CSS 改造，模板与用例都不动。
+ */
+:root {
+  /* 没有传 top 的弹窗用这个上边距；传了 top 的由 EP 写内联 margin-top，优先级更高 */
+  --da-dialog-margin-top: 6vh;
+}
+
+/*
+ * 选择器统一带 `.el-overlay` 前缀（优先级 0,2,0 > EP 的 0,1,0）。原因有两个：
+ * 1. EP 把 `--el-dialog-margin-top: 15vh` 定义在 `.el-dialog` 自身，元素级自定义属性比 `:root`
+ *    更「近」——只在 `:root` 里改不会生效，15vh + 88vh 会超出视口 3vh，等于没改；
+ * 2. 打包后 EP 的 el-dialog 样式会同时出现在 index.css 和懒加载 chunk（如 metadata-*.css）里，
+ *    运行时注入顺序不可控；只靠「base.css 最后引入」的顺序假设，会在某个 chunk 后加载时失效。
+ *
+ * `ElOverlay` 在 EP 里是恒定渲染的（`modal` 只控制遮罩层显隐），所以这个前缀始终能命中。
+ */
+.el-overlay .el-dialog {
+  --el-dialog-margin-top: var(--da-dialog-margin-top);
+  display: flex;
+  flex-direction: column;
+  /* 上下各留 6vh：即使弹窗内容极长，也不会有任何一部分掉出视口 */
+  max-height: calc(100vh - 12vh);
+  margin-bottom: 0;
+}
+
+.el-overlay .el-dialog__header,
+.el-overlay .el-dialog__footer {
+  flex: none;
+}
+
+.el-overlay .el-dialog__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  /* 滚动容器自身留出滚动条位置，避免内容宽度在出现/消失滚动条时跳动 */
+  scrollbar-gutter: stable;
+}
+
+/* 弹窗里常见「一张主表 + 一段说明」的堆叠，说明文字统一次要色，不再各自写死 */
+.el-dialog .el-table {
+  --el-table-header-bg-color: var(--el-fill-color-lighter);
+}
+
+/*
+ * ───────────────────────── 布局工具类 ─────────────────────────
+ *
+ * `.da-fill`：让页面吃满视口高度，内部表格自己滚（页面不再出现第二条滚动条）。
+ * 规则刻意写成「表格按内容高、最多吃满剩余空间」：
+ * 只有 1 条数据时不会把表格撑成 800px 的空壳，行多了才在表体内滚动。
+ */
+.da-fill {
+  display: flex;
+  flex-direction: column;
+  gap: var(--da-gap-block);
+  height: 100%;
+  min-height: 0;
+}
+
+.da-fill > .el-table {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 100%;
+}
+
+.da-fill > .el-table > .el-table__inner-wrapper {
+  min-height: 0;
+}
+
+.da-fill .el-table__body-wrapper {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.da-fill .el-table__empty-block {
+  min-height: 96px;
+}
+
+/* 页头：标题 + 一行说明 + 右侧操作 */
+.da-page-head {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--da-space-4);
+  flex-wrap: wrap;
+}
+
+.da-page-head h2 {
+  margin: 0;
+  font-size: var(--da-font-lg);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--da-text-strong);
+}
+
+.da-page-sub {
+  margin: 2px 0 0;
+  max-width: 110ch;
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line);
+  color: var(--da-text-muted);
+}
+
+.da-page-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--da-space-2);
+}
+
+/* 计数/状态胶囊：把「共 N 条」这类旁路信息塞进标题行，不另占一行 */
+.da-count {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--da-space-1);
+  padding: 1px var(--da-space-2);
+  border-radius: 999px;
+  background: var(--el-fill-color-light);
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.da-mono {
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-sm);
+}
+
+/*
+ * 「自动刷新中」行内提示（V0.4）。
+ *
+ * 放在全局而不是各组件 scoped 里：运行记录、补数、核对三个弹窗都要用，
+ * 三份拷贝迟早会漂移成三种颜色。刻意做得比按钮更弱——它只是状态说明，不是可点的东西。
+ */
+.auto-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  white-space: nowrap;
+}
+
+.auto-hint::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--el-color-success);
+  animation: da-auto-pulse 2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auto-hint::before {
+    animation: none;
+  }
+}
+
+@keyframes da-auto-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+/* 数字列对齐：表格里的数字用等宽数字，纵向比对不会跳列 */
+.da-num {
+  font-variant-numeric: tabular-nums;
+}

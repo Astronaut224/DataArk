@@ -1,0 +1,251 @@
+package com.dataark.server.backfill;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+/** 补数作业与分片的持久化。 */
+@Repository
+public class BackfillRepository {
+
+    private static final String JOB_SELECT = """
+            SELECT id, task_id, task_version, table_name, sink_table, mode, range_column, range_start,
+                   range_end, keys, notes, shard_count, batch_size, max_attempts, status, cancel_requested,
+                   total_shards, succeeded_shards, failed_shards, rows_loaded, message,
+                   created_at, started_at, ended_at, updated_at
+              FROM sync_backfill_job
+            """;
+
+    private static final String SHARD_SELECT = """
+            SELECT id, job_id, shard_index, predicate, status, attempts, rows_read, rows_loaded,
+                   last_error, started_at, ended_at, updated_at
+              FROM sync_backfill_shard
+            """;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    public BackfillRepository(JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    // ------------------------------------------------------------------ job
+
+    public void insertJob(BackfillJobRecord job) {
+        jdbcTemplate.update(
+                """
+                INSERT INTO sync_backfill_job (id, task_id, task_version, table_name, sink_table, mode,
+                       range_column, range_start, range_end, keys, notes, shard_count, batch_size,
+                       max_attempts,
+                       status, cancel_requested, total_shards, succeeded_shards, failed_shards, rows_loaded,
+                       message, created_at, started_at, ended_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                job.id(), job.taskId(), job.taskVersion(), job.tableName(), job.sinkTable(),
+                job.mode().name(), job.rangeColumn(), job.rangeStart(), job.rangeEnd(), job.keys(),
+                job.notes(), job.shardCount(), job.batchSize(), job.maxAttempts(), job.status().name(),
+                job.cancelRequested() ? 1 : 0, job.totalShards(), job.succeededShards(),
+                job.failedShards(), job.rowsLoaded(), job.message(),
+                job.createdAt().toString(), nullable(job.startedAt()), nullable(job.endedAt()),
+                job.updatedAt().toString());
+    }
+
+    public void updateJob(BackfillJobRecord job) {
+        jdbcTemplate.update(
+                """
+                UPDATE sync_backfill_job
+                   SET status = ?, cancel_requested = ?, succeeded_shards = ?, failed_shards = ?,
+                       rows_loaded = ?, message = ?, started_at = ?, ended_at = ?, updated_at = ?
+                 WHERE id = ?
+                """,
+                job.status().name(), job.cancelRequested() ? 1 : 0, job.succeededShards(),
+                job.failedShards(), job.rowsLoaded(), job.message(), nullable(job.startedAt()),
+                nullable(job.endedAt()), job.updatedAt().toString(), job.id());
+    }
+
+    /** 只置取消标记：执行器会在分片之间观察它。 */
+    public void requestCancel(String jobId) {
+        jdbcTemplate.update(
+                "UPDATE sync_backfill_job SET cancel_requested = 1, updated_at = ? WHERE id = ?",
+                Instant.now().toString(), jobId);
+    }
+
+    /**
+     * 只更新进度列（B65）。
+     *
+     * <p>为什么不复用 {@link #updateJob}: 那条 SQL 会把 {@code cancel_requested} 一起写回去。
+     * 执行器持有的是**分片开始前**的作业快照（cancel=false），于是每写一次进度就会把用户
+     * 在此期间点的「取消」擦掉。原先每片写一次时这个窗口很小、很难撞上；
+     * 改成每 2 秒写一次后，取消几乎必然被吞掉——必须用一条**不碰取消标记**的更新。
+     */
+    public void updateProgress(String jobId, int succeededShards, int failedShards,
+                               long rowsLoaded, String message) {
+        jdbcTemplate.update(
+                """
+                UPDATE sync_backfill_job
+                   SET succeeded_shards = ?, failed_shards = ?, rows_loaded = ?, message = ?, updated_at = ?
+                 WHERE id = ?
+                """,
+                succeededShards, failedShards, rowsLoaded, message,
+                Instant.now().toString(), jobId);
+    }
+
+    public Optional<BackfillJobRecord> findJob(String id) {
+        return jdbcTemplate.query(JOB_SELECT + " WHERE id = ?", (rs, n) -> mapJob(rs), id)
+                .stream().findFirst();
+    }
+
+    public List<BackfillJobRecord> findJobsByTask(String taskId) {
+        return jdbcTemplate.query(JOB_SELECT + " WHERE task_id = ? ORDER BY created_at DESC",
+                (rs, n) -> mapJob(rs), taskId);
+    }
+
+    public Optional<BackfillJobRecord> findActiveJob(String taskId) {
+        return jdbcTemplate.query(
+                        JOB_SELECT + " WHERE task_id = ? AND status IN ('PLANNED','RUNNING')",
+                        (rs, n) -> mapJob(rs), taskId)
+                .stream().findFirst();
+    }
+
+    /** 跨任务的最近补数作业（V0.3.0 总览用）。 */
+    public List<BackfillJobRecord> findRecent(int limit) {
+        return jdbcTemplate.query(JOB_SELECT + " ORDER BY created_at DESC, id DESC LIMIT ?",
+                (rs, n) -> mapJob(rs), limit);
+    }
+
+    /** 进行中的补数作业数（PLANNED/RUNNING）。 */
+    public int countActive() {
+        Integer n = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sync_backfill_job WHERE status IN ('PLANNED','RUNNING')", Integer.class);
+        return n == null ? 0 : n;
+    }
+
+    /** 窗口内补数作业累计的失败分片数（没有作业时返回 0）。 */
+    public int sumFailedShardsSince(Instant since) {
+        Integer n = jdbcTemplate.queryForObject(
+                "SELECT COALESCE(SUM(failed_shards), 0) FROM sync_backfill_job WHERE created_at >= ?",
+                Integer.class, since.toString());
+        return n == null ? 0 : n;
+    }
+
+    // ------------------------------------------------------------------ shard
+
+    public void insertShards(List<BackfillShardRecord> shards) {
+        jdbcTemplate.batchUpdate(
+                """
+                INSERT INTO sync_backfill_shard (id, job_id, shard_index, predicate, status, attempts,
+                       rows_read, rows_loaded, last_error, started_at, ended_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                shards.stream().map(shard -> new Object[] {
+                        shard.id(), shard.jobId(), shard.shardIndex(), shard.predicate(),
+                        shard.status().name(), shard.attempts(), shard.rowsRead(), shard.rowsLoaded(),
+                        shard.lastError(), nullable(shard.startedAt()), nullable(shard.endedAt()),
+                        shard.updatedAt().toString()
+                }).toList());
+    }
+
+    public void updateShard(BackfillShardRecord shard) {
+        jdbcTemplate.update(
+                """
+                UPDATE sync_backfill_shard
+                   SET status = ?, attempts = ?, rows_read = ?, rows_loaded = ?, last_error = ?,
+                       started_at = ?, ended_at = ?, updated_at = ?
+                 WHERE id = ?
+                """,
+                shard.status().name(), shard.attempts(), shard.rowsRead(), shard.rowsLoaded(),
+                shard.lastError(), nullable(shard.startedAt()), nullable(shard.endedAt()),
+                shard.updatedAt().toString(), shard.id());
+    }
+
+    public List<BackfillShardRecord> findShards(String jobId) {
+        return jdbcTemplate.query(SHARD_SELECT + " WHERE job_id = ? ORDER BY shard_index",
+                (rs, n) -> mapShard(rs), jobId);
+    }
+
+    /**
+     * 重试失败分片：把 FAILED 复位为 PENDING（保持 predicate 与序号不变）。
+     *
+     * <p><b>必须同时把 attempts 清零</b>：否则重试时 {@code attempt = attempts + 1 > maxAttempts}，
+     * 循环一次都不执行，分片会被立刻判为失败（集成测试抓到的真实缺陷）。
+     */
+    public int resetFailedShards(String jobId) {
+        return jdbcTemplate.update(
+                """
+                UPDATE sync_backfill_shard
+                   SET status = 'PENDING', attempts = 0, rows_read = 0, rows_loaded = 0,
+                       last_error = NULL, started_at = NULL, ended_at = NULL, updated_at = ?
+                 WHERE job_id = ? AND status = 'FAILED'
+                """,
+                Instant.now().toString(), jobId);
+    }
+
+    /** 取消时把未执行的分片标记为 SKIPPED。 */
+    public int skipPendingShards(String jobId) {
+        return jdbcTemplate.update(
+                """
+                UPDATE sync_backfill_shard
+                   SET status = 'SKIPPED', updated_at = ?
+                 WHERE job_id = ? AND status = 'PENDING'
+                """,
+                Instant.now().toString(), jobId);
+    }
+
+    // ------------------------------------------------------------------ mapping
+
+    private static BackfillJobRecord mapJob(ResultSet rs) throws SQLException {
+        return new BackfillJobRecord(
+                rs.getString("id"),
+                rs.getString("task_id"),
+                rs.getInt("task_version"),
+                rs.getString("table_name"),
+                rs.getString("sink_table"),
+                BackfillMode.valueOf(rs.getString("mode")),
+                rs.getString("range_column"),
+                rs.getString("range_start"),
+                rs.getString("range_end"),
+                rs.getString("keys"),
+                rs.getString("notes"),
+                rs.getInt("shard_count"),
+                rs.getInt("batch_size"),
+                rs.getInt("max_attempts"),
+                BackfillStatus.valueOf(rs.getString("status")),
+                rs.getInt("cancel_requested") == 1,
+                rs.getInt("total_shards"),
+                rs.getInt("succeeded_shards"),
+                rs.getInt("failed_shards"),
+                rs.getLong("rows_loaded"),
+                rs.getString("message"),
+                Instant.parse(rs.getString("created_at")),
+                instantOrNull(rs.getString("started_at")),
+                instantOrNull(rs.getString("ended_at")),
+                Instant.parse(rs.getString("updated_at")));
+    }
+
+    private static BackfillShardRecord mapShard(ResultSet rs) throws SQLException {
+        return new BackfillShardRecord(
+                rs.getString("id"),
+                rs.getString("job_id"),
+                rs.getInt("shard_index"),
+                rs.getString("predicate"),
+                ShardStatus.valueOf(rs.getString("status")),
+                rs.getInt("attempts"),
+                rs.getLong("rows_read"),
+                rs.getLong("rows_loaded"),
+                rs.getString("last_error"),
+                instantOrNull(rs.getString("started_at")),
+                instantOrNull(rs.getString("ended_at")),
+                Instant.parse(rs.getString("updated_at")));
+    }
+
+    private static String nullable(Instant value) {
+        return value == null ? null : value.toString();
+    }
+
+    private static Instant instantOrNull(String value) {
+        return value == null || value.isBlank() ? null : Instant.parse(value);
+    }
+}
