@@ -37,6 +37,36 @@ jobs:
       - name: Verify (test + package)
         run: mvn -B -ntp clean verify
 
+      # 失败时把 surefire 里的失败用例写成 GitHub 注解：
+      # 注解在 Actions 页面与 check-runs API 上都可见，不需要登录也能排查
+      # （仓库是公开的时，日志仍要求登录，这条注解是唯一的公开线索）。
+      - name: 失败用例注解
+        if: failure()
+        working-directory: ${{ github.workspace }}
+        run: |
+          python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+
+          failed = 0
+          for path in sorted(glob.glob('backend/**/target/surefire-reports/*.xml', recursive=True)):
+              try:
+                  root = ET.parse(path).getroot()
+              except Exception:
+                  continue
+              for case in root.iter('testcase'):
+                  bad = [c for c in case if c.tag in ('failure', 'error')]
+                  if not bad:
+                      continue
+                  failed += 1
+                  name = f"{case.get('classname')}#{case.get('name')}"
+                  detail = (bad[0].get('message') or bad[0].text or '')[:200]
+                  detail = ' '.join(detail.split())
+                  print(f"::error title=失败用例:: {name} :: {detail}")
+          if failed == 0:
+              print('没有在 surefire 报告中找到失败用例（可能是编译/打包失败）')
+          PY
+
       - name: Upload jar on failure
         if: failure()
         uses: actions/upload-artifact@v4
