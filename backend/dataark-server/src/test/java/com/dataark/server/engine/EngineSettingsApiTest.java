@@ -1,5 +1,6 @@
 package com.dataark.server.engine;
 
+import com.dataark.server.testsupport.TestServerIds;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -256,7 +257,7 @@ class EngineSettingsApiTest {
         payload.put("sourceDatasourceId", sourceId);
         payload.put("sinkDatasourceId", sinkId);
         payload.put("parallelism", parallelism);
-        payload.put("serverId", String.valueOf(50000 + Math.abs(UUID.randomUUID().hashCode()) % 10000));
+        payload.put("serverId", TestServerIds.next());
         payload.put("sharedTableWriteAcknowledged", true);
         payload.put("tables", List.of(table));
 

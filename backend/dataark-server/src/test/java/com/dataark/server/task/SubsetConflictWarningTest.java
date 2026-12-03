@@ -1,5 +1,6 @@
 package com.dataark.server.task;
 
+import com.dataark.server.testsupport.TestServerIds;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -101,7 +102,7 @@ class SubsetConflictWarningTest {
         payload.put("name", "conflict-" + UUID.randomUUID());
         payload.put("sourceDatasourceId", sourceId);
         payload.put("sinkDatasourceId", sinkId);
-        payload.put("serverId", String.valueOf(41000 + Math.abs(UUID.randomUUID().hashCode()) % 2000));
+        payload.put("serverId", TestServerIds.next());
         payload.put("tables", List.of(route));
         if (partial) {
             payload.put("partialColumnUpdate", true);

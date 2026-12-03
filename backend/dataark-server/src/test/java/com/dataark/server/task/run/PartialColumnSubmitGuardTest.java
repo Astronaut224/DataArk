@@ -1,5 +1,6 @@
 package com.dataark.server.task.run;
 
+import com.dataark.server.testsupport.TestServerIds;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -103,7 +104,7 @@ class PartialColumnSubmitGuardTest {
         payload.put("name", name);
         payload.put("sourceDatasourceId", sourceId);
         payload.put("sinkDatasourceId", sinkId);
-        payload.put("serverId", String.valueOf(40000 + Math.abs(UUID.randomUUID().hashCode()) % 5000));
+        payload.put("serverId", TestServerIds.next());
         payload.put("sharedTableWriteAcknowledged", true);
         payload.put("tables", List.of(table));
         if (partialColumnUpdate) {
