@@ -37,6 +37,8 @@ interface FormModel {
   username: string
   password: string
   description: string
+  /** 源库时区；空 = 提交时自动探测 */
+  timeZone: string
 }
 
 const items = ref<DataSource[]>([])
@@ -80,6 +82,7 @@ function emptyForm(): FormModel {
     username: '',
     password: '',
     description: '',
+    timeZone: '',
   }
 }
 
@@ -114,6 +117,7 @@ function openEdit(row: DataSource): void {
     username: row.username,
     password: '',
     description: row.description ?? '',
+    timeZone: row.timeZone ?? '',
   })
   testResult.value = null
   testTargetLabel.value = `${row.name}（${row.host}:${row.port}）`
@@ -147,6 +151,8 @@ function buildPayload(): DataSourcePayload {
   if (form.type === 'DORIS') {
     payload.httpPort = form.httpPort
   }
+  // 时区只对 MySQL 源库有意义；编辑时清空要显式发送空串，否则服务端会保留旧值
+  payload.timeZone = form.type === 'MYSQL' ? form.timeZone.trim() : ''
   // 编辑时留空表示不修改密码，因此不发送空字符串
   if (form.password) {
     payload.password = form.password
@@ -427,6 +433,21 @@ onMounted(reload)
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="form.description" maxlength="500" placeholder="可选" />
+        </el-form-item>
+        <!--
+          源库时区只对 MySQL 有意义：CDC 提交时 Debezium 会强校验，不一致作业启动即崩。
+          留空走后端自动探测；这里填的值优先级更高（见 ADR-0054）。
+        -->
+        <el-form-item v-if="form.type === 'MYSQL'" label="服务器时区">
+          <el-input
+            v-model="form.timeZone"
+            maxlength="64"
+            placeholder="留空=提交时自动探测，例如 GMT+08:00"
+            data-test="ds-timezone"
+          />
+          <el-text size="small" type="info">
+            必须与源库一致；填 GMT+08:00 或 Asia/Shanghai，不要用 CST 这类有歧义的缩写
+          </el-text>
         </el-form-item>
       </el-form>
 

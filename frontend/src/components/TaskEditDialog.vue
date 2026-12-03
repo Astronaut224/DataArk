@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { createTask, listServerIds, updateTask, validateDraft } from '@/api/task'
+import { checkSchema, createTask, listServerIds, updateTask, validateDraft } from '@/api/task'
 import { listTables, readTableSchema } from '@/api/metadata'
 import type { DataSource } from '@/types/datasource'
 import type {
   ColumnMapping,
+  SchemaCheckReport,
   TableRouteSpec,
   ServerIdAssignment,
   SyncTask,
@@ -356,6 +357,66 @@ function buildPayload(): TaskPayload {
   }
 }
 
+// ---------------------------------------------------------------- 结构体检（源表 ↔ 目标表）
+
+const schemaReports = ref<SchemaCheckReport[]>([])
+const schemaChecking = ref(false)
+
+const schemaIssues = computed(() =>
+  schemaReports.value.flatMap((report) =>
+    report.issues.map((issue) => ({ ...issue, table: report.sourceTable })),
+  ),
+)
+const schemaErrorCount = computed(
+  () => schemaIssues.value.filter((issue) => issue.severity === 'ERROR').length,
+)
+const schemaWarnCount = computed(
+  () => schemaIssues.value.filter((issue) => issue.severity === 'WARN').length,
+)
+
+/**
+ * 结构体检：把「目标表少列/窄列/不是 UNIQUE KEY/Key 列对不上/源表无主键」提前到建任务时暴露。
+ *
+ * <p>目标表是人工预建的，这类问题不检查就会变成"提交后作业报错"或更糟的"静默丢数"。
+ */
+async function onCheckSchema(): Promise<void> {
+  if (!form.sourceDatasourceId || !form.sinkDatasourceId) {
+    notifyError('请先选择源与目标数据源')
+    return
+  }
+  if (form.tables.length === 0) {
+    notifyError('请先选择要同步的表')
+    return
+  }
+  schemaChecking.value = true
+  try {
+    schemaReports.value = await checkSchema({
+      sourceDatasourceId: form.sourceDatasourceId,
+      sinkDatasourceId: form.sinkDatasourceId,
+      tables: form.tables.map((table) => ({
+        sourceTable: table.sourceTable,
+        sinkTable: sinkData.value?.database
+          ? `${sinkData.value.database}.${tableNameOf(table.sinkTable)}`
+          : table.sinkTable,
+        columns: table.columns
+          .filter((column) => column.enabled !== false)
+          .map((column) => ({ sourceColumn: column.sourceColumn, sinkColumn: column.sinkColumn })),
+      })),
+    })
+    if (schemaErrorCount.value > 0) {
+      notifyError(`发现 ${schemaErrorCount.value} 个会阻断同步的结构问题`)
+    } else if (schemaWarnCount.value > 0) {
+      notifyWarning(`结构可用，但有 ${schemaWarnCount.value} 条提醒`)
+    } else {
+      notifySuccess('源表与目标表结构兼容')
+    }
+  } catch (error) {
+    notifyError(errorMessage(error, '结构体检失败'))
+  } finally {
+    schemaChecking.value = false
+  }
+}
+
 async function onValidate() {
   if (!guardEmptySelection()) {
     return
@@ -636,7 +697,25 @@ const columnCount = computed(() =>
       <pre v-if="yamlPreview" class="yaml" data-test="task-yaml">{{ yamlPreview }}</pre>
     </div>
 
+    <div v-if="schemaReports.length" class="validate-result" data-test="schema-check-result">
+      <el-alert
+        :type="schemaErrorCount ? 'error' : (schemaWarnCount ? 'warning' : 'success')"
+        :title="schemaErrorCount
+          ? `结构体检未通过：${schemaErrorCount} 个问题会阻断同步`
+          : (schemaWarnCount ? `结构可用，但有 ${schemaWarnCount} 条提醒` : '源表与目标表结构兼容')"
+        :closable="false"
+        show-icon
+      />
+      <ul v-if="schemaIssues.length" class="problems" data-test="schema-issues">
+        <li v-for="(issue, index) in schemaIssues" :key="`${issue.table}-${issue.column}-${index}`">
+          <strong>{{ issue.table }}</strong>
+          <span v-if="issue.column"> · {{ issue.column }}</span>：{{ issue.message }}
+        </li>
+      </ul>
+    </div>
+
     <template #footer>
+      <el-button :loading="schemaChecking" data-test="task-schema-check" @click="onCheckSchema">检查表结构</el-button>
       <el-button :loading="validating" data-test="task-validate" @click="onValidate">试校验</el-button>
       <el-button @click="visible = false">取消</el-button>
       <el-button type="primary" :loading="saving" data-test="task-save" @click="onSave">

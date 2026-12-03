@@ -1,7 +1,7 @@
 import { http } from './http'
 import { unwrap } from './envelope'
 import type { ApiEnvelope } from '@/types/api'
-import type { ConnectionTestResult, DataSource, DataSourcePayload } from '@/types/datasource'
+import type { ConnectionTestResult, DataSource, DataSourcePayload, TableBounds } from '@/types/datasource'
 
 const BASE = '/v1/datasources'
 
@@ -34,4 +34,16 @@ export function testConnection(payload: DataSourcePayload): Promise<ConnectionTe
 export function testStoredDataSource(id: string, password?: string): Promise<ConnectionTestResult> {
   const body = password ? { password } : {}
   return unwrap(http.post<ApiEnvelope<ConnectionTestResult>>(`${BASE}/${encodeURIComponent(id)}/test`, body))
+}
+
+/**
+ * 单列取值区间（补数/核对一键填充）。
+ *
+ * 后端只执行 `SELECT MIN(col), MAX(col)`，并按左闭右开给出建议起止值，
+ * 免去「去数据库写 SQL 查 max(id)」这一步。
+ */
+export function fetchTableBounds(id: string, table: string, column: string): Promise<TableBounds> {
+  return unwrap(
+    http.post<ApiEnvelope<TableBounds>>(`${BASE}/${encodeURIComponent(id)}/bounds`, { table, column }),
+  )
 }

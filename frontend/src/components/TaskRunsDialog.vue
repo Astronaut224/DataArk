@@ -17,7 +17,7 @@ import {
   retryQueuedRun,
   stopRun,
 } from '@/api/task'
-import { errorMessage, notifyError, notifySuccess } from '@/utils/feedback'
+import { confirmDanger, errorMessage, notifyError, notifySuccess } from '@/utils/feedback'
 import SwitchoverPanel from './SwitchoverPanel.vue'
 import {
   ORCHESTRATION_STATUS_LABEL,
@@ -275,7 +275,11 @@ async function load(silent = false) {
 const ACTIVE_STATUSES = ['QUEUED', 'RUNNING', 'SUBMITTING', 'STOPPING']
 
 const hasActiveRun = computed(
-  () => visible.value && runs.value.some((run) => ACTIVE_STATUSES.includes(run.status)),
+  () =>
+    visible.value
+    && runs.value.some(
+      (run) => ACTIVE_STATUSES.includes(run.status) || run.flinkState === 'RESTARTING',
+    ),
 )
 
 const { lastRunAt: polledAt } = useAutoRefresh({
@@ -336,8 +340,16 @@ async function onStop(run: RunView) {
 async function onCancel(run: RunView) {
   busyRunId.value = run.id
   try {
+    const forced = run.status === 'STOPPING'
+    if (forced) {
+      const ok = await confirmDanger(
+        '强制取消这次运行？',
+        '立即取消 Flink 作业（不生成保存点），已写入的数据不会回滚；下次启动会重新做全量快照。',
+      )
+      if (!ok) return
+    }
     await cancelRun(run.id)
-    notifySuccess('已请求取消')
+    notifySuccess(forced ? '已请求强制取消（不生成保存点）' : '已请求取消')
     await load()
     emit('changed')
   } catch (error) {
@@ -486,6 +498,14 @@ function formatTime(value?: string): string {
                 <el-tag :type="RUN_STATUS_TAG[row.status as keyof typeof RUN_STATUS_TAG]" size="small" :data-test="`run-status-${row.id}`">
                   {{ RUN_STATUS_LABEL[row.status as keyof typeof RUN_STATUS_LABEL] }}
                 </el-tag>
+                <!-- 崩溃重启：status 仍是 RUNNING，只有 flinkState 能看出来（2026-12-03 现场事故） -->
+                <el-tag
+                  v-if="row.flinkState === 'RESTARTING'"
+                  type="warning"
+                  size="small"
+                  class="restart-tag"
+                  :data-test="`run-restarting-${row.id}`"
+                >重启中</el-tag>
                 <!-- B16：排队位置可见，否则用户不知道"还要等几个" -->
                 <span
                   v-if="row.status === 'QUEUED' && row.queueSeq"
@@ -533,21 +553,25 @@ function formatTime(value?: string): string {
             <el-table-column label="操作" width="180" fixed="right">
               <template #default="{ row }">
                 <el-button
-                  v-if="['QUEUED', 'RUNNING', 'SUBMITTING', 'STOPPING'].includes(row.status)"
+                  v-if="['QUEUED', 'RUNNING', 'SUBMITTING'].includes(row.status) || row.flinkState === 'RESTARTING'"
                   link
                   type="primary"
                   :loading="busyRunId === row.id"
                   :data-test="`run-stop-${row.id}`"
                   @click="onStop(row)"
                 >停止</el-button>
+                <!--
+                  STOPPING 也允许取消：保存点失败/作业在重启时，「停止」只会重复要保存点（后端 409），
+                  「取消」是唯一的强制出口（不生成保存点）。现场只能去服务器 curl Flink，就是缺这个入口。
+                -->
                 <el-button
-                  v-if="['RUNNING', 'SUBMITTING'].includes(row.status)"
+                  v-if="['RUNNING', 'SUBMITTING', 'STOPPING'].includes(row.status) || row.flinkState === 'RESTARTING'"
                   link
                   type="danger"
                   :loading="busyRunId === row.id"
                   :data-test="`run-cancel-${row.id}`"
                   @click="onCancel(row)"
-                >取消</el-button>
+                >{{ row.status === 'STOPPING' ? '强制取消' : '取消' }}</el-button>
                 <el-button
                   v-if="row.status === 'QUEUED'"
                   link

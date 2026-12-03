@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getMigration } from '@/api/migration'
 import { confirmDanger, errorMessage, notifyError, notifySuccess } from '@/utils/feedback'
-import { deleteTask, listActiveRuns, listCheckpointAlerts, listTasks, stopRun, submitTask, validateStored } from '@/api/task'
+import { deleteTask, cancelRun, listActiveRuns, listCheckpointAlerts, listTasks, stopRun, submitTask, validateStored } from '@/api/task'
 import { listDataSources } from '@/api/datasources'
 import TaskEditDialog from '@/components/TaskEditDialog.vue'
 import TaskVersionsDialog from '@/components/TaskVersionsDialog.vue'
@@ -377,6 +377,34 @@ async function onStop(task: SyncTask): Promise<void> {
   }
 }
 
+/**
+ * 强制取消：STOPPING 卡住时的唯一出口。
+ *
+ * <p>为什么需要：点「停止」后平台进入 STOPPING，若作业在 Flink 侧崩溃重启，
+ * 保存点永远拿不到，平台要等 10 分钟超时才收敛。取消走 Flink 的 cancel（不生成保存点），
+ * 能立刻把作业停掉——以前只能登录服务器 curl Flink。
+ */
+async function onForceCancel(task: SyncTask): Promise<void> {
+  const run0 = activeRunOf(task)
+  if (!run0) {
+    return
+  }
+  const ok = await confirmDanger(
+    '强制取消这次运行？',
+    `任务 ${task.name} 的 Flink 作业会立即被取消（不生成保存点），已写入的数据不会回滚；下次启动会重新做全量快照。`,
+  )
+  if (!ok) {
+    return
+  }
+  try {
+    await cancelRun(run0.id)
+    notifySuccess('已请求强制取消（不生成保存点）')
+    await load()
+  } catch (cause) {
+    notifyError(errorMessage(cause, '强制取消失败'))
+  }
+}
+
 /** Esc 与点击空白处关闭菜单：只挂一个 document 监听，比每个单元格各挂一份干净 */
 function onDocumentClick(): void {
   closeMore()
@@ -617,6 +645,13 @@ onMounted(async () => {
               :data-test="`task-start-${row.id}`"
               @click="onStart(row)"
             >启动</el-button>
+            <el-button
+              v-else-if="activeRunOf(row)!.status === 'STOPPING' || activeRunOf(row)!.flinkState === 'RESTARTING'"
+              link
+              type="danger"
+              :data-test="`task-force-cancel-${row.id}`"
+              @click="onForceCancel(row)"
+            >强制取消</el-button>
             <el-button
               v-else
               link

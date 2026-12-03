@@ -611,6 +611,39 @@ describe('TaskListView 同步任务页', () => {
   })
 
 
+  /**
+   * 2026-12-03 现场事故：源库账号缺 REPLICATION CLIENT，作业在 Flink 侧无限 RESTARTING，
+   * 平台 status 把 RESTARTING 归入 RUNNING —— 页面显示"运行中"，运维完全看不出异常。
+   *
+   * 修复后必须同时满足两点：① 额外标出「重启中」；② 异常根因在弹窗里可见（不用登服务器翻日志）。
+   */
+  it('崩溃重启中：仍算运行中，但额外标出「重启中」且根因可见', async () => {
+    const restarting: RunView = {
+      id: 'run_restart',
+      taskId: 'task_1',
+      taskName: '订单同步',
+      taskVersion: 1,
+      jobId: '0123456789abcdef0123456789abcdef',
+      status: 'RUNNING',
+      flinkState: 'RESTARTING',
+      trigger: 'SUBMIT',
+      message: '集群侧重启中（Flink: RESTARTING）：Access denied; you need REPLICATION CLIENT',
+      createdAt: '2026-12-03T09:43:06Z',
+      updatedAt: '2026-12-03T09:45:00Z',
+    }
+    listRunsMock.mockResolvedValue([restarting])
+
+    const wrapper = render()
+    await flushPromises()
+    await openMore(wrapper, 'task_1')
+    await wrapper.find('[data-test="task-runs-task_1"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="run-restarting-run_restart"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('重启中')
+    expect(wrapper.text()).toContain('REPLICATION CLIENT')
+  })
+
   it('B03：保存点清单可见，占用中的禁用删除，可删除的调用删除接口', async () => {
     const free = {
       id: 1, taskId: 'task_1', runId: 'run_a', path: 'hdfs://nn:8020/flink/sp/savepoint-1',

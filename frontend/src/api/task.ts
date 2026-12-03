@@ -10,6 +10,8 @@ import type {
   RunView,
   SavepointView,
   ServerIdAssignment,
+  SchemaCheckPayload,
+  SchemaCheckReport,
   SyncTask,
   TaskPayload,
   TaskValidationResult,
@@ -203,4 +205,14 @@ export function listCheckpointAlerts(): Promise<string[]> {
 /** 任务最近一次运行的 checkpoint 状态（不必先知道 runId）。 */
 export function getTaskCheckpoints(taskId: string): Promise<CheckpointView> {
   return unwrap(http.get<ApiEnvelope<CheckpointView>>(`/v1/tasks/${encodeURIComponent(taskId)}/checkpoints`))
+}
+
+/**
+ * 建任务前的结构体检：源表（MySQL）vs 目标表（Doris），只读。
+ *
+ * 逐表返回问题（缺列/窄列/非 UNIQUE KEY/Key 列不一致/源表无主键…），
+ * 单表读取失败只影响该表的报告。
+ */
+export function checkSchema(payload: SchemaCheckPayload): Promise<SchemaCheckReport[]> {
+  return unwrap(http.post<ApiEnvelope<SchemaCheckReport[]>>('/v1/tasks/schema-check', payload))
 }

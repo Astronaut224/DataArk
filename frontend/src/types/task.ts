@@ -204,6 +204,12 @@ export interface RunView {
   taskVersion: number
   jobId?: string
   status: RunStatus
+  /**
+   * Flink 原始作业状态（RUNNING / RESTARTING / FAILING …）。
+   *
+   * <p>`status` 把 RESTARTING 归入 RUNNING，所以必须看这个字段才能发现"崩溃重启中"。
+   */
+  flinkState?: string | null
   trigger: 'SUBMIT' | 'RESUME'
   parallelism?: number
   savepointPath?: string
@@ -349,7 +355,7 @@ export interface BackfillPayload {
 }
 
 export const BACKFILL_STATUS_LABEL: Record<BackfillStatus, string> = {
-  PLANNED: '已规划',
+  PLANNED: '排队中',
   RUNNING: '执行中',
   SUCCEEDED: '全部成功',
   PARTIAL: '部分成功',
@@ -590,4 +596,41 @@ export interface TaskPrefill {
   sinkDatasourceId?: string
   tables: TableRouteSpec[]
   notes: string[]
+}
+
+// ---------------------------------------------------------------- 结构体检（源表 ↔ 目标表）
+
+export type SchemaIssueSeverity = 'ERROR' | 'WARN' | 'INFO'
+
+/**
+ * 一条结构问题。
+ *
+ * <p>`ERROR` 表示「按当前配置同步一定会失败或一定错数据」，例如目标表缺列、
+ * 目标不是 UNIQUE KEY、Key 列与源主键不一致；`WARN/INFO` 不阻断保存，但必须让人看见。
+ */
+export interface SchemaIssue {
+  severity: SchemaIssueSeverity
+  code: string
+  column?: string | null
+  message: string
+}
+
+export interface SchemaCheckReport {
+  sourceTable: string
+  sinkTable: string
+  /** 没有 ERROR 时为 true */
+  ok: boolean
+  issues: SchemaIssue[]
+}
+
+export interface SchemaCheckTable {
+  sourceTable: string
+  sinkTable: string
+  columns: { sourceColumn: string; sinkColumn: string }[]
+}
+
+export interface SchemaCheckPayload {
+  sourceDatasourceId: string
+  sinkDatasourceId: string
+  tables: SchemaCheckTable[]
 }

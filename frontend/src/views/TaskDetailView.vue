@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getTask, getTaskCheckpoints, getTaskMetrics, listRuns, listVersions, stopRun, submitTask } from '@/api/task'
+import { getTask, getTaskCheckpoints, getTaskMetrics, listRuns, listVersions, cancelRun, stopRun, submitTask } from '@/api/task'
 import { listBackfills } from '@/api/backfill'
 import { listReconciliations } from '@/api/reconcile'
 import { confirmDanger, errorMessage, notifyError, notifySuccess } from '@/utils/feedback'
@@ -235,6 +235,27 @@ async function onStop(): Promise<void> {
   }
 }
 
+/**
+ * 强制取消：STOPPING 卡住时的唯一出口（不生成保存点）。
+ * 保存点拿不到/作业在崩溃重启时，取消能立刻停掉 Flink 作业，不用去服务器 curl。
+ */
+async function onForceCancel(): Promise<void> {
+  const run = activeRun.value
+  if (!run) return
+  const ok = await confirmDanger(
+    '强制取消这次运行？',
+    `任务 ${task.value?.name ?? ''} 的 Flink 作业会立即被取消（不生成保存点），已写入的数据不会回滚；下次启动会重新做全量快照。`,
+  )
+  if (!ok) return
+  try {
+    await cancelRun(run.id)
+    notifySuccess('已请求强制取消（不生成保存点）')
+    await load()
+  } catch (cause) {
+    notifyError(errorMessage(cause, '强制取消失败'))
+  }
+}
+
 function formatTime(value?: string | null): string {
   return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—'
 }
@@ -290,6 +311,12 @@ watch(taskId, () => { void load('manual') }, { immediate: true })
           data-test="detail-start"
           @click="onStart"
         >启动</el-button>
+        <el-button
+          v-else-if="activeRun?.status === 'STOPPING' || activeRun?.flinkState === 'RESTARTING'"
+          type="danger"
+          data-test="detail-force-cancel"
+          @click="onForceCancel"
+        >强制取消</el-button>
         <el-button v-else type="danger" plain data-test="detail-stop" @click="onStop">停止</el-button>
         <el-button data-test="detail-edit" @click="editVisible = true">编辑配置</el-button>
       </div>

@@ -12,6 +12,7 @@ import {
 } from '@/api/reconcile'
 import { createBackfillFromReconcile } from '@/api/backfill'
 import ExtraKeyRepairDialog from './ExtraKeyRepairDialog.vue'
+import { fetchTableBounds } from '@/api/datasources'
 import { errorMessage, notifyError, notifySuccess } from '@/utils/feedback'
 import {
   RECONCILE_KIND_LABEL,
@@ -207,6 +208,40 @@ function payloadOf(): ReconcilePayload {
   }
 }
 
+const boundsChecking = ref(false)
+
+/**
+ * 探测范围边界：后端跑 `SELECT MIN(col), MAX(col)`，回填左闭右开区间。
+ *
+ * <p>用于「按月/日核对」场景，省掉去数据库查 max(create_date) 这一步。
+ */
+async function onProbeBounds() {
+  const sourceId = props.task?.source?.id
+  const table = form.value.tableName.trim()
+  const column = (form.value.rangeColumn ?? '').trim()
+  if (!sourceId || !table || !column) {
+    notifyError('请先选择表并填写范围列')
+    return
+  }
+  boundsChecking.value = true
+  try {
+    const bounds = await fetchTableBounds(sourceId, table, column)
+    if (!bounds.suggestedStart || !bounds.suggestedEnd) {
+      notifyError(
+        `已取到 min=${bounds.min ?? '空'} max=${bounds.max ?? '空'}，但该列无法自动给出建议区间（${bounds.kind}），请手动填写`,
+      )
+      return
+    }
+    form.value.rangeStart = bounds.suggestedStart
+    form.value.rangeEnd = bounds.suggestedEnd
+    notifySuccess(`已填充范围：${bounds.suggestedStart} → ${bounds.suggestedEnd}（不含）`)
+  } catch (error) {
+    notifyError(errorMessage(error, '探测边界失败'))
+  } finally {
+    boundsChecking.value = false
+  }
+}
+
 async function onCreateAndRun() {
   if (!props.task) {
     return
@@ -380,6 +415,13 @@ async function onKindChange(kind: ReconcileKind | '') {
         <el-input v-model="form.rangeColumn" placeholder="列名，如 created_at" style="width: 160px" data-test="reconcile-range-column" />
         <el-input v-model="form.rangeStart" placeholder="起（含）" style="width: 190px; margin-left: 8px" data-test="reconcile-range-start" />
         <el-input v-model="form.rangeEnd" placeholder="止（不含）" style="width: 190px; margin-left: 8px" data-test="reconcile-range-end" />
+        <el-button
+          size="small"
+          :loading="boundsChecking"
+          data-test="reconcile-probe"
+          style="margin-left: 8px"
+          @click="onProbeBounds"
+        >探测边界</el-button>
         <span class="hint">用于「按月/日」核对；时间用 ISO 格式</span>
       </el-form-item>
       <el-form-item label="扫描上限">

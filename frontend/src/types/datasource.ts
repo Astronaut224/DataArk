@@ -26,6 +26,13 @@ export interface DataSource {
    * 因为平台没有 binlog 读取权限探测——不要把它渲染成"可用"。
    */
   capabilities?: DataSourceCapabilities
+  /**
+   * 源库服务器时区（如 `GMT+08:00`）。
+   *
+   * 为空表示提交 CDC 任务时由后端自动探测；填了则不再探测。
+   * 时区必须与源库一致，否则 Debezium 校验失败、作业启动即崩溃（2026-12-03 现场事故）。
+   */
+  timeZone?: string | null
 }
 
 /** 单项能力状态 */
@@ -61,6 +68,8 @@ export interface DataSourcePayload {
   username: string
   password?: string
   description?: string
+  /** 源库时区；留空 = 提交时自动探测。不接受 CST 这类有歧义的缩写。 */
+  timeZone?: string
 }
 
 export interface ProbeStep {
@@ -76,6 +85,22 @@ export interface ConnectionTestResult {
   serverVersion?: string
   steps: ProbeStep[]
   checkedAt: string
+}
+
+/**
+ * 单列取值区间：补数/核对「一键填充区间」用。
+ *
+ * `suggestedEnd` 已按**左闭右开** +1（整数）/ +1 秒（时间），直接填进表单不会漏最后一行。
+ */
+export interface TableBounds {
+  table: string
+  column: string
+  kind: 'NUMBER' | 'TIME' | 'OTHER'
+  min: string | null
+  max: string | null
+  suggestedStart: string | null
+  suggestedEnd: string | null
+  rowCount?: number | null
 }
 
 export const DATA_SOURCE_TYPE_LABELS: Record<DataSourceType, string> = {

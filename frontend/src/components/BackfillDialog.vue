@@ -10,6 +10,7 @@ import {
   retryFailedBackfill,
   startBackfill,
 } from '@/api/backfill'
+import { fetchTableBounds } from '@/api/datasources'
 import { errorMessage, notifyError, notifySuccess } from '@/utils/feedback'
 import {
   BACKFILL_STATUS_LABEL,
@@ -53,6 +54,14 @@ const current = ref<BackfillJob | null>(null)
 const loading = ref(false)
 const busy = ref(false)
 
+/**
+ * 本次要补的表（可多选）。
+ *
+ * <p>后端按「同一任务同时只允许一条 RUNNING 补数」排队：多张表会一次建好，
+ * 第一个立即执行，其余由调度器在前一个结束后自动拉起——不用再"跑完一张建下一张"。
+ */
+const selectedTables = ref<string[]>([])
+
 /** 未配置 sequence 列时，补数与实时同步并发会被后端拒绝（B07）。 */
 const sequenceProtected = computed(() => !!props.task?.sequenceColumn)
 
@@ -69,6 +78,9 @@ watch(visible, async (open) => {
   }
   if (!form.value.tableName && tableOptions.value.length) {
     form.value.tableName = tableOptions.value[0].value
+  }
+  if (!selectedTables.value.length && tableOptions.value.length) {
+    selectedTables.value = [tableOptions.value[0].value]
   }
   current.value = null
   shards.value = []
@@ -104,32 +116,80 @@ async function loadShards(jobId: string) {
   }
 }
 
+const probing = ref(false)
+
+/**
+ * 探测区间：让后端跑一次 `SELECT MIN(col), MAX(col)` 并回填左闭右开区间。
+ *
+ * <p>为什么需要：补数区间是右开区间的，人工填 MAX 会漏掉最后一行；
+ * 以前还得去数据库里写 SQL 查 min/max。
+ */
+async function onProbeBounds() {
+  const sourceId = props.task?.source?.id
+  const table = (selectedTables.value[0] ?? form.value.tableName).trim()
+  const column = form.value.rangeColumn.trim()
+  if (!sourceId || !table || !column) {
+    notifyError('请先选择表并填写分片列')
+    return
+  }
+  probing.value = true
+  try {
+    const bounds = await fetchTableBounds(sourceId, table, column)
+    if (!bounds.suggestedStart || !bounds.suggestedEnd) {
+      notifyError(
+        `已取到 min=${bounds.min ?? '空'} max=${bounds.max ?? '空'}，但该列类型无法自动给出建议区间（${bounds.kind}），请手动填写`,
+      )
+      return
+    }
+    form.value.rangeStart = bounds.suggestedStart
+    form.value.rangeEnd = bounds.suggestedEnd
+    notifySuccess(`已填充区间：${bounds.suggestedStart} → ${bounds.suggestedEnd}（不含）`)
+  } catch (error) {
+    notifyError(errorMessage(error, '探测区间失败'))
+  } finally {
+    probing.value = false
+  }
+}
+
 async function onCreateAndStart() {
   if (!props.task) {
     return
   }
-  if (!form.value.tableName.trim() || !form.value.rangeColumn.trim()) {
-    notifyError('请填写表名与分片列')
+  const tables = [...new Set(selectedTables.value.filter((table) => table.trim()))]
+  if (tables.length === 0 || !form.value.rangeColumn.trim()) {
+    notifyError('请选择要补的表并填写分片列')
     return
   }
   busy.value = true
   try {
-    const created = await createBackfill(props.task.id, { ...form.value })
-    notifySuccess(`已规划 ${created.totalShards} 个分片，开始执行`)
-    current.value = created
-    await loadShards(created.id)
-    const started = await startBackfill(created.id)
+    // 每张表一个作业：后端保证同任务只有一条 RUNNING，其余排队，结束后自动接上
+    const created = []
+    for (const table of tables) {
+      created.push(await createBackfill(props.task.id, { ...form.value, tableName: table }))
+    }
+    const first = created[0]
+    current.value = first
+    await loadShards(first.id)
+    const started = await startBackfill(first.id)
     current.value = started
     await loadShards(started.id)
     await load()
     emit('changed')
+
+    if (created.length > 1) {
+      notifySuccess(
+        `已创建 ${created.length} 个补数作业：${tables[0]} 开始执行，其余 ${created.length - 1} 个自动排队`
+      )
+    } else {
+      notifySuccess(`已规划 ${started.totalShards} 个分片，开始执行`)
+    }
     if (started.status === 'SUCCEEDED') {
       notifySuccess(`补数完成，写入 ${started.rowsLoaded} 行`)
     } else if (started.status === 'PARTIAL' || started.status === 'FAILED') {
       notifyError(`补数未全部成功：${started.message ?? ''}`)
     }
   } catch (error) {
-    notifyError(errorMessage(error))
+    notifyError(errorMessage(error, '创建补数作业失败'))
   } finally {
     busy.value = false
   }
@@ -248,10 +308,16 @@ function progressText(job: BackfillJob): string {
 
     <el-form label-width="96px" class="backfill-form">
       <el-form-item label="同步表" required>
-        <el-select v-model="form.tableName" data-test="backfill-table">
+        <el-select
+          v-model="selectedTables"
+          multiple
+          collapse-tags
+          collapse-tags-tooltip
+          data-test="backfill-table"
+        >
           <el-option v-for="item in tableOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
-        <span class="hint">只能选任务里已配置的表</span>
+        <span class="hint">可多选：第一个立即执行，其余自动排队，前一个结束后接着跑</span>
       </el-form-item>
       <el-form-item label="分片方式">
         <el-radio-group v-model="form.mode" data-test="backfill-mode">
@@ -267,6 +333,13 @@ function progressText(job: BackfillJob): string {
         <el-input v-model="form.rangeStart" data-test="backfill-start" style="width: 220px" />
         <span class="range-sep">→</span>
         <el-input v-model="form.rangeEnd" data-test="backfill-end" style="width: 220px" />
+        <el-button
+          size="small"
+          :loading="probing"
+          data-test="backfill-probe"
+          style="margin-left: 8px"
+          @click="onProbeBounds"
+        >探测区间</el-button>
         <span class="hint">{{ form.mode === 'KEY' ? '整数，左闭右开' : 'ISO 时间，左闭右开，如 2026-01-01T00:00:00' }}</span>
       </el-form-item>
       <el-form-item label="分片数">
