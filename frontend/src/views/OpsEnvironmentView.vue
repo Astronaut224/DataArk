@@ -61,8 +61,9 @@ const technical = computed(() => {
 /**
  * 同步就绪检测。
  *
- * 平台**没有** binlog 权限探测接口，也没有 Doris BE 链路探测，因此这里如实列成「未检测」，
- * 并指向数据源页的手动连接测试——绝不拿「后端 UP」冒充「CDC 可用」。
+ * MySQL 的 CDC 前置条件（复制权限 + binlog 配置）已由数据源页「测试连接」真实探测；
+ * Doris BE 链路与 Checkpoint 存储仍无独立探测，因此这里如实区分「可在数据源页验证」与「未检测」，
+ * 绝不拿「后端 UP」冒充「CDC 可用」。
  */
 const readiness = [
   {
@@ -72,8 +73,8 @@ const readiness = [
   },
   {
     item: 'MySQL CDC（binlog 权限）',
-    state: 'not-tested',
-    hint: '平台尚未实现 binlog 读取权限探测；提交任务时由 Flink CDC 实际校验',
+    state: 'manual',
+    hint: '数据源页「测试连接」会实测复制权限与 binlog 配置，并给出缺失项的 GRANT 语句',
   },
   {
     item: 'Doris JDBC 查询',

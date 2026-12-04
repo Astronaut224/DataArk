@@ -15,5 +15,6 @@ public record TestConnectionRequest(
         Integer httpPort,
         @Size(max = 64, message = "库名不能超过 64 个字符") String database,
         @NotBlank(message = "账号不能为空") @Size(max = 100, message = "账号不能超过 100 个字符") String username,
-        @NotBlank(message = "密码不能为空") @Size(max = 256, message = "密码长度不合法") String password) {
+        @NotBlank(message = "密码不能为空") @Size(max = 256, message = "密码长度不合法") String password,
+        @Size(max = 16, message = "快照加锁策略不合法") String snapshotLockingMode) {
 }

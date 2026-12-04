@@ -39,6 +39,8 @@ interface FormModel {
   description: string
   /** 源库时区；空 = 提交时自动探测 */
   timeZone: string
+  /** 快照加锁策略：'NONE' = 不加锁（免 RELOAD）；'' = 默认加锁 */
+  snapshotLockingMode: string
 }
 
 const items = ref<DataSource[]>([])
@@ -83,6 +85,7 @@ function emptyForm(): FormModel {
     password: '',
     description: '',
     timeZone: '',
+    snapshotLockingMode: '',
   }
 }
 
@@ -118,6 +121,7 @@ function openEdit(row: DataSource): void {
     password: '',
     description: row.description ?? '',
     timeZone: row.timeZone ?? '',
+    snapshotLockingMode: row.snapshotLockingMode ?? '',
   })
   testResult.value = null
   testTargetLabel.value = `${row.name}（${row.host}:${row.port}）`
@@ -131,7 +135,14 @@ function onTypeChange(type: DataSourceType): void {
     }
   } else if (form.port === 3306) {
     form.port = 9030
+    // 目标库不接受「快照不加锁」：切换类型时一并清掉，避免保存时才 400
+    form.snapshotLockingMode = ''
   }
+}
+
+/** 快照加锁开关：true → NONE（不加锁），false → ''（默认加锁）。 */
+function onSnapshotLockingChange(value: string | number | boolean): void {
+  form.snapshotLockingMode = value === true ? 'NONE' : ''
 }
 
 function buildPayload(): DataSourcePayload {
@@ -153,6 +164,8 @@ function buildPayload(): DataSourcePayload {
   }
   // 时区只对 MySQL 源库有意义；编辑时清空要显式发送空串，否则服务端会保留旧值
   payload.timeZone = form.type === 'MYSQL' ? form.timeZone.trim() : ''
+  // 快照加锁策略同理：Doris 不接受该字段，清空也要显式发送空串
+  payload.snapshotLockingMode = form.type === 'MYSQL' ? form.snapshotLockingMode : ''
   // 编辑时留空表示不修改密码，因此不发送空字符串
   if (form.password) {
     payload.password = form.password
@@ -332,8 +345,8 @@ onMounted(reload)
               {{ statusLabel(row.status) }}
             </el-tag>
             <!--
-              能力分项：只展示有真实探测来源的项。
-              CDC 恒为「未检测」——平台没有 binlog 权限探测，把它画成可用就是骗人。
+              能力分项：CDC 已由「权限预检 + binlog 预检」真实探测（2026-12-03），
+              未跑过/旧明细才是「未检测」；不要把 NOT_TESTED 画成可用。
             -->
             <div v-if="row.capabilities" class="caps" :data-test="`ds-caps-${row.id}`">
               <el-tag
@@ -356,6 +369,14 @@ onMounted(reload)
                 :data-test="`ds-cap-stream-${row.id}`"
               >StreamLoad {{ capabilityLabel(row.capabilities.streamLoad) }}</el-tag>
             </div>
+            <!-- 快照不加锁是权限受限现场的常见配置，列表里要能一眼看出来 -->
+            <el-tag
+              v-if="row.snapshotLockingMode === 'NONE'"
+              size="small"
+              effect="plain"
+              type="warning"
+              :data-test="`ds-no-lock-${row.id}`"
+            >快照不加锁</el-tag>
           </div>
         </template>
       </el-table-column>
@@ -447,6 +468,23 @@ onMounted(reload)
           />
           <el-text size="small" type="info">
             必须与源库一致；填 GMT+08:00 或 Asia/Shanghai，不要用 CST 这类有歧义的缩写
+          </el-text>
+        </el-form-item>
+        <!--
+          快照加锁策略：现场 DBA 常只卡 RELOAD（FLUSH TABLES WITH READ LOCK 需要它）。
+          打开后生成的 YAML 带 debezium.snapshot.locking.mode: none，快照阶段不取全局读锁。
+          代价必须写在界面上：初始快照不再保证时间点一致。
+        -->
+        <el-form-item v-if="form.type === 'MYSQL'" label="快照加锁">
+          <el-switch
+            :model-value="form.snapshotLockingMode === 'NONE'"
+            active-text="不加锁（免 RELOAD）"
+            inactive-text="默认加锁"
+            data-test="ds-snapshot-locking"
+            @update:model-value="onSnapshotLockingChange"
+          />
+          <el-text size="small" type="info">
+            打开后不再需要 RELOAD / FLUSH_TABLES 权限；代价是初始快照不保证时间点一致
           </el-text>
         </el-form-item>
       </el-form>

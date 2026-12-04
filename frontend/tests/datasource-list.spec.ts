@@ -235,4 +235,86 @@ describe('DataSourceListView', () => {
     expect(vi.mocked(notifyError)).toHaveBeenCalledWith('无法连接后端服务')
     expect(wrapper.text()).toContain('暂无数据源')
   })
+
+  it('新建时打开「快照不加锁」：负载带 snapshotLockingMode=NONE', async () => {
+    const wrapper = render()
+    await flushPromises()
+    await openCreate(wrapper)
+
+    await fill(wrapper, {
+      '[data-test="ds-name"]': '免 RELOAD 库',
+      '[data-test="ds-host"]': '10.0.0.6',
+      '[data-test="ds-username"]': 'reader',
+      '[data-test="ds-password"]': 'S3cret!',
+    })
+    // el-switch 渲染的是 checkbox input；切到 true 表示「不加锁」
+    await wrapper.get('[data-test="ds-snapshot-locking"] input').setValue(true)
+    await wrapper.get('[data-test="ds-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(createMock).toHaveBeenCalledTimes(1)
+    expect(createMock.mock.calls[0][0]).toMatchObject({ snapshotLockingMode: 'NONE' })
+  })
+
+  it('列表把「快照不加锁」标出来（权限受限现场需要一眼可见）', async () => {
+    listMock.mockResolvedValue([row({ snapshotLockingMode: 'NONE' })])
+
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="ds-no-lock-ds_1"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('快照不加锁')
+  })
+
+  it('CDC 预检 WARN：展示缺失权限、binlog 结论与可复制的 GRANT 语句', async () => {
+    listMock.mockResolvedValue([row()])
+    testStoredMock.mockResolvedValue({
+      success: true,
+      summary: '连接可用，但 CDC 前置条件有 2 项需处理（MySQL 8.0.46）',
+      serverVersion: 'MySQL 8.0.46',
+      checkedAt: '2026-11-24T00:00:00Z',
+      steps: [
+        { name: 'TCP 连通性', status: 'PASS', detail: '可建连', durationMs: 2 },
+        { name: 'JDBC 认证与查询', status: 'PASS', detail: 'SELECT 1 通过', durationMs: 5 },
+        { name: 'CDC 权限预检', status: 'WARN', detail: '缺少 REPLICATION CLIENT', durationMs: 4 },
+        { name: 'binlog 配置预检', status: 'WARN', detail: '不满足 log_bin=OFF', durationMs: 3 },
+      ],
+      cdcReadiness: {
+        privileges: [
+          {
+            privilege: 'REPLICATION CLIENT',
+            state: 'MISSING',
+            required: true,
+            purpose: '读取 binlog 位点',
+            evidence: '实测被拒',
+          },
+        ],
+        binlogChecks: [
+          {
+            variable: 'log_bin',
+            actual: 'OFF',
+            expected: 'ON',
+            severity: 'BLOCKER',
+            needsRestart: true,
+            remedy: '在 my.cnf 加 log_bin=ON 后重启 mysqld',
+          },
+        ],
+        grantStatements: ["GRANT REPLICATION CLIENT ON *.* TO `reader`@`%`;"],
+        blockers: ['账号缺少 REPLICATION CLIENT（读取 binlog 位点）'],
+        notes: ['DBA 不肯给 RELOAD 时，可开启「快照不加锁」。'],
+      },
+    })
+
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('[data-test="ds-row-test"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('需处理')
+    expect(wrapper.text()).toContain('CDC 前置条件')
+    expect(wrapper.text()).toContain('缺失')
+    expect(wrapper.text()).toContain('log_bin')
+    expect(wrapper.text()).toContain('需重启 mysqld')
+    expect(wrapper.get('[data-test="cdc-grants"]').text()).toContain('GRANT REPLICATION CLIENT')
+  })
 })

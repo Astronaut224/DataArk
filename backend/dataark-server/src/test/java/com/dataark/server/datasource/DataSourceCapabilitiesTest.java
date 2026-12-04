@@ -85,4 +85,35 @@ class DataSourceCapabilitiesTest {
         var result = capabilities.derive(DataSourceType.MYSQL, "not-json", null);
         assertThat(result.jdbc()).isEqualTo(CapabilityState.NOT_TESTED);
     }
+
+    @Test
+    @DisplayName("CDC 能力由两段预检决定：都通过才 OK")
+    void cdcOkWhenBothPrechecksPass() {
+        var result = capabilities.derive(
+                DataSourceType.MYSQL,
+                detail("JDBC 认证与查询", "PASS", "CDC 权限预检", "PASS", "binlog 配置预检", "PASS"),
+                null);
+
+        assertThat(result.cdc()).isEqualTo(CapabilityState.OK);
+    }
+
+    @Test
+    @DisplayName("CDC 预检 WARN：连得上但跑不起来，必须判 FAILED（不能画成可用）")
+    void cdcFailedWhenPrivilegesWarn() {
+        var result = capabilities.derive(
+                DataSourceType.MYSQL,
+                detail("JDBC 认证与查询", "PASS", "CDC 权限预检", "WARN", "binlog 配置预检", "PASS"),
+                null);
+
+        assertThat(result.jdbc()).isEqualTo(CapabilityState.OK);
+        assertThat(result.cdc()).isEqualTo(CapabilityState.FAILED);
+    }
+
+    @Test
+    @DisplayName("旧明细只有 JDBC 步骤：CDC 仍未检测，不能因为 UP 就说能 CDC")
+    void cdcStaysNotTestedForLegacyDetail() {
+        var result = capabilities.derive(DataSourceType.MYSQL, detail("JDBC 认证与查询", "PASS"), null);
+
+        assertThat(result.cdc()).isEqualTo(CapabilityState.NOT_TESTED);
+    }
 }

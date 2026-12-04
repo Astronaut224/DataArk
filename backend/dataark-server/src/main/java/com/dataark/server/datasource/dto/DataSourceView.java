@@ -28,5 +28,6 @@ public record DataSourceView(
         Instant updatedAt,
         boolean secretConfigured,
         DataSourceCapabilities.Capabilities capabilities,
-        String timeZone) {
+        String timeZone,
+        String snapshotLockingMode) {
 }

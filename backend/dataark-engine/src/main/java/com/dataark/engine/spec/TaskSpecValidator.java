@@ -26,6 +26,10 @@ public final class TaskSpecValidator {
     private static final Pattern JDBC_PROPERTY_KEY = Pattern.compile("[A-Za-z0-9_.-]{1,64}");
     private static final Set<String> SCHEMA_BEHAVIORS = Set.of("evolve", "lenient", "ignore", "exception");
 
+    /** Debezium MySQL 支持的快照加锁模式；平台只暴露 {@code none}，其余留给审计兼容。 */
+    private static final Set<String> SNAPSHOT_LOCKING_MODES =
+            Set.of("none", "minimal", "minimal_percona", "extended");
+
     private TaskSpecValidator() {
     }
 
@@ -86,6 +90,11 @@ public final class TaskSpecValidator {
             problems.add("source.server-id 形如 5400-5404（只允许数字与单个连字符）");
         }
         requireText(problems, source.serverTimeZone(), "source.server-time-zone", 64);
+        if (source.snapshotLockingMode() != null && !source.snapshotLockingMode().isBlank()
+                && !SNAPSHOT_LOCKING_MODES.contains(source.snapshotLockingMode().trim())) {
+            problems.add("source.snapshot.locking.mode 只允许 "
+                    + String.join(" / ", SNAPSHOT_LOCKING_MODES) + "（留空表示用连接器默认值）");
+        }
         source.jdbcProperties().forEach((key, value) -> {
             if (key == null || !JDBC_PROPERTY_KEY.matcher(key).matches()) {
                 problems.add("source.jdbc.properties 键只允许字母、数字、下划线、点、连字符：" + key);

@@ -91,6 +91,7 @@ public class DataSourceService {
         String database = normalizeOptional(request.database());
         String description = normalizeOptional(request.description());
         String timeZone = validatedTimeZone(request.timeZone());
+        String snapshotLockingMode = validatedSnapshotLockingMode(request.type(), request.snapshotLockingMode());
         guard.validate(request.type(), request.host(), port, httpPort, database);
 
         String id = newId();
@@ -114,7 +115,8 @@ public class DataSourceService {
                 now,
                 now,
                 null,
-                timeZone);
+                timeZone,
+                snapshotLockingMode);
         repository.insert(record);
         repository.saveSecret(id, secret);
         scheduleAutoProbe(id);
@@ -132,6 +134,7 @@ public class DataSourceService {
         Integer httpPort = resolveHttpPort(request.type(), request.httpPort());
         String database = normalizeOptional(request.database());
         String timeZone = validatedTimeZone(request.timeZone());
+        String snapshotLockingMode = validatedSnapshotLockingMode(request.type(), request.snapshotLockingMode());
         guard.validate(request.type(), request.host(), port, httpPort, database);
 
         String host = request.host().trim();
@@ -160,7 +163,8 @@ public class DataSourceService {
                 existing.createdAt(),
                 Instant.now(),
                 connectionChanged ? null : existing.lastTestDetail(),
-                timeZone);
+                timeZone,
+                snapshotLockingMode);
         repository.update(updated);
         auditLogRepository.record(
                 "DATASOURCE_UPDATE",
@@ -191,7 +195,8 @@ public class DataSourceService {
                 httpPort,
                 database,
                 request.username().trim(),
-                request.password()));
+                request.password(),
+                "NONE".equals(validatedSnapshotLockingMode(request.type(), request.snapshotLockingMode()))));
     }
 
     /** 使用已保存配置测试；密码可临时覆盖（覆盖值不写库）。 */
@@ -210,7 +215,8 @@ public class DataSourceService {
                 record.httpPort(),
                 record.database(),
                 record.username(),
-                password));
+                password,
+                record.snapshotLockingNone()));
         repository.updateStatus(
                 id,
                 result.success() ? DataSourceStatus.UP : DataSourceStatus.DOWN,
@@ -288,7 +294,8 @@ public class DataSourceService {
                 record.httpPort(),
                 record.database(),
                 record.username(),
-                password));
+                password,
+                record.snapshotLockingNone()));
         repository.updateStatus(
                 id,
                 result.success() ? DataSourceStatus.UP : DataSourceStatus.DOWN,
@@ -377,7 +384,8 @@ public class DataSourceService {
                 record.updatedAt(),
                 secretConfigured,
                 capabilities.derive(record.type(), record.lastTestDetail(), record.lastCheckedAt()),
-                record.timeZone());
+                record.timeZone(),
+                record.snapshotLockingMode());
     }
 
     /**
@@ -392,5 +400,26 @@ public class DataSourceService {
         } catch (IllegalArgumentException e) {
             throw ApiException.badRequest(e.getMessage());
         }
+    }
+
+    /**
+     * 校验「快照加锁策略」：空 = 默认（加锁）；{@code NONE} = 不加锁（免 RELOAD）。
+     *
+     * <p>为什么只暴露 {@code NONE} 而不把 minimal/extended 也放出来：那两种都要
+     * {@code FLUSH TABLES WITH READ LOCK}，也就是都要 RELOAD——正是现场要绕开的东西，
+     * 放开只会让人误以为"选一个就能解决权限问题"。
+     */
+    private static String validatedSnapshotLockingMode(DataSourceType type, String raw) {
+        String normalized = normalizeOptional(raw);
+        if (normalized == null) {
+            return null;
+        }
+        if (type != DataSourceType.MYSQL) {
+            throw ApiException.badRequest("「快照不加锁」只对 MySQL 源库有意义（Doris 为目标库）");
+        }
+        if (!"NONE".equalsIgnoreCase(normalized)) {
+            throw ApiException.badRequest("snapshotLockingMode 只支持 NONE（快照不加锁），留空表示默认加锁");
+        }
+        return "NONE";
     }
 }

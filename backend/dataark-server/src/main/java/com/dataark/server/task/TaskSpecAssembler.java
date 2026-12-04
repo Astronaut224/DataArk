@@ -96,7 +96,10 @@ public class TaskSpecAssembler {
                 serverId == null || serverId.isBlank() ? document.serverId() : serverId,
                 normalizeTimeZone(sourceTimeZone),
                 // MySQL 8 默认 caching_sha2_password；无 TLS 时必须允许取公钥（实测 CDC 3.7 行为）
-                Map.of("allowPublicKeyRetrieval", "true"));
+                Map.of("allowPublicKeyRetrieval", "true"),
+                // 数据源上开启「快照不加锁」时输出 debezium.snapshot.locking.mode: none，
+                // 让初始快照不取全局读锁（现场 DBA 常只卡 RELOAD 这一条）
+                source.snapshotLockingMode());
 
         String fenode = sink.host() + ":" + (sink.httpPort() == null ? 8030 : sink.httpPort());
         DorisSink dorisSink = new DorisSink(

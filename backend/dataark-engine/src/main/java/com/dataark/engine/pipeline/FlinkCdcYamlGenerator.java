@@ -42,6 +42,12 @@ public final class FlinkCdcYamlGenerator {
         yaml.append("  tables: ").append(quote(String.join(",", source.tables()))).append('\n');
         yaml.append("  server-id: ").append(quote(source.serverId())).append('\n');
         yaml.append("  server-time-zone: ").append(quote(source.serverTimeZone())).append('\n');
+        // 现场 DBA 常常只卡 RELOAD（FLUSH TABLES WITH READ LOCK 需要它）。
+        // 用 debezium.* 前缀透传给 Debezium：none = 快照阶段不取全局读锁，于是不再需要 RELOAD。
+        if (source.snapshotLockingMode() != null && !source.snapshotLockingMode().isBlank()) {
+            yaml.append("  debezium.snapshot.locking.mode: ")
+                    .append(quote(source.snapshotLockingMode().trim())).append('\n');
+        }
         source.jdbcProperties().forEach((key, value) ->
                 yaml.append("  jdbc.properties.").append(key).append(": ").append(quote(value)).append('\n'));
 

@@ -17,8 +17,9 @@ import org.slf4j.LoggerFactory;
  *
  * <ul>
  *   <li><b>JDBC 查询</b>：由「JDBC 认证与查询」这一步决定；</li>
- *   <li><b>CDC</b>：平台**没有** binlog 读取权限探测，永远是 {@code NOT_TESTED}。
- *       这条最容易造假（"UP 所以能 CDC"），所以硬编码为未检测，等真正实现了探测再改；</li>
+ *   <li><b>CDC</b>：由「CDC 权限预检」与「binlog 配置预检」两步决定（2026-12-03 新增真实探测）。
+ *       任一步 WARN/FAIL 即视为不可用——缺 {@code REPLICATION CLIENT} 的库连得上但跑不了 CDC，
+ *       把它画成可用就是骗人；两步都没跑（旧数据、Doris、或探测失败）时才回到 NOT_TESTED；</li>
  *   <li><b>Stream Load</b>：只有 Doris 有这一项，由「FE HTTP 端口」决定。
  *       注意它只证明 FE HTTP 可达，不等于 BE 写入链路可用，界面上要写明这点。</li>
  * </ul>
@@ -29,6 +30,8 @@ public final class DataSourceCapabilities {
 
     private static final String STEP_JDBC = "JDBC 认证与查询";
     private static final String STEP_HTTP = "FE HTTP 端口";
+    private static final String STEP_PRIVILEGES = "CDC 权限预检";
+    private static final String STEP_BINLOG = "binlog 配置预检";
 
     /** 单项能力状态。 */
     public enum CapabilityState {
@@ -42,7 +45,7 @@ public final class DataSourceCapabilities {
 
     /**
      * @param jdbc        JDBC 查询能力
-     * @param cdc         CDC（binlog）能力：平台无探测，恒为 NOT_TESTED
+     * @param cdc         CDC（binlog）能力：由两段 CDC 预检决定，未跑过则 NOT_TESTED
      * @param streamLoad  Doris Stream Load 入口（FE HTTP）；MySQL 恒为 NOT_TESTED
      * @param checkedAt   最近一次测试时间
      */
@@ -72,7 +75,10 @@ public final class DataSourceCapabilities {
             CapabilityState streamLoad = type == DataSourceType.DORIS
                     ? stateOf(steps, STEP_HTTP)
                     : CapabilityState.NOT_TESTED;
-            return new Capabilities(jdbc, CapabilityState.NOT_TESTED, streamLoad, checkedAt);
+            CapabilityState cdc = type == DataSourceType.MYSQL
+                    ? cdcState(steps)
+                    : CapabilityState.NOT_TESTED;
+            return new Capabilities(jdbc, cdc, streamLoad, checkedAt);
         } catch (Exception ex) {
             // 明细坏了不影响列表可用性：降级为"未检测"，并在日志里留痕
             log.warn("数据源探测明细解析失败，按未检测处理 type={}", type, ex);
@@ -103,8 +109,30 @@ public final class DataSourceCapabilities {
         return result;
     }
 
-    private CapabilityState stateOf(List<ProbeStep> steps, String name) {
-        for (ProbeStep step : steps) {
+    /**
+     * CDC 能力：两段预检都 PASS 才算可用；任一 WARN/FAIL 即不可用。
+     *
+     * <p>为什么 WARN 也判 {@code FAILED}：{@code WARN} 的语义是"连得上但跑不起来"
+     * （缺 REPLICATION CLIENT、log_bin=OFF 之类），对"能不能 CDC"这个问题的答案就是"不能"。
+     * 只有两步都没跑到（旧明细、Doris、探测本身失败）才回到 NOT_TESTED。
+     */
+    private CapabilityState cdcState(List<ProbeStep> steps) {
+        List<ProbeStep> relevant = steps.stream()
+                .filter(step -> STEP_PRIVILEGES.equals(step.name()) || STEP_BINLOG.equals(step.name()))
+                .toList();
+        if (relevant.isEmpty()) {
+            return CapabilityState.NOT_TESTED;
+        }
+        boolean blocked = relevant.stream()
+                .anyMatch(step -> step.status() == ProbeStatus.FAIL || step.status() == ProbeStatus.WARN);
+        if (blocked) {
+            return CapabilityState.FAILED;
+        }
+        boolean allPass = relevant.stream().allMatch(step -> step.status() == ProbeStatus.PASS);
+        return allPass ? CapabilityState.OK : CapabilityState.NOT_TESTED;
+    }
+
+    private CapabilityState stateOf(List<ProbeStep> steps, String name) {        for (ProbeStep step : steps) {
             if (!name.equals(step.name())) {
                 continue;
             }

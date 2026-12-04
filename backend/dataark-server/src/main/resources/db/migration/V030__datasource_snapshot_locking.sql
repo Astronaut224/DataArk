@@ -1,0 +1,13 @@
+-- 2026-12-03：快照加锁策略（仅 MySQL 源库）
+--
+-- 现场约束：很多 DBA 只卡 RELOAD 这一条（FLUSH TABLES WITH READ LOCK 需要它），
+-- 而 Flink CDC 的 MySQL source 支持 debezium.snapshot.locking.mode=none：
+-- 快照阶段不加全局读锁，于是 RELOAD 从"必需"降为"不需要"。
+--
+-- 语义：
+--   * NULL  → 默认（快照加锁，需要 RELOAD 或动态权限 FLUSH_TABLES）；
+--   * NONE  → 快照不加锁，生成 YAML 时输出 debezium.snapshot.locking.mode: none。
+--
+-- 代价（必须写进文档与界面提示）：不加锁的初始快照不保证时间点一致。
+-- 平台默认走增量快照（lock-free），因此代价有限；但这一点不能被说成"零成本开关"。
+ALTER TABLE sync_datasource ADD COLUMN snapshot_locking_mode TEXT;

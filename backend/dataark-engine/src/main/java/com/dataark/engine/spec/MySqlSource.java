@@ -15,6 +15,10 @@ import java.util.Map;
  * （已在真实 CDC 3.7 提交中复现）。
  *
  * @param tables 需要同步的表，元素为 {@code db.table}
+ * @param snapshotLockingMode Debezium 快照加锁模式（{@code none} / {@code minimal} / {@code extended}）；
+ *                      {@code null} 表示不输出该选项（用连接器默认值）。现场 DBA 拒绝 RELOAD 时用
+ *                      {@code none}：快照阶段不取全局读锁，也就无需 RELOAD 权限。
+ *                      代价是初始快照不再保证时间点一致（默认走增量快照时影响有限，见 ADR）。
  */
 public record MySqlSource(
         String hostname,
@@ -25,10 +29,30 @@ public record MySqlSource(
         List<String> tables,
         String serverId,
         String serverTimeZone,
-        Map<String, String> jdbcProperties) {
+        Map<String, String> jdbcProperties,
+        String snapshotLockingMode) {
 
     public MySqlSource {
         jdbcProperties = jdbcProperties == null ? Map.of() : Map.copyOf(jdbcProperties);
+    }
+
+    /** 兼容未涉及加锁策略的调用方/测试：默认不输出该选项。 */
+    public MySqlSource(
+            String hostname,
+            int port,
+            String database,
+            String username,
+            String password,
+            List<String> tables,
+            String serverId,
+            String serverTimeZone,
+            Map<String, String> jdbcProperties) {
+        this(hostname, port, database, username, password, tables, serverId, serverTimeZone, jdbcProperties, null);
+    }
+
+    /** 是否启用「快照不加锁」（免 RELOAD）。 */
+    public boolean snapshotLockingDisabled() {
+        return snapshotLockingMode != null && "none".equalsIgnoreCase(snapshotLockingMode.trim());
     }
 
     @Override
@@ -36,6 +60,7 @@ public record MySqlSource(
         return "MySqlSource[hostname=" + hostname + ", port=" + port + ", database=" + database
                 + ", username=" + username + ", password=***, tables=" + tables
                 + ", serverId=" + serverId + ", serverTimeZone=" + serverTimeZone
+                + ", snapshotLockingMode=" + snapshotLockingMode
                 + ", jdbcProperties=" + jdbcProperties.keySet() + "]";
     }
 }

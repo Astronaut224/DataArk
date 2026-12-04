@@ -123,6 +123,31 @@ class FlinkCdcYamlGeneratorTest {
         assertThat(sink.has("table.create.properties.function_column.sequence_col")).isFalse();
     }
 
+    @Test
+    @DisplayName("开启「快照不加锁」时输出 debezium.snapshot.locking.mode: none（现场 DBA 拒绝 RELOAD 的关键选项）")
+    void rendersSnapshotLockingMode() throws Exception {
+        TaskSpec base = spec(null);
+        MySqlSource original = base.source();
+        MySqlSource unlocked = new MySqlSource(
+                original.hostname(), original.port(), original.database(), original.username(),
+                original.password(), original.tables(), original.serverId(), original.serverTimeZone(),
+                original.jdbcProperties(), "none");
+        TaskSpec spec = new TaskSpec(base.name(), base.parallelism(), base.schemaChangeBehavior(),
+                unlocked, base.sink(), base.routes(), base.transforms());
+
+        JsonNode source = YAML.readTree(FlinkCdcYamlGenerator.generate(spec)).path("source");
+
+        assertThat(source.path("debezium.snapshot.locking.mode").asText()).isEqualTo("none");
+    }
+
+    @Test
+    @DisplayName("未开启时不输出该选项，避免把默认行为写死进 YAML")
+    void omitsSnapshotLockingModeByDefault() throws Exception {
+        JsonNode source = YAML.readTree(FlinkCdcYamlGenerator.generate(spec(null))).path("source");
+
+        assertThat(source.has("debezium.snapshot.locking.mode")).isFalse();
+    }
+
     private static TaskSpec spec(List<TableRoute> routes) {
         return new TaskSpec(
                 "demo-sync",

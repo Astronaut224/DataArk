@@ -37,6 +37,30 @@ class TaskSpecValidatorTest {
     }
 
     @Test
+    @DisplayName("快照加锁模式为 none 时通过校验（现场 DBA 拒绝 RELOAD 的常见诉求）")
+    void acceptsNoneSnapshotLockingMode() {
+        assertThatCode(() -> TaskSpecValidator.validate(withLockingMode("none")))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    @DisplayName("快照加锁模式只允许 Debezium 支持的值")
+    void rejectsUnknownSnapshotLockingMode() {
+        assertThat(problemsOf(withLockingMode("no-lock")))
+                .anyMatch(problem -> problem.contains("snapshot.locking.mode"));
+    }
+
+    private static TaskSpec withLockingMode(String mode) {
+        TaskSpec base = valid();
+        MySqlSource source = base.source();
+        MySqlSource updated = new MySqlSource(
+                source.hostname(), source.port(), source.database(), source.username(), source.password(),
+                source.tables(), source.serverId(), source.serverTimeZone(), source.jdbcProperties(), mode);
+        return new TaskSpec(base.name(), base.parallelism(), base.schemaChangeBehavior(),
+                updated, base.sink(), base.routes(), base.transforms());
+    }
+
+    @Test
     @DisplayName("空 TaskSpec 给出明确错误")
     void rejectsNull() {
         assertThatThrownBy(() -> TaskSpecValidator.validate(null))

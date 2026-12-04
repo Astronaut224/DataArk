@@ -40,7 +40,7 @@ public class DataSourceRepository {
                 """
                 SELECT id, name, type, host, port, http_port, database_name, username, status,
                        last_checked_at, config_version, description, created_at, updated_at, last_test_detail,
-                       time_zone
+                       time_zone, snapshot_locking_mode
                 FROM sync_datasource
                 ORDER BY created_at, name
                 """,
@@ -66,7 +66,7 @@ public class DataSourceRepository {
                     """
                     SELECT id, name, type, host, port, http_port, database_name, username, status,
                            last_checked_at, config_version, description, created_at, updated_at, last_test_detail,
-                           time_zone
+                           time_zone, snapshot_locking_mode
                     FROM sync_datasource
                     WHERE id IN (""" + placeholders + ")",
                     MAPPER,
@@ -80,7 +80,7 @@ public class DataSourceRepository {
                 """
                 SELECT id, name, type, host, port, http_port, database_name, username, status,
                        last_checked_at, config_version, description, created_at, updated_at, last_test_detail,
-                       time_zone
+                       time_zone, snapshot_locking_mode
                 FROM sync_datasource
                 WHERE id = ?
                 """,
@@ -107,8 +107,8 @@ public class DataSourceRepository {
                 INSERT INTO sync_datasource
                     (id, name, type, host, port, http_port, database_name, username, status,
                      last_checked_at, config_version, description, created_at, updated_at, last_test_detail,
-                     time_zone)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     time_zone, snapshot_locking_mode)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 record.id(),
                 record.name(),
@@ -125,7 +125,8 @@ public class DataSourceRepository {
                 toText(record.createdAt()),
                 toText(record.updatedAt()),
                 record.lastTestDetail(),
-                record.timeZone());
+                record.timeZone(),
+                record.snapshotLockingMode());
     }
 
     public void update(DataSourceRecord record) {
@@ -134,7 +135,8 @@ public class DataSourceRepository {
                 UPDATE sync_datasource
                    SET name = ?, type = ?, host = ?, port = ?, http_port = ?, database_name = ?,
                        username = ?, status = ?, last_checked_at = ?, config_version = ?,
-                       description = ?, updated_at = ?, last_test_detail = ?, time_zone = ?
+                       description = ?, updated_at = ?, last_test_detail = ?, time_zone = ?,
+                       snapshot_locking_mode = ?
                  WHERE id = ?
                 """,
                 record.name(),
@@ -151,6 +153,7 @@ public class DataSourceRepository {
                 toText(record.updatedAt()),
                 record.lastTestDetail(),
                 record.timeZone(),
+                record.snapshotLockingMode(),
                 record.id());
     }
 
@@ -245,7 +248,8 @@ public class DataSourceRepository {
                 parseInstant(rs.getString("created_at")),
                 parseInstant(rs.getString("updated_at")),
                 rs.getString("last_test_detail"),
-                rs.getString("time_zone"));
+                rs.getString("time_zone"),
+                rs.getString("snapshot_locking_mode"));
     }
 
     private static Instant parseInstant(String value) {

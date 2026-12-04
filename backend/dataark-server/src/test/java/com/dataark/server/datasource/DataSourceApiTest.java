@@ -106,6 +106,54 @@ class DataSourceApiTest {
     }
 
     @Test
+    @DisplayName("快照不加锁：NONE 保存并在视图回显（现场免 RELOAD 的开关）")
+    void storesSnapshotLockingMode() throws Exception {
+        Map<String, Object> payload = mysqlPayload(uniqueName(), 3306);
+        payload.put("snapshotLockingMode", "NONE");
+
+        MvcResult created = mockMvc.perform(post("/api/v1/datasources")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(payload)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.snapshotLockingMode").value("NONE"))
+                .andReturn();
+        String id = objectMapper.readTree(created.getResponse().getContentAsString())
+                .path("data").path("id").asText();
+
+        mockMvc.perform(get("/api/v1/datasources/" + id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.snapshotLockingMode").value("NONE"));
+    }
+
+    @Test
+    @DisplayName("快照不加锁：只接受 NONE；Doris 目标库不接受该字段")
+    void rejectsInvalidSnapshotLockingMode() throws Exception {
+        Map<String, Object> unsupported = mysqlPayload(uniqueName(), 3306);
+        unsupported.put("snapshotLockingMode", "MINIMAL");
+        mockMvc.perform(post("/api/v1/datasources")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(unsupported)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("snapshotLockingMode")));
+
+        Map<String, Object> doris = new LinkedHashMap<>();
+        doris.put("name", uniqueName());
+        doris.put("type", "DORIS");
+        doris.put("host", "127.0.0.1");
+        doris.put("username", "writer");
+        doris.put("password", PASSWORD);
+        doris.put("database", "analysis");
+        doris.put("snapshotLockingMode", "NONE");
+        mockMvc.perform(post("/api/v1/datasources")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(doris)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("MySQL")));
+    }
+
+    @Test
     @DisplayName("列表接口不返回任何密码或密文字段")
     void listNeverExposesSecrets() throws Exception {
         createMysql(uniqueName(), 3306);

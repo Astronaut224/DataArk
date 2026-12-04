@@ -80,8 +80,8 @@ class SchemaMigratorTest {
             assertThat(tableExists(connection, "sync_run_checkpoint")).isTrue();
             // 新增迁移时必须同步更新这两行：数字与版本号就是"迁移集合"的指纹，
             // 忘记改会立刻在这里失败，避免"迁移没被打进包"这类静默问题。
-            assertThat(count(connection, "SELECT COUNT(1) FROM sync_schema_history")).isEqualTo(29);
-            assertThat(queryVersion(connection)).isEqualTo("029");
+            assertThat(count(connection, "SELECT COUNT(1) FROM sync_schema_history")).isEqualTo(30);
+            assertThat(queryVersion(connection)).isEqualTo("030");
         }
     }
 

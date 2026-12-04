@@ -260,6 +260,15 @@ const runningCount = computed(() => tasks.value.filter((task) => activeRunOf(tas
  */
 const moreOpenId = ref<string | null>(null)
 
+/**
+ * 当前展开「更多」的任务。
+ *
+ * <p>菜单渲染在表格之外（见模板里的注释），因此需要一个对象而不是在行内用 `row`。
+ * 打开期间自动刷新是暂停的（见 refreshEnabled），所以这里不会因为数据刷新突然变 null；
+ * 即便任务被删，`v-if` 也会让菜单自然消失。
+ */
+const moreOpenTask = computed(() => tasks.value.find((task) => task.id === moreOpenId.value) ?? null)
+
 /** 有活跃运行时 15 秒一轮（后端巡检 30 秒一轮，再快就是白跑），空闲 30 秒。 */
 const refreshIntervalMs = computed(() => (activeRuns.value.length > 0 ? 15_000 : 30_000))
 
@@ -298,12 +307,14 @@ const {
 /**
  * 菜单的视口坐标。
  *
- * 为什么需要这个：菜单原本是 `position: absolute` 落在单元格里，
+ * 为什么需要这个：菜单最初是 `position: absolute` 落在单元格里，
  * 而 el-table 的固定列/表格体都有 `overflow: hidden`，菜单在边缘行会被**直接裁掉**
  * （实测右侧固定列里只露出半截，必须滚动才看得全）。
  *
  * 改成 `position: fixed` 并按触发按钮实测坐标定位：`fixed` 不受祖先 `overflow` 裁切
- * （祖先没有 transform 时），DOM 仍留在单元格内，键盘顺序与组件测试都不受影响。
+ * （祖先没有 transform 时）。注意 `fixed` 还不够——菜单原本还挂在单元格里，
+ * 而单元格自带 `position/z-index` 形成层叠上下文，会被后面行盖住，
+ * 所以菜单的 DOM 也移到了表格之外（见模板注释）。
  */
 const menuPosition = ref<{ top: number; left: number } | null>(null)
 const MENU_WIDTH = 148
@@ -410,6 +421,19 @@ function onDocumentClick(): void {
   closeMore()
 }
 
+/**
+ * 滚动时收起菜单。
+ *
+ * <p>菜单是 `position: fixed`、坐标在打开时按按钮实测算好；页面（`.app-main`）一滚，
+ * 按钮移走了而菜单不动，就会停在半空、和那一行脱开——比"被盖住"更难理解。
+ * 用 capture 阶段监听，才能捕获 `.app-main` 这类内部滚动容器（scroll 不冒泡）。
+ */
+function onDocumentScroll(): void {
+  if (moreOpenId.value !== null) {
+    closeMore()
+  }
+}
+
 function onDocumentKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
     closeMore()
@@ -510,11 +534,13 @@ function tableSummary(task: SyncTask): string {
 onUnmounted(() => {
   document.removeEventListener('click', onDocumentClick)
   document.removeEventListener('keydown', onDocumentKeydown)
+  document.removeEventListener('scroll', onDocumentScroll, true)
 })
 
 onMounted(async () => {
   document.addEventListener('click', onDocumentClick)
   document.addEventListener('keydown', onDocumentKeydown)
+  document.addEventListener('scroll', onDocumentScroll, true)
   await load()
   await consumeDraftFromQuery()
 })
@@ -632,8 +658,8 @@ onMounted(async () => {
           <!--
             主次分离：默认只留「详情 / 启动或停止 / 更多」。
             9 个动作平铺时，用户分不清「看」和「改」，误点删除的风险也高。
-            菜单用内联面板而不是 el-dropdown：dropdown 的内容 teleport 到 body，
-            键盘焦点顺序会跳出表格行，且组件测试里必须先触发 popper 才能拿到元素。
+            菜单不用 el-dropdown：dropdown 的内容 teleport 到 body，键盘焦点顺序会跳出表格行，
+            且组件测试里必须先触发 popper 才能拿到元素。这里用自己的面板（渲染在表格外，见下方注释）。
           -->
           <div class="actions">
             <el-button link type="primary" :data-test="`task-detail-${row.id}`" @click="toDetail(row)">详情</el-button>
@@ -668,43 +694,51 @@ onMounted(async () => {
             >更多</el-button>
           </div>
 
-          <div
-            v-if="moreOpenId === row.id"
-            class="more-menu"
-            role="menu"
-            :data-test="`task-menu-${row.id}`"
-            :style="menuPosition ? { top: `${menuPosition.top}px`, left: `${menuPosition.left}px` } : undefined"
-          >
-            <button type="button" role="menuitem" class="more-item" :data-test="`task-runs-${row.id}`" @click.stop="run(moreAction.openRuns, row)">
-              运行记录
-            </button>
-            <button type="button" role="menuitem" class="more-item" :data-test="`task-backfill-${row.id}`" @click.stop="run(moreAction.openBackfill, row)">
-              历史补数
-            </button>
-            <button type="button" role="menuitem" class="more-item" :data-test="`task-reconcile-${row.id}`" @click.stop="run(moreAction.openReconcile, row)">
-              数据核对
-            </button>
-            <button type="button" role="menuitem" class="more-item" :data-test="`task-browse-${row.id}`" @click.stop="run(moreAction.openBrowse, row)">
-              数据浏览
-            </button>
-            <div class="more-sep" role="separator" />
-            <button type="button" role="menuitem" class="more-item" :data-test="`task-edit-${row.id}`" @click.stop="run(moreAction.openEdit, row)">
-              编辑配置
-            </button>
-            <button type="button" role="menuitem" class="more-item" :data-test="`task-versions-${row.id}`" @click.stop="run(moreAction.openVersions, row)">
-              配置版本
-            </button>
-            <button type="button" role="menuitem" class="more-item" :data-test="`task-validate-${row.id}`" @click.stop="run(moreAction.onValidate, row)">
-              校验配置
-            </button>
-            <div class="more-sep" role="separator" />
-            <button type="button" role="menuitem" class="more-item danger" :data-test="`task-delete-${row.id}`" @click.stop="run(moreAction.onDelete, row)">
-              删除任务
-            </button>
-          </div>
         </template>
       </el-table-column>
     </el-table>
+
+    <!--
+      「更多」菜单渲染在表格之外（仍在组件内）：
+      el-table 给每个 .el-table__cell 都设了 position:relative + z-index，
+      单元格自身就是一个层叠上下文；菜单放在单元格里时，即使 position:fixed + z-index:3000，
+      也会被**后面行**的同级单元格按 DOM 顺序盖住（2026-12-04 现场截图：第 2 行的按钮压在菜单上）。
+      移到表格外后不再受表格内部层叠上下文影响；坐标仍由 toggleMore() 按按钮实测计算。
+    -->
+    <div
+      v-if="moreOpenTask"
+      class="more-menu"
+      role="menu"
+      :data-test="`task-menu-${moreOpenTask.id}`"
+      :style="menuPosition ? { top: `${menuPosition.top}px`, left: `${menuPosition.left}px` } : undefined"
+    >
+      <button type="button" role="menuitem" class="more-item" :data-test="`task-runs-${moreOpenTask.id}`" @click.stop="run(moreAction.openRuns, moreOpenTask)">
+        运行记录
+      </button>
+      <button type="button" role="menuitem" class="more-item" :data-test="`task-backfill-${moreOpenTask.id}`" @click.stop="run(moreAction.openBackfill, moreOpenTask)">
+        历史补数
+      </button>
+      <button type="button" role="menuitem" class="more-item" :data-test="`task-reconcile-${moreOpenTask.id}`" @click.stop="run(moreAction.openReconcile, moreOpenTask)">
+        数据核对
+      </button>
+      <button type="button" role="menuitem" class="more-item" :data-test="`task-browse-${moreOpenTask.id}`" @click.stop="run(moreAction.openBrowse, moreOpenTask)">
+        数据浏览
+      </button>
+      <div class="more-sep" role="separator" />
+      <button type="button" role="menuitem" class="more-item" :data-test="`task-edit-${moreOpenTask.id}`" @click.stop="run(moreAction.openEdit, moreOpenTask)">
+        编辑配置
+      </button>
+      <button type="button" role="menuitem" class="more-item" :data-test="`task-versions-${moreOpenTask.id}`" @click.stop="run(moreAction.openVersions, moreOpenTask)">
+        配置版本
+      </button>
+      <button type="button" role="menuitem" class="more-item" :data-test="`task-validate-${moreOpenTask.id}`" @click.stop="run(moreAction.onValidate, moreOpenTask)">
+        校验配置
+      </button>
+      <div class="more-sep" role="separator" />
+      <button type="button" role="menuitem" class="more-item danger" :data-test="`task-delete-${moreOpenTask.id}`" @click.stop="run(moreAction.onDelete, moreOpenTask)">
+        删除任务
+      </button>
+    </div>
 
     <TaskEditDialog
       v-model="editVisible"
@@ -828,8 +862,10 @@ onMounted(async () => {
 }
 
 /*
- * 「更多」菜单：内联面板（绝对定位在单元格内），不走 teleport。
- * 这样 Tab 顺序仍在行内，组件测试也不需要先触发 popper 才能拿到元素。
+ * 「更多」菜单：渲染在表格之外、用 fixed 定位（坐标由 toggleMore 计算）。
+ * 不能放回单元格：el-table 给每个 .el-table__cell 都设了 position:relative + z-index，
+ * 单元格自身就是层叠上下文，菜单的 z-index 再大也只在这个上下文里比，
+ * 后面行的同级单元格会按 DOM 顺序把它盖住（2026-12-04 现场截图）。
  */
 .more-menu {
   /*

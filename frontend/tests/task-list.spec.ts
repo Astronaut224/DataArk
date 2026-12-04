@@ -469,6 +469,9 @@ describe('TaskListView 同步任务页', () => {
     await openMore(wrapper, 'task_1')
     expect(wrapper.find('[data-test="task-menu-task_1"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="task-delete-task_1"]').exists()).toBe(true)
+    // 菜单必须渲染在表格之外：el-table 给每个单元格都设了 z-index（层叠上下文），
+    // 菜单放在单元格里会被后面行盖住（2026-12-04 现场截图）
+    expect(wrapper.find('[data-test="task-table"] [data-test="task-menu-task_1"]').exists()).toBe(false)
 
     // 执行菜单项后菜单自动收起，不会挡住下一行
     await wrapper.find('[data-test="task-versions-task_1"]').trigger('click')
@@ -502,6 +505,20 @@ describe('TaskListView 同步任务页', () => {
     expect(top).toBeLessThan(rect.top)
     // 右侧空间不足 → 左移贴边，不能把左边界推到负值
     expect(left).toBeGreaterThan(0)
+  })
+
+  it('页面滚动时收起「更多」菜单，避免 fixed 菜单停在半空', async () => {
+    const wrapper = render()
+    await flushPromises()
+
+    await openMore(wrapper, 'task_1')
+    expect(wrapper.find('[data-test="task-menu-task_1"]').exists()).toBe(true)
+
+    // 菜单坐标是打开时算好的，滚动后按钮移走而菜单不动 → 必须收起
+    document.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="task-menu-task_1"]').exists()).toBe(false)
   })
 
   it('「详情」进入任务详情页', async () => {
