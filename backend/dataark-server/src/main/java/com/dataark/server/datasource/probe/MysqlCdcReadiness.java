@@ -64,10 +64,10 @@ public final class MysqlCdcReadiness {
                         ServerFacts.BINLOG_EVENTS),
                 resolveDatabaseScoped(safeFacts, grantsReadable, grantLines, db,
                         PRIV_SELECT, "快照读与补数读取业务表数据"),
-                // 列出库：只有全局授权才算（没有安全的实测方法，依赖授权文本）
-                resolve(PRIV_SHOW_DATABASES, hasGlobal(grantLines, PRIV_SHOW_DATABASES),
-                        CapabilityProbe.UNKNOWN, true,
-                        "元数据浏览（列出库），缺了页面看不到库列表", grantsReadable, null),
+                // 列出库：MySQL 的 SHOW DATABASES 不是"逐条授予"的权限，而是"有任意权限即可见对应库"，
+                // 且全局权限对所有库可见。旧实现按"必须有 SHOW DATABASES 授权行"判定，
+                // 逐表授权的账号必然误报（现场 2026-12-04）。
+                resolveShowDatabases(grantsReadable, grantLines, db),
                 resolveReload(grantsReadable, grantLines, snapshotLockingNone));
 
         List<BinlogCheck> binlogChecks = binlogChecks(safeFacts, db);
@@ -97,6 +97,14 @@ public final class MysqlCdcReadiness {
         if (binlogChecks.stream().anyMatch(check -> check.severity() == BinlogCheck.Severity.WARNING)) {
             notes.add("binlog 预检有非阻断建议项，详见上方表格。");
         }
+        // 表级授权不是整库授权：现有表能跑，新增表会缺权限——这条必须显式提示
+        if (db != null && privileges.stream().anyMatch(check ->
+                PRIV_SELECT.equals(check.privilege())
+                        && check.state() == PrivilegeCheck.GrantState.GRANTED)
+                && hasOnlyTableLevel(grantLines, PRIV_SELECT, db)) {
+            notes.add("SELECT 为**表级授权**：只覆盖授权时列出的表。新增同步表前需让 DBA 补 GRANT，"
+                    + "否则该表读不到；建议改为库级授权 GRANT SELECT ON `" + db + "`.* TO …");
+        }
 
         List<String> statements = grantStatements(privileges, db, safeFacts.currentUser());
         if (statements.isEmpty() && !grantsReadable
@@ -122,6 +130,35 @@ public final class MysqlCdcReadiness {
                 facts.capabilityNotes().get(capabilityKey));
     }
 
+    /**
+     * 「列出库」的判定：不要求授权里出现 SHOW DATABASES 这一行。
+     *
+     * <p>MySQL 语义：{@code SHOW DATABASES} 列出的是**当前账号有权限的库**；有全局权限则全部可见。
+     * 所以只要满足其一即视为可用：① 存在任意全局授权；② 存在覆盖该库的库级/表级授权。
+     *
+     * <p>若界面仍看不到库列表，再让 DBA 显式授予 {@code GRANT SHOW DATABASES ON *.*}。
+     */
+    private static PrivilegeCheck resolveShowDatabases(
+            boolean grantsReadable, List<GrantLine> grants, String database) {
+        boolean globalAny = grants.stream().anyMatch(GrantLine::global);
+        boolean scopeAny = database != null && grants.stream()
+                .anyMatch(line -> line.databases().contains(database));
+        boolean granted = globalAny || scopeAny;
+        String purpose = "元数据浏览（列出库）：MySQL 只列出有权限的库，全局/库级/表级授权均可";
+        String evidence;
+        if (!grantsReadable) {
+            evidence = "未读到授权信息，无法判定";
+        } else if (globalAny) {
+            evidence = "依据：存在全局授权（ON *.*），所有库可见";
+        } else if (scopeAny) {
+            evidence = "依据：存在覆盖该库的库级/表级授权（MySQL 只列出有权限的库）";
+        } else {
+            evidence = "SHOW GRANTS 未列出任何全局或覆盖该库的授权";
+        }
+        return new PrivilegeCheck(PRIV_SHOW_DATABASES, stateOf(granted, grantsReadable),
+                true, purpose, evidence);
+    }
+
     private static PrivilegeCheck resolveDatabaseScoped(
             ServerFacts facts,
             boolean grantsReadable,
@@ -133,7 +170,17 @@ public final class MysqlCdcReadiness {
                 || (database != null && grants.stream().anyMatch(line ->
                         line.covers(privilege) && line.databases().contains(database)));
         // SELECT 没有安全的实测方法（不知道要读哪张表），只能依赖授权文本
-        return resolve(privilege, textGranted, CapabilityProbe.UNKNOWN, true, purpose, grantsReadable, null);
+        PrivilegeCheck check = resolve(privilege, textGranted, CapabilityProbe.UNKNOWN, true,
+                purpose, grantsReadable, null);
+        if (check.state() == PrivilegeCheck.GrantState.GRANTED) {
+            String scope = describeScope(grants, privilege, database);
+            if (scope != null) {
+                // 证据要写明授权范围：表级授权能跑现有表，但新增表会缺权限
+                return new PrivilegeCheck(privilege, check.state(), check.required(), purpose,
+                        "SHOW GRANTS 已列出（" + scope + "）");
+            }
+        }
+        return check;
     }
 
     private static PrivilegeCheck resolveReload(
@@ -436,7 +483,7 @@ public final class MysqlCdcReadiness {
                     privileges.add(privilege);
                 }
             }
-            lines.add(new GrantLine(privileges, all, parsed.global(), parsed.databases()));
+            lines.add(new GrantLine(privileges, all, parsed.global(), parsed.databases(), parsed.tables()));
         }
         return lines;
     }
@@ -449,14 +496,80 @@ public final class MysqlCdcReadiness {
     private static Scope parseScope(String scope) {
         String cleaned = scope.replace("`", "").trim();
         if ("*.*".equals(cleaned)) {
-            return new Scope(true, Set.of());
+            return new Scope(true, Set.of(), Set.of());
         }
         if (cleaned.endsWith(".*")) {
             String db = cleaned.substring(0, cleaned.length() - 2).trim();
-            return new Scope(false, db.isEmpty() ? Set.of() : Set.of(db));
+            return new Scope(false, db.isEmpty() ? Set.of() : Set.of(db), Set.of());
         }
-        // db.table / * 级表授权：不构成全局权限，也不算整库授权
-        return new Scope(false, Set.of());
+        // db.table：表级授权。对该库而言是**有效授权**（这些表能读），只是不覆盖整库——
+        // 现场 2026-12-04：账号逐表授权了 hg_data 全部 8 张 + hg_system 4 张，
+        // 旧实现把表级授权一律判为"不算整库"，于是误报「缺少 SELECT」，而实际查询完全正常。
+        int dot = cleaned.indexOf('.');
+        if (dot > 0 && dot < cleaned.length() - 1) {
+            String db = cleaned.substring(0, dot).trim();
+            String table = cleaned.substring(dot + 1).trim();
+            if (!db.isEmpty() && !"*".equals(db) && !table.isEmpty() && !"*".equals(table)) {
+                return new Scope(false, Set.of(db), Set.of(db + "." + table));
+            }
+        }
+        return new Scope(false, Set.of(), Set.of());
+    }
+
+    /**
+     * 授权范围描述：全局 / 库级 / 仅表级（N 张表）。
+     *
+     * <p>为什么要区分：表级授权能让现有表跑起来，但**新增表就会缺权限**，
+     * 这跟"整库授权"不是同一件事，必须在证据里说清楚，不能笼统写"已列出"。
+     */
+    /**
+     * 该库的此权限是否**只有表级授权**（没有全局、没有库级）。
+     *
+     * <p>用于给"新增表会缺权限"的提示；有库级/全局授权时不该提示。
+     */
+    private static boolean hasOnlyTableLevel(List<GrantLine> grants, String privilege, String database) {
+        if (hasGlobal(grants, privilege)) {
+            return false;
+        }
+        boolean hasTable = false;
+        for (GrantLine line : grants) {
+            if (!line.covers(privilege) || !line.databases().contains(database)) {
+                continue;
+            }
+            if (line.tables().isEmpty()) {
+                return false; // 库级授权
+            }
+            hasTable = true;
+        }
+        return hasTable;
+    }
+
+    private static String describeScope(List<GrantLine> grants, String privilege, String database) {
+        if (hasGlobal(grants, privilege)) {
+            return "全局授权 ON *.*";
+        }
+        if (database == null) {
+            return null;
+        }
+        boolean databaseLevel = false;
+        Set<String> tables = new LinkedHashSet<>();
+        for (GrantLine line : grants) {
+            if (!line.covers(privilege) || !line.databases().contains(database)) {
+                continue;
+            }
+            if (line.tables().isEmpty()) {
+                databaseLevel = true;
+            } else {
+                tables.addAll(line.tables());
+            }
+        }
+        if (databaseLevel) {
+            return "库级授权 ON " + database + ".*";
+        }
+        if (!tables.isEmpty()) {
+            return "仅表级授权（" + tables.size() + " 张表；新增表需补授权）";
+        }
+        return null;
     }
 
     private static boolean containsDb(String list, String database) {
@@ -489,13 +602,14 @@ public final class MysqlCdcReadiness {
     }
 
     /** 一条 {@code SHOW GRANTS} 解析结果。 */
-    record GrantLine(Set<String> privileges, boolean all, boolean global, Set<String> databases) {
+    record GrantLine(Set<String> privileges, boolean all, boolean global, Set<String> databases,
+                     Set<String> tables) {
 
         boolean covers(String privilege) {
             return all || privileges.contains(privilege);
         }
     }
 
-    private record Scope(boolean global, Set<String> databases) {
+    private record Scope(boolean global, Set<String> databases, Set<String> tables) {
     }
 }

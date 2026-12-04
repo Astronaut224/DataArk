@@ -219,6 +219,21 @@ L2 未完成时，对外只能说"已按 L1 验证平台侧能力"，不得给�
 
 ## 7. 变更记录
 
+### 2026-12-04 修复 CDC 预检的权限误报（表级授权被判「缺少 SELECT / SHOW DATABASES」）
+
+现场 `reporter@'%'` 的实际授权是：`REPLICATION SLAVE, REPLICATION CLIENT ON *.*` +
+**逐表** `SELECT ON hg_data.t_xxx` / `hg_system.t_xxx`（覆盖两库全部表，查询完全正常），
+但预检报「缺少 SELECT、SHOW DATABASES」。
+
+| 项 | 改动 |
+|---|---|
+| 根因 | `MysqlCdcReadiness.parseScope` 只认 `*.*` 与 `db.*`，`db.table` 一律返回空作用域，注释还写着"表级授权不算整库授权" |
+| SELECT | 表级授权现在算作对该库有效，并区分证据：全局 `ON *.*` / 库级 `ON db.*` / **仅表级（N 张表；新增表需补授权）** |
+| SHOW DATABASES | 改为按 MySQL 语义判定：有全局授权或任意覆盖该库的库级/表级授权即可见（此前要求授权文本里出现 `SHOW DATABASES` 这一行，逐表授权必然不出现） |
+| 提示 | 表级授权时追加 note：新增同步表前需补 GRANT，建议改库级 |
+| 不变 | RELOAD 仍是真缺（全局权限，无法按库/表授予），阻断项只保留它 |
+| 证据 | 新增用例「表级 SELECT 授权也算具备」；`MysqlCdcReadinessTest` 17 例通过 |
+
 ### 2026-12-04 修复核对分片遇 NULL 值抛 NPE（结论被判"不完整"）
 
 现场 `t_order_recording_relation` 4 片核对：3 片完成且 0 差异，1 片失败并报

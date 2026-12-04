@@ -182,6 +182,38 @@ class MysqlCdcReadinessTest {
     }
 
     @Test
+    @DisplayName("表级 SELECT 授权也算具备，但证据写明「仅表级授权」并提示新增表需补授权")
+    void tableScopedSelectCounts() {
+        CdcReadiness readiness = evaluate(facts(List.of(
+                "GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO `reporter`@`%`",
+                "GRANT SELECT ON `demo`.`t_order_process` TO `reporter`@`%`",
+                "GRANT SELECT ON `demo`.`t_order_user` TO `reporter`@`%`"),
+                goodVariables()));
+
+        // 现场 2026-12-04：逐表授权覆盖了库里所有表，旧实现一律判「缺少 SELECT」属误报
+        assertThat(readiness.privileges())
+                .filteredOn(check -> MysqlCdcReadiness.PRIV_SELECT.equals(check.privilege()))
+                .singleElement()
+                .satisfies(check -> {
+                    assertThat(check.state()).isEqualTo(PrivilegeCheck.GrantState.GRANTED);
+                    assertThat(check.evidence()).contains("仅表级授权").contains("2 张表");
+                });
+
+        // SHOW DATABASES 同理：MySQL 只列出有权限的库，库级/表级授权即可见
+        assertThat(readiness.privileges())
+                .filteredOn(check -> MysqlCdcReadiness.PRIV_SHOW_DATABASES.equals(check.privilege()))
+                .singleElement()
+                .satisfies(check -> assertThat(check.state())
+                        .isEqualTo(PrivilegeCheck.GrantState.GRANTED));
+
+        assertThat(readiness.notes())
+                .anyMatch(text -> text.contains("表级授权") && text.contains("新增同步表"));
+
+        // RELOAD 仍然是真的缺：它是全局权限，无法按库/表授予
+        assertThat(readiness.blockers()).anyMatch(text -> text.contains("RELOAD"));
+    }
+
+    @Test
     @DisplayName("log_bin=OFF：阻断项且明确标注必须改配置重启")
     void logBinOffBlocksAndNeedsRestart() {
         Map<String, String> variables = Map.of(
