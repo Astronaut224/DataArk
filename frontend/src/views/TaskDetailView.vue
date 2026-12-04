@@ -4,7 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { getTask, getTaskCheckpoints, getTaskMetrics, listRuns, listVersions, cancelRun, stopRun, submitTask } from '@/api/task'
 import { listBackfills } from '@/api/backfill'
 import { listReconciliations } from '@/api/reconcile'
-import { confirmDanger, errorMessage, notifyError, notifySuccess } from '@/utils/feedback'
+import { confirmDanger, errorMessage, notifyError, notifyInfo, notifySuccess } from '@/utils/feedback'
+import { isTimeoutError } from '@/api/errors'
 import ThroughputSparkline from '@/components/ThroughputSparkline.vue'
 import LiveBadge from '@/components/LiveBadge.vue'
 import { useAutoRefresh, type RefreshSource } from '@/composables/useAutoRefresh'
@@ -215,7 +216,13 @@ async function onStart(): Promise<void> {
     notifySuccess('已提交，运行状态见「运行记录」')
     await load()
   } catch (cause) {
-    notifyError(errorMessage(cause, '提交失败'))
+    if (isTimeoutError(cause)) {
+      // 超时 ≠ 失败：后端可能已提交成功，只是没在超时时间内返回（现场 2026-12-04）
+      notifyInfo('启动请求超时：后端可能仍在提交，请稍后刷新查看运行记录（通常 1 分钟内会出现）')
+      await load()
+    } else {
+      notifyError(errorMessage(cause, '提交失败'))
+    }
   } finally {
     submitting.value = false
   }

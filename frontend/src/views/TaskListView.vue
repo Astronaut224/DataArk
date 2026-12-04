@@ -2,7 +2,8 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getMigration } from '@/api/migration'
-import { confirmDanger, errorMessage, notifyError, notifySuccess } from '@/utils/feedback'
+import { confirmDanger, errorMessage, notifyError, notifyInfo, notifySuccess } from '@/utils/feedback'
+import { isTimeoutError } from '@/api/errors'
 import { deleteTask, cancelRun, listActiveRuns, listCheckpointAlerts, listTasks, stopRun, submitTask, validateStored } from '@/api/task'
 import { listDataSources } from '@/api/datasources'
 import TaskEditDialog from '@/components/TaskEditDialog.vue'
@@ -481,7 +482,13 @@ async function onStart(task: SyncTask) {
     }
     await load()
   } catch (error) {
-    notifyError(errorMessage(error))
+    if (isTimeoutError(error)) {
+      // 超时 ≠ 失败：后端可能已提交成功，只是没在超时时间内返回（现场 2026-12-04）
+      notifyInfo('启动请求超时：后端可能仍在提交，请稍后刷新查看运行记录（通常 1 分钟内会出现）')
+      await load()
+    } else {
+      notifyError(errorMessage(error))
+    }
   } finally {
     submittingId.value = null
   }

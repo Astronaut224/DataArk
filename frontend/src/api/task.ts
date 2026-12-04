@@ -68,11 +68,18 @@ export function getVersion(id: string, version: number): Promise<TaskVersion> {
 
 // ---------------------------------------------------------------- 运行（T006）
 
-/** 提交任务当前版本；可选 savepointPath（等价恢复）。 */
+/**
+ * 提交任务当前版本；可选 savepointPath（等价恢复）。
+ *
+ * <p>超时单独放宽到 60 秒：提交要读源/目标表结构、探测时区、再让 Flink 接受作业，
+ * 现场实测常超过全局 8 秒默认值。用 8 秒会把"已经在后台提交成功"误报成失败
+ * （现场 2026-12-04：红色"请求超时"，过一会任务却正常跑起来了）。
+ */
 export function submitTask(id: string, savepointPath?: string): Promise<RunView> {
   return unwrap(http.post<ApiEnvelope<RunView>>(
     `${BASE}/${encodeURIComponent(id)}/submit`,
     savepointPath ? { savepointPath } : {},
+    { timeout: 60000 },
   ))
 }
 

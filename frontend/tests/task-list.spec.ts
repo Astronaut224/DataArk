@@ -8,6 +8,7 @@ import * as backfillApi from '@/api/backfill'
 import * as reconcileApi from '@/api/reconcile'
 import { listTables, readTableSchema } from '@/api/metadata'
 import { confirmDanger, notifyError, notifyInfo, notifySuccess } from '@/utils/feedback'
+import { ApiError } from '@/api/errors'
 import TaskListView from '@/views/TaskListView.vue'
 import type { DataSource } from '@/types/datasource'
 import type { RunView, SyncTask } from '@/types/task'
@@ -434,6 +435,24 @@ describe('TaskListView 同步任务页', () => {
 
     expect(submitTaskMock).toHaveBeenCalledWith('task_1')
     expect(notifySuccessMock).toHaveBeenCalledWith(expect.stringContaining('已提交'))
+  })
+
+  /**
+   * 现场 2026-12-04：点「启动」超过前端超时时间，界面弹红色"请求超时"，但过一会任务其实起来了。
+   * 超时 ≠ 失败：必须用中性提示 + 引导去看运行记录，否则用户会重复点启动、或以为没启动。
+   */
+  it('启动请求超时：用中性提示而不是红色错误（任务可能已在后台起来）', async () => {
+    submitTaskMock.mockRejectedValue(new ApiError('请求超时：后端服务未在预期时间内响应', 'timeout'))
+    notifyInfoMock.mockClear()
+    notifyErrorMock.mockClear()
+    const wrapper = render()
+    await flushPromises()
+
+    await wrapper.find('[data-test="task-start-task_1"]').trigger('click')
+    await flushPromises()
+
+    expect(notifyInfoMock).toHaveBeenCalledWith(expect.stringContaining('超时'))
+    expect(notifyErrorMock).not.toHaveBeenCalledWith(expect.stringContaining('超时'))
   })
 
   it('已有活跃运行时行内显示运行中，主操作换成「停止」而不是可重复点的「启动」', async () => {

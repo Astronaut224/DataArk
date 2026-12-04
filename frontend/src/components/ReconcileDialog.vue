@@ -13,7 +13,8 @@ import {
 import { createBackfillFromReconcile } from '@/api/backfill'
 import ExtraKeyRepairDialog from './ExtraKeyRepairDialog.vue'
 import { fetchTableBounds } from '@/api/datasources'
-import { errorMessage, notifyError, notifyInfo, notifySuccess } from '@/utils/feedback'
+import { errorMessage, notifyError, notifyInfo, notifySuccess, notifyWarning } from '@/utils/feedback'
+import { csvTimestamp, downloadCsv, toCsv } from '@/utils/csv'
 import {
   RECONCILE_KIND_LABEL,
   RECONCILE_STATUS_LABEL,
@@ -209,6 +210,43 @@ function payloadOf(): ReconcilePayload {
 }
 
 const boundsChecking = ref(false)
+const exporting = ref(false)
+
+/**
+ * 导出「多余键」为 CSV。
+ *
+ * <p>为什么单独再拉一次而不是导出当前表格：表格只是**样本**（默认 100 条），
+ * 而删多余键需要完整清单；这里按后端上限（1000）尽量取全，并在达到上限时明确提示。
+ */
+async function onExportExtraCsv() {
+  if (!current.value) {
+    notifyError('请先执行一次核对')
+    return
+  }
+  exporting.value = true
+  try {
+    const rows = await listReconcileDiffs(current.value.id, 'EXTRA', 1000)
+    if (!Array.isArray(rows) || rows.length === 0) {
+      notifyInfo('这次核对没有多余键，无需导出')
+      return
+    }
+    const csv = toCsv(
+      ['键', '列', '源端', '目标端'],
+      rows.map((row) => [row.keyValue, row.columnName ?? '', row.sourceValue ?? '', row.sinkValue ?? '']),
+    )
+    const table = (current.value.tableName || 'table').replace(/[^\w.-]+/g, '_')
+    downloadCsv(`reconcile-${table}-extra-${csvTimestamp()}.csv`, csv)
+    if (rows.length >= 1000) {
+      notifyWarning(`已导出 1000 行（后端单次上限）；清单可能不全，建议按范围/分片缩小核对后分批导出`)
+    } else {
+      notifySuccess(`已导出 ${rows.length} 个多余键`)
+    }
+  } catch (error) {
+    notifyError(errorMessage(error, '导出失败'))
+  } finally {
+    exporting.value = false
+  }
+}
 
 /**
  * 探测范围边界：后端跑 `SELECT MIN(col), MAX(col)`，回填左闭右开区间。
@@ -653,6 +691,13 @@ async function onKindChange(kind: ReconcileKind | '') {
           <el-radio-button label="FIELD">字段差异</el-radio-button>
         </el-radio-group>
         <span class="hint">样本最多 {{ current.sampleLimit }} 条；计数是完整统计</span>
+        <el-button
+          size="small"
+          :loading="exporting"
+          data-test="reconcile-export-extra"
+          style="margin-left: 8px"
+          @click="onExportExtraCsv"
+        >导出多余键 CSV</el-button>
       </div>
 
       <el-table :data="diffs" size="small" max-height="260" data-test="reconcile-diffs">

@@ -21,6 +21,11 @@ export class ApiError extends Error {
   }
 }
 
+/** 是否为「请求超时」——注意它不等于失败：后端可能仍在继续，需要按"待确认"处理。 */
+export function isTimeoutError(error: unknown): boolean {
+  return toApiError(error).kind === 'timeout'
+}
+
 export function toApiError(error: unknown): ApiError {
   if (error instanceof ApiError) {
     return error
