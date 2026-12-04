@@ -34,6 +34,13 @@ public record MySqlSource(
 
     public MySqlSource {
         jdbcProperties = jdbcProperties == null ? Map.of() : Map.copyOf(jdbcProperties);
+        // 平台内部用大写 NONE 表示「快照不加锁」（DataSourceService#validatedSnapshotLockingMode 的返回值，
+        // 前端开关与接口都按 NONE 比较），而 Debezium 的取值是小写 none。
+        // 归一化必须在这里做一次：否则 TaskSpecValidator 的白名单（小写）会把数据源上的合法开关判成非法配置，
+        // 任务提交直接失败——现场 2026-12-04 整条同步任务因此起不来。
+        snapshotLockingMode = (snapshotLockingMode == null || snapshotLockingMode.isBlank())
+                ? null
+                : snapshotLockingMode.trim().toLowerCase(java.util.Locale.ROOT);
     }
 
     /** 兼容未涉及加锁策略的调用方/测试：默认不输出该选项。 */

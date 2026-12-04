@@ -148,6 +148,23 @@ class FlinkCdcYamlGeneratorTest {
         assertThat(source.has("debezium.snapshot.locking.mode")).isFalse();
     }
 
+    @Test
+    @DisplayName("数据源存的是大写 NONE 时，YAML 仍写 Debezium 的规范小写 none")
+    void normalizesUppercaseSnapshotLockingMode() throws Exception {
+        TaskSpec base = spec(null);
+        MySqlSource original = base.source();
+        MySqlSource unlocked = new MySqlSource(
+                original.hostname(), original.port(), original.database(), original.username(),
+                original.password(), original.tables(), original.serverId(), original.serverTimeZone(),
+                original.jdbcProperties(), " NONE ");
+        TaskSpec spec = new TaskSpec(base.name(), base.parallelism(), base.schemaChangeBehavior(),
+                unlocked, base.sink(), base.routes(), base.transforms());
+
+        JsonNode source = YAML.readTree(FlinkCdcYamlGenerator.generate(spec)).path("source");
+
+        assertThat(source.path("debezium.snapshot.locking.mode").asText()).isEqualTo("none");
+    }
+
     private static TaskSpec spec(List<TableRoute> routes) {
         return new TaskSpec(
                 "demo-sync",

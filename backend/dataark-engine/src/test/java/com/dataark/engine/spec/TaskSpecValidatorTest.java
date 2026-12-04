@@ -44,6 +44,17 @@ class TaskSpecValidatorTest {
     }
 
     @Test
+    @DisplayName("大写 NONE 也必须通过校验（数据源开关存的就是这个规范值，现场 2026-12-04 被判非法）")
+    void acceptsUppercaseNoneSnapshotLockingMode() {
+        // 平台内部用 NONE 表示「快照不加锁」（DataSourceService#validatedSnapshotLockingMode 的返回值），
+        // 而 Debezium 的取值是小写；这里钉住"大小写不同不算非法配置"。
+        assertThatCode(() -> TaskSpecValidator.validate(withLockingMode("NONE")))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> TaskSpecValidator.validate(withLockingMode(" NONE ")))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
     @DisplayName("快照加锁模式只允许 Debezium 支持的值")
     void rejectsUnknownSnapshotLockingMode() {
         assertThat(problemsOf(withLockingMode("no-lock")))
