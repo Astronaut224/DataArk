@@ -50,6 +50,14 @@ const saving = ref(false)
 const testing = ref(false)
 const editingId = ref<string | null>(null)
 const testResult = ref<ConnectionTestResult | null>(null)
+/**
+ * 本次测试结果是否已经写回后端状态。
+ *
+ * <p>弹窗里的「测试连接」有两种语义，界面上必须区分，否则用户会以为列表没刷新是 bug：
+ * 已保存配置（编辑且未改密码）会落库 → 列表要跟着刷新；
+ * 表单里的临时参数（新建 / 改了密码）不落库 → 列表本来就不会变，要明说。
+ */
+const testPersisted = ref(false)
 const testTargetLabel = ref('')
 const testingRowId = ref('')
 const formRef = ref<FormInstance>()
@@ -104,6 +112,7 @@ function openCreate(): void {
   editingId.value = null
   Object.assign(form, emptyForm())
   testResult.value = null
+  testPersisted.value = false
   testTargetLabel.value = ''
   dialogVisible.value = true
 }
@@ -124,6 +133,7 @@ function openEdit(row: DataSource): void {
     snapshotLockingMode: row.snapshotLockingMode ?? '',
   })
   testResult.value = null
+  testPersisted.value = false
   testTargetLabel.value = `${row.name}（${row.host}:${row.port}）`
   dialogVisible.value = true
 }
@@ -211,13 +221,19 @@ async function testInDialog(): Promise<void> {
 
   testing.value = true
   testResult.value = null
+  testPersisted.value = false
   testTargetLabel.value = `${form.host.trim()}:${form.port}`
   try {
-    // 编辑且未改密码时，用已保存的凭据测试，避免要求用户重复输入密码
-    testResult.value =
-      editingId.value && !form.password
-        ? await testStoredDataSource(editingId.value)
-        : await testConnection(buildPayload())
+    if (editingId.value && !form.password) {
+      // 已保存配置（密码在库里）：这次测试会**写回状态与能力**（后端 updateStatus）
+      testResult.value = await testStoredDataSource(editingId.value)
+      testPersisted.value = true
+      // 必须刷新列表：否则"测试通过"但列表还是旧状态，看起来像没生效（现场 2026-12-04 反馈）
+      await reload()
+    } else {
+      // 新建 / 改了密码：用表单里的临时信息试连，**不落库**
+      testResult.value = await testConnection(buildPayload())
+    }
   } catch (error) {
     notifyError(errorMessage(error, '连接测试失败'))
   } finally {
@@ -239,6 +255,7 @@ async function testRow(row: DataSource): Promise<void> {  testingRowId.value = r
   testTargetLabel.value = `${row.name}（${row.host}:${row.port}）`
   try {
     testResult.value = await testStoredDataSource(row.id)
+    testPersisted.value = true
     await reload()
   } catch (error) {
     notifyError(errorMessage(error, '连接测试失败'))
@@ -490,6 +507,10 @@ onMounted(reload)
       </el-form>
 
       <ConnectionTestResultPanel :result="testResult" :target-label="testTargetLabel" />
+      <p v-if="testResult && !testPersisted" class="test-hint" data-test="ds-test-not-persisted">
+        临时测试：本次用的是表单里尚未保存的信息，<b>不会写入列表状态</b>；
+        保存后平台会自动探测并记录（已保存的数据源可直接点行内「调试」写入状态）。
+      </p>
 
       <template #footer>
         <div class="dialog-footer">
@@ -603,6 +624,14 @@ onMounted(reload)
 .field-hint {
   margin-left: 10px;
   font-size: var(--da-font-sm);
+  color: var(--da-text-muted);
+}
+
+/* 「临时测试不写状态」的说明：必须看起来是提示，不是错误 */
+.test-hint {
+  margin: 8px 0 0;
+  font-size: var(--da-font-sm);
+  line-height: 1.5;
   color: var(--da-text-muted);
 }
 

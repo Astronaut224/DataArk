@@ -195,6 +195,45 @@ describe('DataSourceListView', () => {
     expect(wrapper.text()).toContain('连接测试通过')
   })
 
+  it('弹窗内测试已保存的数据源：结果会写回状态，列表必须跟着刷新', async () => {
+    listMock.mockResolvedValue([row()])
+    testStoredMock.mockResolvedValue(successfulTest())
+    const wrapper = render()
+    await flushPromises()
+
+    await wrapper.get('[data-test="ds-row-edit"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-test="ds-dialog-test"]').trigger('click')
+    await flushPromises()
+
+    expect(testStoredMock).toHaveBeenCalledWith('ds_1')
+    // 初次加载 + 测试后刷新：否则"测试通过"但列表仍是旧状态（现场 2026-12-04 反馈）
+    expect(listMock).toHaveBeenCalledTimes(2)
+    // 已落库的测试不该再提示"不写入列表状态"
+    expect(wrapper.find('[data-test="ds-test-not-persisted"]').exists()).toBe(false)
+  })
+
+  it('新建弹窗内测试：只是临时试连，不写状态，并明说不写入列表', async () => {
+    const wrapper = render()
+    await flushPromises()
+    await openCreate(wrapper)
+    await fill(wrapper, {
+      '[data-test="ds-name"]': '新库',
+      '[data-test="ds-host"]': '10.0.0.5',
+      '[data-test="ds-username"]': 'reader',
+      '[data-test="ds-password"]': 'S3cret!',
+    })
+
+    await wrapper.get('[data-test="ds-dialog-test"]').trigger('click')
+    await flushPromises()
+
+    expect(testInlineMock).toHaveBeenCalledTimes(1)
+    expect(testStoredMock).not.toHaveBeenCalled()
+    // 只有初次加载：临时测试不落库，也就不该刷新列表
+    expect(listMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-test="ds-test-not-persisted"]').exists()).toBe(true)
+  })
+
   it('删除需二次确认：取消则不调用接口，确认后删除并刷新', async () => {
     listMock.mockResolvedValue([row()])
     const wrapper = render()
