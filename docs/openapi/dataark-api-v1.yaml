@@ -1992,8 +1992,12 @@ paths:
         依据一次已完成的核重复核「当前多余键」，把键集合与删除前快照落库，返回 `PENDING`。
         必须显式传 `acknowledgeDestructive=true` 与 `reason`（审计要回答「为什么删」）。
 
+        这是一次**两侧全表重扫**（核对只存抽样差异），大表要几十秒到几分钟。
+        **幂等**：同一 `reconcileJobId` 重复提交返回已有的 `PENDING` 计划（`200`），
+        不重新复核、不会多出记录（并发重复提交由部分唯一索引兜底，不会 500）。
+
         拒绝条件（409）：核对未成功 / 核对被截断（未完整）/ 核对无多余键 / 复核扫描触顶 /
-        复核已无多余键 / 键不是整数（非整数主键的转义规则见 B28）/ 已有待确认的修复。
+        复核已无多余键 / 键不是整数（非整数主键的转义规则见 B28）/ 已有**别的核对作业**发起的待确认修复。
       requestBody:
         required: true
         content:
@@ -2003,6 +2007,12 @@ paths:
       responses:
         '201':
           description: 已创建（status=PENDING，尚无删除）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepairEnvelope'
+        '200':
+          description: 已存在同一核对作业的待确认计划，按幂等重试返回该计划（未重新复核）
           content:
             application/json:
               schema:

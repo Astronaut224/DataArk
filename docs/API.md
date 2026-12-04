@@ -855,7 +855,7 @@ curl -s -H "Authorization: Bearer $T" $API/switchovers/$SW | jq '.data|{status,m
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/v1/tasks/{id}/repairs` | 创建计划（**一行都不删**；body 需 `reconcileJobId` + `reason` + `acknowledgeDestructive:true`） |
+| POST | `/api/v1/tasks/{id}/repairs` | 创建计划（**一行都不删**；body 需 `reconcileJobId` + `reason` + `acknowledgeDestructive:true`）。`201`=新建，`200`=复用同一核对作业已有的待确认计划（幂等重试） |
 | GET | `/api/v1/tasks/{id}/repairs` | 该任务的修复记录 |
 | GET | `/api/v1/repairs/{id}` | 单条修复（含快照样本、跳过数） |
 | POST | `/api/v1/repairs/{id}/confirm` | 确认并执行删除（**执行前再复核一次**） |
@@ -876,7 +876,13 @@ curl -s -H "Authorization: Bearer $T" $API/switchovers/$SW | jq '.data|{status,m
    自动回滚是反向写入，会带回序覆盖问题（ADR-0013/0014），所以文案始终写"不可自动回滚"。
 
 **拒绝条件（409）**：核对未成功完成 / 核对 `truncated=1`（未完整核对）/ 核对无多余键 /
-复核扫描触顶 / 复核已无多余键 / 键不是整数（B28 未关闭）/ 已有待确认的修复。
+复核扫描触顶 / 复核已无多余键 / 键不是整数（B28 未关闭）/ 已有**别的核对作业**发起的待确认修复。
+
+**幂等与耗时**（0.2.8 起）：建计划要重新扫两侧全表，大表几十秒到几分钟。同一 `reconcileJobId`
+重复提交**不是冲突**——返回已有的那份 `PENDING` 计划（`200`，不重新复核、不多出记录）；
+只有「已有另一份基于别的核对的待确认计划」才回 409，错误消息里带 `repairId` 与 `reconcileJobId`，
+便于直接 `GET /api/v1/tasks/{id}/repairs` 找到并 `cancel` 它。
+并发重复提交由 `sync_repair_job` 的部分唯一索引兜底，不会 500。
 
 ```bash
 # 1) 建计划（不删；看清要删哪些键）
@@ -894,7 +900,8 @@ curl -s -X POST -H "Authorization: Bearer $T" $API/repairs/$REP/confirm \
 
 > **未验证**：真实 Doris 上的 DELETE 语法与影响行数语义从未实测（本机无集群）。
 > **已知限制**：仅整数主键；单次上限 1000 键；分块非原子（失败会留下"删了一部分"的事实，
-> `deletedRows` 如实记录）；无自动回滚与自动重试；**界面入口未做**（当前用 API）。
+> `deletedRows` 如实记录）；无自动回滚与自动重试。界面入口在核对结果页的「修复多余键（删除）」，
+> 打开时会自动载入该任务已有的待确认计划（超时后不必重新生成）。
 
 ### 11.0 分片核对（B21，ADR-0023）
 
