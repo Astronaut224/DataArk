@@ -605,6 +605,11 @@ describe('TaskListView 同步任务页', () => {
    * 这条用例就是那次修复的回归保护：有活跃 run 时轮询，收敛后停止轮询。
    */
   it('B09：运行弹窗在存在活跃 run 时轮询刷新，状态收敛后停止轮询', async () => {
+    // 轮询间隔带 ±15% 抖动（useAutoRefresh 的设计：多标签页不要同相位打后端），
+    // 3s 的正常间隔实际落在 2550~3450ms。若只推进 3100ms，约 39% 的概率"还没到点"，
+    // 用例就变成了概率测试（本机实测 10 次失败 4 次，CI 上同样偶发失败）。
+    // 这里把抖动基准钉在 0.5（区间正中），使间隔精确为 3000ms，断言才是确定的。
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.5)
     vi.useFakeTimers()
     try {
       // 显式标注类型：不标注时 status/trigger 会被推宽成 string，mock 不接受
@@ -646,6 +651,7 @@ describe('TaskListView 同步任务页', () => {
       expect(listRunsMock.mock.calls.length).toBe(afterStopped)
     } finally {
       vi.useRealTimers()
+      randomSpy.mockRestore()
     }
   })
 
