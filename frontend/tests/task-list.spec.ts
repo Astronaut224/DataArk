@@ -1140,6 +1140,61 @@ describe('TaskListView 同步任务页', () => {
   })
 
 
+  /**
+   * 2026-12-04 现场：核对弹窗把 rangeMode 写死成 TIME，用户按 id 填整数区间被
+   * "开始时间格式必须是 ISO" 拦下——而后端本来就支持 KEY 模式，只是界面没暴露。
+   *
+   * 这条用例守住两件事：① 界面有「分片方式」可选；② 主键区间提交的是 rangeMode=KEY，
+   * 整数起止原样传后端（不能再被 ISO 校验拦）。
+   */
+  it('数据核对：分片方式支持主键区间（整数范围），不再被时间格式拦住', async () => {
+    createReconcileMock.mockResolvedValue({
+      id: 'rec_key', taskId: 'task_1', taskName: '订单同步', taskVersion: 1,
+      tableName: 'orders', sinkTable: 'ods.orders', keyColumns: ['id'],
+      status: 'RUNNING', sourceRows: 0, sinkRows: 0, sourceKeys: 0, sinkKeys: 0,
+      missingKeys: 0, extraKeys: 0, fieldDiffs: 0, truncated: false, sequenceProtected: false,
+      message: '执行中', maxKeys: 260000, sampleLimit: 100,
+      createdAt: '2026-12-04T00:00:00Z', updatedAt: '2026-12-04T00:00:00Z',
+    } as never)
+    startReconcileMock.mockResolvedValue({
+      id: 'rec_key', taskId: 'task_1', taskName: '订单同步', taskVersion: 1,
+      tableName: 'orders', sinkTable: 'ods.orders', keyColumns: ['id'],
+      status: 'SUCCEEDED', sourceRows: 3, sinkRows: 3, sourceKeys: 3, sinkKeys: 3,
+      missingKeys: 0, extraKeys: 0, fieldDiffs: 0, truncated: false, sequenceProtected: false,
+      message: '未发现差异', maxKeys: 260000, sampleLimit: 100,
+      createdAt: '2026-12-04T00:00:00Z', updatedAt: '2026-12-04T00:00:00Z',
+    } as never)
+    listReconcileDiffsMock.mockResolvedValue([] as never)
+
+    const wrapper = render()
+    await flushPromises()
+    await openMore(wrapper, 'task_1')
+    await wrapper.find('[data-test="task-reconcile-task_1"]').trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.findComponent({ name: 'ReconcileDialog' })
+    expect(dialog.find('[data-test="reconcile-range-mode"]').exists()).toBe(true)
+
+    // 主键区间 + 4 分片 + 整数起止：这正是之前报 "必须是 ISO" 的输入
+    // 注意：Element Plus 的 el-input 把透传属性挂在内部 <input> 上（data-test 即 input），
+    // 而 el-input-number 挂在根 div 上（需要再找内层 input）。
+    await dialog.find('[data-test="reconcile-range-column"]').setValue('id')
+    await dialog.find('[data-test="reconcile-range-start"]').setValue('1')
+    await dialog.find('[data-test="reconcile-range-end"]').setValue('100')
+    await dialog.find('[data-test="reconcile-shards"] input').setValue('4')
+    await flushPromises()
+    await dialog.find('[data-test="reconcile-create"]').trigger('click')
+    await flushPromises()
+
+    expect(createReconcileMock).toHaveBeenCalledWith('task_1', expect.objectContaining({
+      rangeMode: 'KEY',
+      rangeColumn: 'id',
+      rangeStart: '1',
+      rangeEnd: '100',
+      shards: 4,
+    }))
+  })
+
   it('B20：核对发现缺失键时可一键按差异键补数，并展示覆盖说明', async () => {
     const base = {
       id: 'rec_9', taskId: 'task_1', taskName: '订单同步', taskVersion: 1,

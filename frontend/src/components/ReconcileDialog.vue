@@ -45,7 +45,7 @@ const form = ref<ReconcilePayload>({
   tableName: '',
   keyColumns: ['id'],
   comparedColumns: undefined,
-  rangeMode: 'TIME',
+  rangeMode: 'KEY',
   rangeColumn: '',
   rangeStart: '',
   rangeEnd: '',
@@ -234,6 +234,13 @@ async function onProbeBounds() {
     }
     form.value.rangeStart = bounds.suggestedStart
     form.value.rangeEnd = bounds.suggestedEnd
+    // 探测结果本身就是按列类型算的：整数列给整数、时间列给 ISO。
+    // 顺手把「分片方式」切到匹配的模式，避免"填了 id 却按时间校验"这类来回试错。
+    if (bounds.kind === 'NUMBER') {
+      form.value.rangeMode = 'KEY'
+    } else if (bounds.kind === 'TIME') {
+      form.value.rangeMode = 'TIME'
+    }
     notifySuccess(`已填充范围：${bounds.suggestedStart} → ${bounds.suggestedEnd}（不含）`)
   } catch (error) {
     notifyError(errorMessage(error, '探测边界失败'))
@@ -253,6 +260,25 @@ async function onCreateAndRun() {
   const payload = payloadOf()
   if (!payload.keyColumns.length) {
     notifyError('组合键不能为空')
+    return
+  }
+  // 按「分片方式」做前置校验：让用户在点之前就知道缺什么，而不是等后端 400
+  const mode = form.value.rangeMode ?? 'KEY'
+  const shards = form.value.shards ?? 1
+  const rangeColumn = (form.value.rangeColumn ?? '').trim()
+  const start = (form.value.rangeStart ?? '').trim()
+  const end = (form.value.rangeEnd ?? '').trim()
+  if (shards > 1 && !rangeColumn) {
+    notifyError('多分片核对必须填写范围列（如 id）：平台要用它把表切成互不重叠的区间；'
+      + '只想整表比对就把分片数改成 1')
+    return
+  }
+  if (mode === 'TIME' && rangeColumn && (!start || !end)) {
+    notifyError('时间区间分片必须同时填写起止，且用 ISO 格式（如 2026-01-01T00:00:00）')
+    return
+  }
+  if (mode === 'KEY' && !!start !== !!end) {
+    notifyError('主键区间要么起止都填，要么都留空（留空时平台按两侧极值自动推导）；只填一个会被忽略')
     return
   }
   busy.value = true
@@ -411,10 +437,32 @@ async function onKindChange(kind: ReconcileKind | '') {
         />
         <span class="hint">必须是目标列名，且在下面的比对列里</span>
       </el-form-item>
+      <el-form-item label="分片方式">
+        <el-radio-group v-model="form.rangeMode" data-test="reconcile-range-mode">
+          <el-radio-button label="KEY">主键区间</el-radio-button>
+          <el-radio-button label="TIME">时间区间</el-radio-button>
+        </el-radio-group>
+        <span class="hint">多分片时决定按什么切表；单片核对不需要范围</span>
+      </el-form-item>
       <el-form-item label="范围（可选）">
-        <el-input v-model="form.rangeColumn" placeholder="列名，如 created_at" style="width: 160px" data-test="reconcile-range-column" />
-        <el-input v-model="form.rangeStart" placeholder="起（含）" style="width: 190px; margin-left: 8px" data-test="reconcile-range-start" />
-        <el-input v-model="form.rangeEnd" placeholder="止（不含）" style="width: 190px; margin-left: 8px" data-test="reconcile-range-end" />
+        <el-input
+          v-model="form.rangeColumn"
+          :placeholder="(form.rangeMode ?? 'KEY') === 'KEY' ? '整数列，如 id' : '时间列，如 create_date'"
+          style="width: 160px"
+          data-test="reconcile-range-column"
+        />
+        <el-input
+          v-model="form.rangeStart"
+          :placeholder="(form.rangeMode ?? 'KEY') === 'KEY' ? '起（含），整数' : '起（含），如 2026-01-01T00:00:00'"
+          style="width: 190px; margin-left: 8px"
+          data-test="reconcile-range-start"
+        />
+        <el-input
+          v-model="form.rangeEnd"
+          :placeholder="(form.rangeMode ?? 'KEY') === 'KEY' ? '止（不含），整数' : '止（不含），如 2026-02-01T00:00:00'"
+          style="width: 190px; margin-left: 8px"
+          data-test="reconcile-range-end"
+        />
         <el-button
           size="small"
           :loading="boundsChecking"
@@ -422,7 +470,11 @@ async function onKindChange(kind: ReconcileKind | '') {
           style="margin-left: 8px"
           @click="onProbeBounds"
         >探测边界</el-button>
-        <span class="hint">用于「按月/日」核对；时间用 ISO 格式</span>
+        <span class="hint">
+          {{ (form.rangeMode ?? 'KEY') === 'KEY'
+            ? '整数列，左闭右开；起止都留空时平台按两侧极值自动推导'
+            : '时间列用 ISO 格式，左闭右开；时间区间必须显式填起止' }}
+        </span>
       </el-form-item>
       <el-form-item label="扫描上限">
         <el-input-number v-model="form.maxKeys" :min="1" :max="500000" :step="10000" data-test="reconcile-max-keys" />
