@@ -39,6 +39,11 @@ public record TaskSpec(
         transforms = transforms == null ? List.of() : List.copyOf(transforms);
     }
 
+    /** 替换 transform 列表（其余不变）；用于省略冗余投影，见 {@link TableTransforms}。 */
+    public TaskSpec withTransforms(List<TableTransform> transforms) {
+        return new TaskSpec(name, parallelism, schemaChangeBehavior, source, sink, routes, transforms);
+    }
+
     @Override
     public String toString() {
         return "TaskSpec[name=" + name + ", parallelism=" + parallelism

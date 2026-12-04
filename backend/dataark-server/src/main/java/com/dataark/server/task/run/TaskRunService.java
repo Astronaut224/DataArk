@@ -4,15 +4,17 @@ import com.dataark.engine.pipeline.FlinkCdcYamlGenerator;
 import com.dataark.engine.spec.TaskSpec;
 import com.dataark.engine.spec.TaskSpecException;
 import com.dataark.engine.spec.TaskSpecValidator;
+import com.dataark.engine.spec.TableTransform;
+import com.dataark.engine.spec.TableTransforms;
 import com.dataark.server.common.api.ApiException;
 import com.dataark.server.common.audit.AuditLogRepository;
 import com.dataark.server.backfill.BackfillJobRecord;
 import com.dataark.server.backfill.BackfillRepository;
 import com.dataark.server.config.EngineProperties;
 import com.dataark.server.engine.EngineSettings;
+import com.dataark.server.metadata.ColumnInfo;
 import com.dataark.server.metadata.MetadataService;
-import com.dataark.server.metadata.TableSchema;
-import com.dataark.server.engine.EngineSettingsService;
+import com.dataark.server.metadata.TableSchema;import com.dataark.server.engine.EngineSettingsService;
 import com.dataark.server.datasource.DataSourceRecord;
 import com.dataark.server.datasource.DataSourceRepository;
 import com.dataark.server.datasource.SourceTimeZones;
@@ -39,8 +41,10 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.Locale;
 import java.util.UUID;
@@ -1033,15 +1037,66 @@ public class TaskRunService {
         String sourcePassword = secretCipher.decrypt(source.id(), sourceSecret);
         String sinkPassword = secretCipher.decrypt(sink.id(), sinkSecret);
 
-        TaskSpec spec = assembler.assemble(
-                taskName, serverId, document, source, sink, sourcePassword, sinkPassword,
-                resolveSourceTimeZone(source, sourcePassword));
+        TaskSpec spec = pruneRedundantTransforms(
+                assembler.assemble(
+                        taskName, serverId, document, source, sink, sourcePassword, sinkPassword,
+                        resolveSourceTimeZone(source, sourcePassword)),
+                source, sourcePassword);
         try {
             TaskSpecValidator.validate(spec);
         } catch (TaskSpecException e) {
             throw ApiException.conflict("配置校验未通过：" + String.join("；", e.problems()));
         }
         return spec;
+    }
+
+    /**
+     * 省略「全列直通」表的 projection。
+     *
+     * <p>为什么必须这么做：Flink CDC 3.7 把 {@code transform.projection} 交给 Calcite 校验，
+     * 且 {@code TransformParser} 里 {@code SqlParser.Config.withCaseSensitive(true)}
+     * （实测字节码 {@code iconst_1}）。于是**混合大小写列名**（如 {@code plan_finish_Time}）
+     * 在源库不允许改名时必然失败：
+     *
+     * <pre>
+     * CalciteContextException: Column 'plan_finish_Time' not found in any table
+     * </pre>
+     *
+     * <p>而「选全部列 + 不改名」时 projection 本身就是冗余的：不写它，Flink CDC 直接透传
+     * 源表 schema，不经过任何 SQL 解析。语义完全等价，且不影响部分列/改名场景（那些仍保留投影）。
+     *
+     * <p>读不到源表结构时**保持原样**（宁可维持旧行为，也不猜着删）。
+     */
+    private TaskSpec pruneRedundantTransforms(
+            TaskSpec spec, DataSourceRecord source, String sourcePassword) {
+        if (spec.transforms().isEmpty()) {
+            return spec;
+        }
+        Map<String, List<String>> columnsByTable = new HashMap<>();
+        List<TableTransform> kept = new ArrayList<>();
+        for (TableTransform transform : spec.transforms()) {
+            List<String> sourceColumns = columnsByTable.computeIfAbsent(transform.sourceTable(), table -> {
+                try {
+                    TableSchema schema = metadataService.readTableFor(
+                            source, sourcePassword, bareTableName(table));
+                    if (schema == null || schema.columns() == null) {
+                        return List.of();
+                    }
+                    return schema.columns().stream().map(ColumnInfo::name).toList();
+                } catch (RuntimeException e) {
+                    log.warn("读取源表结构失败，保留 projection：{}（{}）", table, safeMessage(e));
+                    return List.of();
+                }
+            });
+            if (!sourceColumns.isEmpty()
+                    && TableTransforms.isIdentityAndComplete(transform.columns(), sourceColumns)) {
+                log.info("表 {} 为全列直通，省略 transform.projection（避免 Flink CDC 的大小写校验）",
+                        transform.sourceTable());
+            } else {
+                kept.add(transform);
+            }
+        }
+        return kept.size() == spec.transforms().size() ? spec : spec.withTransforms(kept);
     }
 
     /**
