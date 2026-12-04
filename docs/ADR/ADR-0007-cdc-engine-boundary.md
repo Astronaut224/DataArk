@@ -84,8 +84,16 @@ T004 需要把「用户配置的同步任务」变成 Flink CDC 3.7 能执行的
 3. **`server-time-zone` 必须与源 MySQL 服务器一致**：源库为 UTC 而配置 `Asia/Shanghai` 时，
    CDC 直接拒绝：`The MySQL server has a timezone offset (0 seconds ahead of UTC) which does not match
    the configured timezone`。该值应从数据源探测结果推导，不能沿用浏览器/服务器本地时区。
-4. **MySQL 8.4 不可作为 CDC 3.7 源库**：8.4 移除了 `SHOW MASTER STATUS`
-   （改为 `SHOW BINARY LOG STATUS`），Debezium 仍执行旧语句而失败。PoC 必须固定 MySQL 8.0.x。
+4. ~~**MySQL 8.4 不可作为 CDC 3.7 源库**~~：**该结论已作废（2026-12-04 实测推翻）**。
+   原判断说 8.4 移除了 `SHOW MASTER STATUS`（改为 `SHOW BINARY LOG STATUS`）导致 Debezium 失败；
+   实测连接器会先探新语句、失败才回落，8.4 上走新语法。后续又误判为 `binlog_format` 被移除，
+   同样不成立——8.4.5 里该变量仍在（值为 ROW）。
+   **实测结论：MySQL 8.4.5 + 本连接器可正常跑 CDC**（快照与增量均通过），详见 ADR-0056。
+   教训：不要用手册推断替代实测。
+   > **2026-12-04 修正（第二次）**：本条判断**已完全推翻**。第一次修正说原因是
+   > `binlog_format` 被移除——不对，8.4.5 实测该变量仍在（值为 ROW）。真实的端到端结论是：
+   > **MySQL 8.4.5 + 本连接器可以正常跑 CDC**（快照与增量均通过）。详见 ADR-0056。
+   > 教训：不要用手册推断替代实测。
 5. **源库账号需要 CDC 权限**：至少 `SELECT, RELOAD, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT`，
    否则报 `Access denied; you need (at least one of) the SUPER, REPLICATION CLIENT privilege(s)`。
 6. **`--use-mini-cluster` 会触发 Doris 连接器类重复加载**：

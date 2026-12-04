@@ -199,12 +199,17 @@ docker compose -f deploy/compose/compose.dev.yml down --rmi local   # 同时删�
 
 | 组件 | 约束 | 原因 |
 |---|---|---|
-| MySQL 源 | **必须 8.0.x，不能用 8.4** | 8.4 移除了 `SHOW MASTER STATUS`，Debezium 仍用它 |
-| MySQL 账号 | `SELECT, RELOAD, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT` | 否则读不到 binlog 位点 |
+| MySQL 源 | **8.0.x 与 8.4.x 均支持**；8.4.5 已实测（快照+增量） | 8.4 早期文档说移除了 `SHOW MASTER STATUS` / `binlog_format`，实测均不影响：连接器会先探 `SHOW BINARY LOG STATUS`，`binlog_format` 在 8.4.5 仍然存在（见 ADR-0056） |
+| MySQL 账号 | `SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT`；另需 `RELOAD`（或动态权限 `FLUSH_TABLES`）**仅当快照加锁** | 否则读不到 binlog 位点 |
 | MySQL 参数 | `--log-bin --binlog-format=ROW --binlog-row-image=FULL --server-id=N` | 全量+增量必需 |
 | `server-time-zone` | 必须等于**源库服务器**时区（容器通常是 `UTC`） | 不一致时 CDC 直接拒绝 |
 | 驱动 | `mysql-connector-j` 需 `--jar` 随作业分发 | 否则 TM 侧 `ClassNotFoundException` |
 | 提交方式 | `-t remote` 提交到独立集群；**不要**用 `--use-mini-cluster` | mini-cluster 下 Doris 连接器类重复加载 |
+
+> **DBA 只卡 RELOAD 时**：在数据源上打开「快照加锁 → 不加锁（免 RELOAD）」，
+> 平台会生成 `debezium.snapshot.locking.mode: none`，此时不再需要 `RELOAD`/`FLUSH_TABLES`
+> （代价：初始快照不保证时间点一致，见 ADR-0055）。
+> 数据源页面的「测试连接」会逐条列出缺哪个权限、binlog 哪项不合格、要不要重启，并给出可执行的 GRANT 语句。
 
 ### 6.5.2 本地 PoC 栈
 
@@ -218,8 +223,10 @@ docker run -d --name poc-tm --network dataark-poc   -e JOB_MANAGER_RPC_ADDRESS=p
 # MySQL 8.0 源库（binlog ROW + FULL）
 docker run -d --name poc-mysql --network dataark-poc   -e MYSQL_ROOT_PASSWORD=... -e MYSQL_DATABASE=dataark_src   -e MYSQL_USER=dataark -e MYSQL_PASSWORD=... mysql:8.0   --server-id=1 --log-bin=mysql-bin --binlog-format=ROW --binlog-row-image=FULL
 
-# 源库授权（必须）
-# GRANT SELECT, RELOAD, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'dataark'@'%';
+# 源库授权（必须）：
+# GRANT SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'dataark'@'%';
+# 快照需要全局读锁时再加：GRANT RELOAD ON *.* TO 'dataark'@'%';  -- 或动态权限 FLUSH_TABLES
+# DBA 不给 RELOAD：在数据源上打开「快照不加锁」即可（见 §6.5.1 与 ADR-0055）
 
 # Flink CDC 3.7 CLI（$CDC_HOME，lib/ 需含 mysql/doris pipeline connector 与 mysql-connector-j）
 $CDC_HOME/bin/flink-cdc.sh /work/pipeline.yaml --flink-home /opt/flink   -t remote -Djobmanager.rpc.address=poc-jm -Drest.address=poc-jm -Drest.port=8081   --jar $CDC_HOME/lib/mysql-connector-j-8.4.0.jar
@@ -460,12 +467,50 @@ docker compose --profile cdc up -d --force-recreate flink-jobmanager
 
 | 说明里出现 | 处置 |
 |---|---|
-| `Access denied ... REPLICATION CLIENT` | 源库账号补权限：`GRANT SELECT, RELOAD, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO ...` |
+| `Access denied ... REPLICATION CLIENT` | 源库账号补权限：`GRANT SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO ...`（页面「测试连接」会自动列出缺失项与语句） |
 | `Cannot read the binlog filename and position` | 同上（多为缺权限或 `log_bin=OFF`） |
+| `Access denied ... RELOAD` | 给 `RELOAD` 或动态权限 `FLUSH_TABLES`；DBA 都不给时在数据源上打开「快照不加锁」 |
 | `server has a timezone offset ... does not match` | 数据源填「服务器时区 = GMT+08:00」 |
 | `Table ... doesn't exist` | 目标表没建，或表名/库名配错 |
 
 > 附加观察：`flinkState` 只在作业活跃时有值；进入终态后清空（避免历史记录误导）。
+
+### 6.6.10 混合大小写列名（`plan_finish_Time` 这类）
+
+**现象**：作业一启动就 `RESTARTING`，JobManager 里反复出现
+
+```
+CalciteContextException: Column 'plan_finish_Time' not found in any table
+Suppressed: Referenced column plan_finish_Time is not present in original table.
+```
+
+**原因**：Flink CDC 3.7 把 `transform.projection` 交给 Calcite 校验，且 `TransformParser`
+显式设了 `SqlParser.Config.withCaseSensitive(true)`（实测字节码 `iconst_1`）。
+所以列名**大小写必须逐字一致**；混合大小写的列名在源库不允许改名时就会卡死在这里。
+注意：这不是 Doris 缺列（`information_schema` 两侧 `HEX(COLUMN_NAME)` 往往是相同的），
+也不是权限问题。
+
+**平台侧的处理（0.2.2 起）**：当某张表是「全列直通 + 不改名」时，平台**不再生成
+`transform.projection`** —— Flink CDC 直接透传源表 schema，不经过任何 SQL 解析，问题消失。
+只有「部分列」或「列改名」才保留 projection。
+
+> **验证状态（按 AGENTS.md 铁律如实标注）**：
+> - **已验证**：Flink CDC 3.7 的 `TransformParser` 反编译可见 `SqlParser$Config.withCaseSensitive` 调用；
+>   现场真实报错 `Column 'plan_finish_Time' not found in any table`，且两侧 `HEX(COLUMN_NAME)` 相同；
+>   「全列直通省略投影」的判定逻辑有 6 个单测覆盖；含该修复的全量构建 652 用例通过。
+> - **未验证**：该修复在**现场集群**的实际效果（需部署 0.2.2 后启动作业确认）。
+>   若仍报同一错误，多半是映射列顺序与源表不一致，见下方自检表。
+
+**自检**：
+
+| 你的配置 | 是否受影响 |
+|---|---|
+| 选全部列、不改名 | 不受影响（自动省略投影） |
+| 只选部分列（含混合大小写列） | 仍可能报错 → 先取消该列，或等 Flink CDC 修复 |
+| 列改名（含混合大小写） | 同上 |
+
+排查时先看异常栈里有没有 `TransformParser`/`PostTransformOperator`：
+有 → 就是这个问题；没有 → 看是不是 Doris 缺列或权限。
 
 ## 6.7 历史补数使用与验证
 
@@ -894,7 +939,10 @@ bash deploy/scripts/loop-stack.sh down --purge    # 停并删数据卷
 3. **平台镜像必须有 bash**：仓库生产镜像（`deploy/docker/server`）是 alpine + jlink 精简运行时，
    没有 bash，执行不了 `flink-cdc.sh`；本栈用 `deploy/docker/loop-server/Dockerfile`
    （temurin:21-jre + 从 flink 镜像拷 `/opt/flink`）。
-4. **MySQL 必须是 8.0**：8.4 移除了 `SHOW MASTER STATUS`，Debezium 拿不到位点（§6.5.1）。
+4. **MySQL 版本**：8.0.x 与 8.4.x 都可跑 CDC（8.4.5 已实测，见 ADR-0056）。
+   本栈的 `mysql:8.0` 只是"够用且镜像小"的选择，不是硬性要求。
+   > **2026-12-04 修正**：此前这里写过"8.4 拿不到位点"，**是错的**——连接器会先探
+   > `SHOW BINARY LOG STATUS` 并自动回落，8.4 上走新语法。
 
 ### 6.16.3 端口与账号（默认值）
 

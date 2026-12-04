@@ -131,8 +131,8 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 
 | 范围 | 数量 | 说明 |
 |---|---|---|
-| 后端 | 612 | server 537 + engine 40 + migrator 35 |
-| 前端 | 238（25 个文件） | Vitest 组件与工具函数用例 |
+| 后端 | 641 | server 562 + engine 44 + migrator 35 |
+| 前端 | 243（25 个文件） | Vitest 组件与工具函数用例 |
 | 浏览器 E2E | 8 条断言 | 真实浏览器 + 真实后端 + 假引擎（不证明真实同步） |
 | 鉴权冒烟 | 30 项断言 | 真实进程 |
 | 真实 MySQL→Doris E2E | 83 项断言 | 需 Doris 环境 |
@@ -141,11 +141,14 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 
 ## 4. 质量门禁与验证证据
 
+> **结论口径**：任何"能不能跑/兼容不兼容"的结论都按 **已验证 / 未验证 / 推断** 三级表述，
+> 规则见 [AGENTS.md](../AGENTS.md)「铁律：结论必须来自实测」——手册推断不能代替实测。
+
 | 检查 | 命令 | 结果 |
 |---|---|---|
-| 后端测试 + 打包 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS，`Tests run: 612, Failures: 0` |
+| 后端测试 + 打包 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS，`Tests run: 641, Failures: 0` |
 | 前端类型检查 | `cd frontend && pnpm typecheck` | 通过（无错误输出） |
-| 前端单元测试 | `cd frontend && pnpm test` | 25 个文件 / 239 个用例通过 |
+| 前端单元测试 | `cd frontend && pnpm test` | 25 个文件 / 243 个用例通过 |
 | 前端生产构建 | `cd frontend && pnpm build` | 通过 |
 | 浏览器 E2E | `bash tests/e2e-browser/run.sh` | 登录→启动→RUNNING→停止→STOPPED + 截图（需 Docker） |
 | 鉴权冒烟 | `bash tests/auth-smoke/run.sh` | 30 项断言 |
@@ -215,6 +218,140 @@ L2 未完成时，对外只能说"已按 L1 验证平台侧能力"，不得给�
 | P2 | 体验与工程化小项 | 见附录 A 台账（B13/B15/B17/B19/B26/B28/B30–B36/B38–B40 等） |
 
 ## 7. 变更记录
+
+### 2026-12-04 MySQL 8.4 实测闭环：可以跑 CDC，此前的"不支持"判断作废
+
+**这是今天关于 8.4 的最终结论，覆盖同日下面两条记录。**
+
+用 MySQL **8.4.5**（Windows 归档包，端口 13307，`--log-bin --binlog-row-image=FULL --server-id=2`）
++ **官方未打补丁**的 `flink-cdc 3.7.0-1.20`（mysql source → values sink，`-t local`）实测：
+
+| 检查项 | 结果 |
+|---|---|
+| `SHOW GLOBAL VARIABLES LIKE 'binlog_format'` | **`binlog_format = ROW`（变量仍然存在，没被移除）** |
+| 连接器启动五个校验（version/binlogFormat/rowImage/rowValueOptions/timeZone） | 全部通过 |
+| 全量快照 | 通过（`DataChangeEvent after=[1,10.00]`、`after=[2,20.00]`） |
+| 增量 | 通过（作业运行中 `INSERT (3,33.33)`，秒级捕获） |
+| binlog 位点 | `Connected ... at binlog.000001/1681 (sid:5601)` |
+
+结论与改动：
+
+- **MySQL 8.0.x 与 8.4.x 都支持**，8.4 不需要补丁、不需要 DBA 降版本；
+- 删掉按版本的判定类（`MysqlSourceVersions` 及其测试）：它会把 8.4 误报为"CDC 不可用"，
+  正是"把版本限制太死"的那个问题。判据改回**源库实际能力**：
+  `binlog_format` 读得到且为 ROW 就通过；不是 ROW 就阻断并给 `SET GLOBAL` 语句；
+  真的读不到这个变量才阻断，并给"升级连接器 / 本地补丁"两条出路；一个变量都读不到判 `UNKNOWN`。
+- `deploy/patches/mysql84/` 曾作为"变量真被移除"时的逃生舱实现过，**已于同日按要求删除**
+  （8.4.5 不需要，仓库不留厂商包分叉）；将来真要自救再按需重建；
+- 文档全面纠正：`ADR-0056`（重写，含两次误判的过程）、`ADR-0007` 第 4 条（作废）、
+  `ADR-0055`、`RUNBOOK` §6.5.1/§6.16.2、`DEPLOY-CROSS-NET` §9.6、`API.md`。
+
+> 教训：这一轮先按 MySQL 手册认定"8.4 移除了 `binlog_format`"，又据此反编译"证明"连接器会崩，
+> 推理自洽但前提是错的。**手册推断不能代替实测**——凡"某版本能不能跑"，必须拿真实实例跑一次。
+
+### 2026-12-04 MySQL 8.4 CDC：提供本地连接器补丁（已被上面的实测推翻，仅存档）
+
+> **后续结论**：8.4.5 实测不需要补丁。以下内容保留记录，
+> 且其中的 `deploy/patches/mysql84/` 已按要求删除（仓库不留厂商包分叉）。
+
+承接同日"8.4 被连接器校验器挡住"的结论，继续解决"能不能让 8.4 也跑 CDC"。
+
+| 结论 | 依据 |
+|---|---|
+| 升级连接器**不能**解决 | 反编译 Maven Central 上四个版本（3.4.0 / 3.5.0 / 3.7.0-1.20 / 3.7.0-2.2）：`validate()` 顺序一致，`checkBinlogFormat` 均无空值保护 |
+| 只能自带补丁 | 新增 `deploy/patches/mysql84/`（**同日已删除**）：只替换 `MySqlValidator.class`，空值时 INFO 后返回 |
+| 补丁可信度 | 归一化字节码比对：除新增分支外指令序列一致，差异仅为局部变量槽位/跳转偏移 |
+| 可复现 | `apply-patch.sh`：基线 sha256 校验 → `javac` 编译 → `jar uf` 单类替换 → 自检（类含补丁标记且与编译产物逐字节一致） |
+
+产物与边界：
+
+- 生成物默认落在 `build/patch/`（被 `.gitignore` 的 `*.jar` 覆盖），**不改变官方发行包**；
+- 是否打进离线包需显式操作；打进前必须完成 ADR-0056 的四条验收；
+- 仍未闭环：本机 Docker 守护进程无法启动，**没有**真实 8.4 端到端验证，文档一律不写"已验证"。
+
+### 2026-12-04 修复混合大小写列名导致作业无法启动
+
+现场 `t_order_process.plan_finish_Time`（源库不允许改名）使作业无限 `RESTARTING`：
+`CalciteContextException: Column 'plan_finish_Time' not found in any table`。
+
+| 项 | 改动 |
+|---|---|
+| 根因 | Flink CDC 3.7 `TransformParser` 用 `SqlParser.Config.withCaseSensitive(true)` 校验 projection，混合大小写列名匹配失败（两侧 `HEX(COLUMN_NAME)` 相同，已排除缺列/权限） |
+| 修复 | 新增 `TableTransforms.isIdentityAndComplete`：**全列直通且不改名时不生成 `transform.projection`**，直接透传源表 schema，绕开 Calcite；部分列/改名仍保留投影 |
+| 位置 | `TaskRunService#pruneRedundantTransforms`（提交路径；读不到源表结构时保持原样，不做猜测） |
+| 证据 | `TableTransformsTest` 6 例（大小写不同不算同名、顺序不同不冗余、结构未知保守处理） |
+
+### 2026-12-04 MySQL 8.4 源库：纠正错误结论，平台不再按版本设墙（已被同日实测再次推翻）
+
+> **重要**：本条的"真正阻塞 = `binlog_format` 被移除"是**错的**。8.4.5 实测该变量仍在，
+> 8.4 可以直接跑 CDC。最终结论见上面第一条记录与 ADR-0056。
+
+现场反馈「平台只支持 8.0.x，8.4 语法不支持」。核查后确认**结论对、原因错**：
+位点读取连接器早已兼容 8.4，真正的阻塞是连接器的启动校验。
+
+| 项 | 结论 | 证据 |
+|---|---|---|
+| 位点读取 | 8.4 没问题 | `MySqlConnection.probeShowBinaryLogStatement`：先试 `SHOW BINARY LOG STATUS`，`SQLException` 后回落 `SHOW MASTER STATUS` |
+| 真正阻塞 | `MySqlValidator.checkBinlogFormat` 执行 `SHOW GLOBAL VARIABLES LIKE 'binlog_format'` 并要求值为 `ROW`；8.4 起该变量被移除 → 抛 `ValidationException`（报错里变量值为空，容易被误读成“语法不支持”） | `javap` 反编译 + MySQL 8.4 手册（变量已移除） |
+| 平台侧 | 无语法阻塞 | 预检已“新语法优先、失败回落”；`expire_logs_days`/`binlog_format` 缺失按未暴露处理 |
+
+改动：
+
+- 新增 `MysqlSourceVersions`：**按能力判定，不按版本白名单**。≥8.4/9.x 标为 CDC 不可用并写明原因与出路；
+  版本识别不了（空/MariaDB/异常串）**放行**，不制造假限制；判定收敛到一个常量，升级连接器后改一处即放行；
+- 连接测试把这条并入 `cdcReadiness.binlogChecks`（表格里一行「源库版本」）：连接仍算可用，CDC 能力标红，
+  并注明「元数据/浏览/补数/核对在代码层面不依赖 8.4 移除的语法，但尚未真机验证」；
+- 文档纠正：`RUNBOOK` §6.5.1/§6.16.2、`DEPLOY-CROSS-NET` §9.6 的“不能用 8.4”及错误原因；
+  `ADR-0007` 第 4 条加修正标注；新增 `ADR-0056` 记录取证与解锁条件。
+
+> 未闭环：8.4 上的连接测试/补数/核对**没有真机验证**（本机 Docker 守护进程未运行，起不了 8.4 实例）；
+> 8.4 的 CDC 需升级连接器，属版本基线变更，须单独提交并按 ADR-0056 的四条验收口径闭环。
+
+### 2026-12-04 任务列表「更多」菜单被下一行盖住（层叠修复）
+
+现场截图：点开第 1 行的「更多」后，第 2 行的按钮/时间压在菜单上，菜单看起来"缺了一角"。
+
+| 项 | 内容 |
+|---|---|
+| 根因 | 菜单虽是 `position: fixed` + `z-index: 3000`，但 DOM 挂在 `fixed="right"` 的单元格里；Element Plus 给**每个** `.el-table__cell` 都设了 `position: relative; z-index`（固定列再 +1），单元格自身就是层叠上下文，`fixed` 子元素无法超出它，于是后面行的同级单元格按 DOM 顺序盖了上来 |
+| 修复 | 菜单移到表格之外渲染（仍在组件内），不再受表格内部层叠上下文影响；坐标仍由 `toggleMore()` 按触发按钮 `getBoundingClientRect()` 计算 |
+| 顺带 | 增加滚动收起：页面滚动时 `fixed` 菜单会与按钮脱开，capture 监听 `scroll` 收起菜单 |
+| 证据 | 前端 243 用例通过（新增：菜单不得出现在 `task-table` 内、滚动后菜单收起）；`pnpm typecheck` / `pnpm build` 通过 |
+
+> 未做真机截图复验：本机没有可登录的完整栈。修复是结构性的（菜单不再位于任何表格单元格内），
+> 但上线前建议在现场实例上点开首行/末行的「更多」各确认一次，并试一次表格内滚动。
+
+### 2026-12-03 CDC 前置条件预检 +「快照不加锁」
+
+现场反馈：DBA 只卡 `RELOAD` 一条；缺 `REPLICATION CLIENT` 时作业无限重启，而页面只显示“可用”。
+三项优化合并为一次交付（ADR-0055）。
+
+| # | 能力 | 实现 | 证据 |
+|---|---|---|---|
+| ① | 测试连接增加「CDC 权限预检」 | `SHOW GRANTS` 解析 + 实测 `SHOW MASTER STATUS`（8.4 语法自动回落）/`SHOW BINLOG EVENTS`，冲突以实测为准；缺项生成可执行 GRANT 语句（账号取自 `CURRENT_USER()`） | `MysqlCdcReadinessTest` 16 例 + `DefaultConnectionTestServiceTest` 新增 3 例 |
+| ② | 测试连接增加「binlog 配置预检」 | `SHOW VARIABLES` 判 `log_bin`/`binlog_format`/`binlog_row_image`/`binlog_row_value_options`/保留期/库过滤；区分“需重启”与“动态生效” | 同上；阻断/建议分级用例 |
+| ③ | 「快照不加锁」数据源开关 | `sync_datasource.snapshot_locking_mode`（V030）→ `debezium.snapshot.locking.mode: none`；RELOAD 从必需降为非必需 | `FlinkCdcYamlGeneratorTest` 2 例 + `TaskSpecValidatorTest` 2 例 + `DataSourceApiTest` 2 例 |
+
+语义要点：
+
+- 新增 `ProbeStatus.WARN`：**连得上但用不起来**。不短路后续步骤、不影响 `success`、不把数据源置 `DOWN`；
+  “能不能 CDC”由 `capabilities.cdc` 单独回答（任一步 WARN 即 `FAILED`）；
+- **绝不实测 `FLUSH TABLES WITH READ LOCK`**（会真的锁生产库），`RELOAD` 只依据授权文本，并接受 `FLUSH_TABLES` 等价；
+- 读不到授权/变量时判 `UNKNOWN` 并写“无法判定”，不默认通过；
+- `snapshot.locking.mode=none` 的代价（初始快照不保证时间点一致）写进界面、API 文档与 ADR，不当作零成本开关。
+
+实测依据（本机 MySQL 8.0.46，一次性测试账号，已删除）：`SHOW GRANTS` 无需额外权限；
+`SHOW MASTER STATUS` 需 `SUPER`/`REPLICATION CLIENT`；`SHOW BINLOG EVENTS` 需 `REPLICATION SLAVE`；
+`FLUSH TABLES WITH READ LOCK` 需 `RELOAD` 或 `FLUSH_TABLES`；`SHOW BINARY LOG STATUS` 在 8.0 报 1064（必须回落）；
+`GRANT REPLICATION REPLICA` 在 8.0.46 报 1064（统一用 `REPLICATION SLAVE`）。
+
+同机还跑通了**真实采集链路**（临时用例，验证后删除，未入库）：root 账号得到
+`capabilities={MASTER_STATUS=OK, BINLOG_EVENTS=OK}`、binlog 六项全 OK、RELOAD 因「快照不加锁」标为非必需；
+仅 `SELECT, SHOW DATABASES` 的受限账号得到 `DENIED → MISSING`、两条阻断项，并生成
+`GRANT REPLICATION CLIENT, REPLICATION SLAVE ON *.* TO \`ark_probe\`@\`%\`;`。
+
+> 未验证：`snapshot.locking.mode=none` 尚未在真实 Flink + 源库上跑通「提交 → 快照 → RUNNING」；
+> 连接器能力与 YAML 生成已验证，端到端需按 RUNBOOK §6.5 现场复跑后才能改判“已验证”。
 
 ### 2026-12-03 运行状态可诊断（重启中可见 / 根因上浮）
 

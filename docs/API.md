@@ -192,14 +192,87 @@ Content-Type: application/json
 **连接测试分级**
 
 ```text
-MySQL : TCP 连通性 → JDBC 认证 + SELECT 1
+MySQL : TCP 连通性 → JDBC 认证 + SELECT 1 → CDC 权限预检 → binlog 配置预检
 Doris : TCP 连通性 → JDBC 认证 + SELECT 1 → FE HTTP 端口(/api/health)
 ```
 
-- 任一步失败即停止，后续步骤标记 `SKIPPED`，不做“部分成功”的模糊结论；
+- TCP/JDBC/HTTP 失败即停止，后续步骤标记 `SKIPPED`，不做“部分成功”的模糊结论；
 - 失败原因经脱敏（只暴露异常类型、SQLState、vendor code），不回传原始异常文本；
 - 对已保存数据源测试成功后 `status=UP`，失败为 `DOWN`，同时刷新 `lastCheckedAt`；
 - 修改连接信息（类型/主机/端口/库/账号）会把状态重置为 `UNKNOWN`，防止旧结论误导。
+
+**`WARN`（2026-12-03 新增）**：两段 CDC 预检（权限 / binlog 配置）不满足时记为 `WARN`，
+**不影响 `success`、不把数据源置为 `DOWN`**。理由：连接可用与否、CDC 前置条件是否满足是两个维度，
+混成一个布尔值会让页面开始撒谎。CDC 是否可用由 `capabilities.cdc` 单独表达（任一步 `WARN` 即 `FAILED`）。
+
+**CDC 权限预检（MySQL）**
+
+1. `SELECT CURRENT_USER()` 取当前账号（用于生成 GRANT 语句，不落库明文之外的额外信息）；
+2. `SHOW GRANTS` 解析授权文本。**注意它不展开角色授权**（角色只显示为 `GRANT 'role'@'%' TO ...`），
+   只看文本会把「角色授权」误判成缺权限；
+3. 因此再做实测：`SHOW MASTER STATUS`（8.4 用 `SHOW BINARY LOG STATUS`，8.0 自动回落）判
+   `REPLICATION CLIENT`，`SHOW BINLOG EVENTS LIMIT 1` 判 `REPLICATION SLAVE`；
+4. **冲突时以实测为准**；实测不可用而文本已列出时标注“可能受代理/中间层限制”；
+5. **绝不实测 `FLUSH TABLES WITH READ LOCK`**——那会真的锁住生产源库并阻塞写入。
+   `RELOAD` 只能依据授权文本判断，并接受动态权限 `FLUSH_TABLES` 等价。
+
+按要求判定：`SELECT`（全局或目标库级）、`SHOW DATABASES`、`REPLICATION CLIENT`、`REPLICATION SLAVE`、
+`RELOAD`（仅在快照加锁时；开启「快照不加锁」后不再要求）。缺失项生成可直接执行的语句，账号取自
+`CURRENT_USER()`，例如：
+
+```sql
+GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO `reader`@`%`;
+GRANT SELECT ON `demo`.* TO `reader`@`%`;
+-- 或者用动态权限代替 RELOAD（二选一即可）：
+GRANT FLUSH_TABLES ON *.* TO `reader`@`%`;
+```
+
+> 实测事实（MySQL 8.0.46）：`SHOW GRANTS` 本身的读取不需要额外权限；`SHOW MASTER STATUS` 需要
+> `SUPER` 或 `REPLICATION CLIENT`；`SHOW BINLOG EVENTS` 需要 `REPLICATION SLAVE`；
+> `FLUSH TABLES WITH READ LOCK` 需要 `RELOAD` **或** 动态权限 `FLUSH_TABLES`。
+
+**binlog 配置预检（MySQL）**
+
+`SHOW VARIABLES` 读取，无额外权限要求（实测受限账号可读）。判定分两级：
+
+| 变量 | 要求 | 级别 | 生效方式 |
+|---|---|---|---|
+| `log_bin` | `ON` | 阻断 | **改配置文件 + 重启 mysqld** |
+| `binlog_format` | `ROW` | 阻断 | `SET GLOBAL` 动态生效（8.4 已移除该变量，读不到视为满足） |
+| `binlog_row_image` | `FULL` | 阻断 | 动态生效（`MINIMAL`/`NOBLOB` 会让 CDC 拿不到完整行像） |
+| `binlog_row_value_options` | 不含 `PARTIAL_JSON` | 阻断 | 动态生效 |
+| `binlog_expire_logs_seconds` | ≥ 1 天 | 建议 | 动态生效（保留期过短，大表快照期间位点可能被清理） |
+| `binlog_do_db` / `binlog_ignore_db` | 不过滤目标库 | 阻断 | 配置项 |
+| `server_id` | 不检查 | — | CDC 使用自己的 server-id |
+
+读不到变量时判 `UNKNOWN` 并在页面写明“无法判定”，**不默认通过**。
+若 `binlog_format` 在源库上根本不存在（某些版本会移除它），判阻断并给出升级/补丁的出路（见下）。
+
+**源库版本与 CDC 可行性（2026-12-04 实测修正）**
+
+平台**不按版本设墙，也不按版本猜**，只看源库实际能力：
+
+| 实际读到的情况 | 结论 |
+|---|---|
+| `binlog_format=ROW` | 通过（8.0.x、8.4.x 的常态） |
+| `binlog_format` 不是 `ROW` | 阻断，给出 `SET GLOBAL binlog_format='ROW'` |
+| `binlog_format` **不存在** | 阻断，并给两条出路：升级连接器，或改用仍保留该变量的源库版本 |
+| 一个变量都没读到 | `UNKNOWN`，"无法判定"，不默认通过 |
+
+**MySQL 8.4.5 已实测可跑 CDC**（快照 + 增量，官方连接器，无需补丁）；
+8.4 早期补丁版未逐个验证，但同属 8.4 系列。此前文档里"8.4 不支持、因为移除了
+`SHOW MASTER STATUS` / `binlog_format`"的说法**都是错的**，见 ADR-0056。
+
+**`snapshotLockingMode`（可选，仅 MySQL 源库）**
+
+- `NONE` = 快照不加锁：提交任务时生成 `debezium.snapshot.locking.mode: none`，
+  不再需要 `RELOAD`/`FLUSH_TABLES`（现场 DBA 最常见的唯一卡点）；
+- 留空/省略 = 默认加锁（需要 `RELOAD` 或 `FLUSH_TABLES`）；
+- 只接受 `NONE`，其它值 400；Doris 数据源传该字段 400；
+- 切换后请重新点一次「测试连接」：预检结论（`RELOAD` 是否必需、`capabilities.cdc`）不会自动刷新，
+  旧结论会一直留在 `lastTestDetail` 里直到下次测试；
+- **代价必须说清**：不加锁的初始快照不保证时间点一致。平台默认走增量快照（lock-free），
+  因此常规场景影响有限；但这不是“零成本开关”（见 ADR-0055）。
 
 **示例：新建并测试**
 

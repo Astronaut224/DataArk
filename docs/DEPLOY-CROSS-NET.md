@@ -815,7 +815,7 @@ bash deploy/cross-net/deploy-platform.sh up          # 不带 --cdc，镜像切�
 
 | 项 | 必须 | 不遵守的后果 |
 |---|---|---|
-| MySQL 版本 | 8.0.x | 8.4 拿不到位点，任务起不来 |
+| MySQL 版本 | 8.0.x 或 8.4.x | 8.4.5 已实测可跑 CDC（见 ADR-0056）；真正要盯的是 `log_bin` / `binlog_row_image` 与 `server-time-zone` |
 | MySQL 参数 | `log-bin` / `binlog-format=ROW` / `binlog-row-image=FULL` / `server-id` | 只能全量、拿不到增量 |
 | MySQL 账号 | `SELECT, RELOAD, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT` | 读不到 binlog 位点（脚本已授权） |
 | `server-time-zone` | 等于**源库**时区（我们的容器是 `+00:00`，填 `UTC`） | 时区不一致 CDC 直接拒绝 |
