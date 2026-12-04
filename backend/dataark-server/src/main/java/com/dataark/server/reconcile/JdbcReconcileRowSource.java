@@ -54,10 +54,7 @@ public class JdbcReconcileRowSource implements ReconcileRowSource {
                     }
                     int keyCount = request.keyColumns().size();
                     List<String> keyValues = values.subList(0, keyCount);
-                    rows.add(new ScannedRow(
-                            keyText(keyValues),
-                            ValueNormalizer.hashOf(values),
-                            List.copyOf(values)));
+                    rows.add(toRow(keyValues, values));
                     if (rows.size() > request.maxKeys()) {
                         // 多取到一条即说明被截断：只保留 maxKeys 条，标记不完整
                         rows.remove(rows.size() - 1);
@@ -125,6 +122,23 @@ public class JdbcReconcileRowSource implements ReconcileRowSource {
     }
 
     /** 组合键文本：{@code k1=1|k2=abc}，null 用 {@code <null>} 标出，便于直接拿去两边回查。 */
+    /**
+     * 组装一行扫描结果。
+     *
+     * <p>**不能用 {@code List.copyOf(values)}**：它拒绝 null 元素，而 NULL 是可空列的正常取值
+     * （{@link ValueNormalizer#normalize} 对 NULL 原样返回 null）。一旦某行在键或比对列上有 NULL，
+     * 整片核对会抛 {@code NullPointerException} 而失败——现场 2026-12-04 的
+     * 「部分分片未完成…首个失败原因：NullPointerException」正是如此。
+     *
+     * <p>这里用 unmodifiableList 包住调用方新建的列表：既不可变，又允许 null。
+     */
+    static ScannedRow toRow(List<String> keyValues, List<String> values) {
+        return new ScannedRow(
+                keyText(keyValues),
+                ValueNormalizer.hashOf(values),
+                java.util.Collections.unmodifiableList(new ArrayList<>(values)));
+    }
+
     static String keyText(List<String> keyValues) {
         StringBuilder text = new StringBuilder();
         for (int index = 0; index < keyValues.size(); index++) {

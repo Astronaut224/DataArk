@@ -704,7 +704,12 @@ public class ReconcileService {
      *
      * <p>注意：计数是**完整**的（覆盖两侧扫描到的全部键），样本受 sampleLimit 限制。
      */
-    Comparison compare(
+    /**
+     * 两侧按主键比对（纯函数：不依赖实例状态，便于单测）。
+     *
+     * <p>NULL 语义：两侧同为 NULL 不算差异；NULL 与空串算差异（源端 NULL 被同步成 "" 是真实漂移）。
+     */
+    static Comparison compare(
             List<ReconcileRowSource.ScannedRow> sourceRows,
             List<ReconcileRowSource.ScannedRow> sinkRows,
             List<String> keyColumns,
@@ -862,7 +867,10 @@ public class ReconcileService {
             List<String> keyValues = values.size() >= keyColumns.size()
                     ? values.subList(0, keyColumns.size())
                     : values;
-            extras.add(new ExtraKeyScan.ExtraKey(row.keyText(), List.copyOf(keyValues), List.copyOf(values)));
+            // 不能 List.copyOf：可空列的 NULL 是正常值，copyOf 遇 null 会抛 NPE（现场 2026-12-04）
+            extras.add(new ExtraKeyScan.ExtraKey(row.keyText(),
+                    java.util.Collections.unmodifiableList(new ArrayList<>(keyValues)),
+                    java.util.Collections.unmodifiableList(new ArrayList<>(values))));
         }
         return new ExtraKeyScan(job.id(), job.taskId(), job.sinkTable(), keyColumns,
                 List.copyOf(extras), sinkResult.rows().size(),

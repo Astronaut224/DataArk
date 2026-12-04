@@ -219,6 +219,18 @@ L2 未完成时，对外只能说"已按 L1 验证平台侧能力"，不得给�
 
 ## 7. 变更记录
 
+### 2026-12-04 修复核对分片遇 NULL 值抛 NPE（结论被判"不完整"）
+
+现场 `t_order_recording_relation` 4 片核对：3 片完成且 0 差异，1 片失败并报
+`NullPointerException`，整体结论被标成「部分分片未完成，结论不完整」。
+
+| 项 | 改动 |
+|---|---|
+| 根因 | `JdbcReconcileRowSource` 组装扫描行时用 `List.copyOf(values)`；JDK 的 `List.copyOf` **拒绝 null 元素**，而可空列的 NULL 是正常取值（`ValueNormalizer.normalize(null)` 返回 null）→ 该片直接抛 NPE |
+| 修复 | 新增 `toRow(...)` 用 `Collections.unmodifiableList(new ArrayList<>(values))`：不可变且允许 null；`keyText`/`hashOf` 本就对 null 安全 |
+| 同类 | `ReconcileService#scanExtraKeys` 也用了 `List.copyOf(keyValues/values)`（修复多余键的键集），一并改掉。已核实 `QueryExecutionService` 的 `List.copyOf(rows)` 无此问题（外层元素非 null） |
+| 证据 | `ReconcileNullValueTest` 4 例：复现旧实现必抛 NPE、含 NULL 行可组装、NULL 键可出键文本、两侧同为 NULL 不算差异而 NULL≠空串 |
+
 ### 2026-12-04 多余键一键导出 CSV + 启动超时改用中性提示
 
 现场两条反馈：① 核对出的多余键只能在页面上看，几十上百个没法操作；② 点「启动」超过前端
