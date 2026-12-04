@@ -23,9 +23,11 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 /**
@@ -94,9 +96,15 @@ public class RepairService {
     /**
      * 创建修复计划（**不删任何数据**）。
      *
+     * <p>这一步要**重新扫两侧全表取差集**（核对只存抽样差异，用抽样删等于"修一部分、假装修完"），
+     * 几十万行的表要几十秒到几分钟。前端超时**不等于失败**：后端可能已经算完并落了 `PENDING`。
+     * 所以同一核对作业的重复请求必须**幂等复用**已有的那份计划（HTTP 200），
+     * 而不是 409 把人堵死（现场 2026-12-04：「复核并生成计划」提示超时后重试被
+     * 「该任务已有待确认的修复」顶住，界面上又看不到那份计划，等于走不下去）。
+     *
      * @param request 必须带 `reason` 与 `acknowledgeDestructive=true`——这是"批准"的落地点
      */
-    public RepairView plan(String taskId, PlanRequest request) {
+    public PlanOutcome plan(String taskId, PlanRequest request) {
         TaskRecord task = taskService.require(taskId);
         if (request == null) {
             throw ApiException.badRequest("缺少请求体：必须提供 reconcileJobId、reason 与 acknowledgeDestructive");
@@ -132,10 +140,13 @@ public class RepairService {
         if (job.extraKeys() <= 0) {
             throw ApiException.conflict("该核对没有发现多余键，无需修复");
         }
-        repository.findPending(taskId).ifPresent(pending -> {
-            throw ApiException.conflict("该任务已有待确认的修复（" + pending.id()
-                    + "）；请先确认或取消它");
-        });
+        // 幂等闸：同一核对作业已有待确认计划时直接返回它，不重复复核、不重复落库。
+        // 「已有待确认」本身仍是一条硬约束（同一任务只允许一条 PENDING），
+        // 但"重复提交同一份计划"不是冲突，是重试。
+        Optional<RepairRecord> pending = repository.findPending(taskId);
+        if (pending.isPresent()) {
+            return reuseOrConflict(pending.get(), job);
+        }
 
         int maxKeys = rescanCap(job);
         ExtraKeyScan scan = reconcileService.scanExtraKeys(job.id(), maxKeys);
@@ -158,6 +169,13 @@ public class RepairService {
                             + deleteLimit + " 个：请用范围/分片缩小核对后分批修复（未删除任何数据）");
         }
 
+        // 复核很慢（全表重扫），这期间可能有第二个请求先落了计划：插入前再查一次。
+        // 真并发到"插入这一瞬间"的，还有 ux_sync_repair_job_pending 唯一索引兜底（见下面的 catch）。
+        Optional<RepairRecord> raced = repository.findPending(taskId);
+        if (raced.isPresent()) {
+            return reuseOrConflict(raced.get(), job);
+        }
+
         String snapshot = snapshot(scan);
         Instant now = Instant.now();
         RepairRecord record = new RepairRecord(
@@ -168,13 +186,41 @@ public class RepairService {
                         + (scan.extras().size() > SNAPSHOT_PREVIEW ? " 等" : "") 
                         + "）；已留存删除前快照。确认前不会删除任何数据",
                 now, now, null);
-        repository.insert(record);
+        try {
+            repository.insert(record);
+        } catch (DataIntegrityViolationException e) {
+            // 同一任务只允许一条 PENDING（部分唯一索引）。并发重试撞上时按幂等处理，
+            // 不能让用户看到 500——那会让人以为"计划没生成"，其实另一份已经在了。
+            Optional<RepairRecord> concurrent = repository.findPending(taskId);
+            if (concurrent.isPresent()) {
+                return reuseOrConflict(concurrent.get(), job);
+            }
+            throw e;
+        }
         auditLogRepository.record("REPAIR_CREATE", "task", taskId,
                 "repair=" + record.id() + ",reconcile=" + job.id() + ",sink=" + scan.sinkTable()
                         + ",keys=" + scan.extras().size() + ",reason=" + reason);
         log.info("修复计划已创建 task={} repair={} keys={} sink={}",
                 task.id(), record.id(), scan.extras().size(), scan.sinkTable());
-        return view(record);
+        return new PlanOutcome(view(record), false);
+    }
+
+    /**
+     * 已有待确认计划时如何回应。
+     *
+     * <p>同一核对作业 → 幂等复用（返回既有计划，**不重新复核**；确认时本来就会再复核一次，
+     * 所以复用的是"给人看的预览"，不是删除依据）；不同核对作业 → 仍是 409，
+     * 但必须说清"是哪一份、基于哪次核对"，否则用户只知道被拒、不知道去哪儿处理。
+     */
+    private PlanOutcome reuseOrConflict(RepairRecord pending, ReconcileJobRecord job) {
+        if (pending.reconcileJobId().equals(job.id())) {
+            log.info("修复计划已存在，按幂等重试处理 task={} repair={} reconcile={}",
+                    pending.taskId(), pending.id(), job.id());
+            return new PlanOutcome(view(pending), true);
+        }
+        throw ApiException.conflict("该任务已有一份待确认的修复（" + pending.id()
+                + "，依据核对 " + pending.reconcileJobId()
+                + "）；请先确认或取消它，再按本次核对重新生成计划");
     }
 
     // ------------------------------------------------------------------ 执行
@@ -409,5 +455,15 @@ public class RepairService {
 
     /** 创建修复计划的请求。 */
     public record PlanRequest(String reconcileJobId, String reason, Boolean acknowledgeDestructive) {
+    }
+
+    /**
+     * 计划结果。
+     *
+     * @param repair 计划视图（`PENDING`，一行都没删）
+     * @param reused {@code true} = 本次没有新建：返回的是同一核对作业已有的待确认计划
+     *               （前端超时后的重试、并发重复提交都走这里）。控制器据此区分 201/200。
+     */
+    public record PlanOutcome(RepairView repair, boolean reused) {
     }
 }

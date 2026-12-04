@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -235,18 +236,49 @@ class ExtraKeyRepairApiTest {
     }
 
     @Test
-    @DisplayName("同一任务不允许两条待确认的修复计划")
-    void rejectsSecondPendingPlan() throws Exception {
-        String taskId = taskWithReconcile("b29-second-plan");
+    @DisplayName("重复提交同一核对作业的计划 → 幂等复用已有 PENDING（200，不重复复核、不重复落库）")
+    void repeatedPlanForSameReconcileIsIdempotent() throws Exception {
+        String taskId = taskWithReconcile("b29-idempotent");
         String jobId = reconcileJobOf(taskId);
-        plan(taskId, jobId);
+        String firstId = plan(taskId, jobId);
 
+        // 现场 2026-12-04：前端 8 秒超时后重试，后端其实已经算完并落了 PENDING；
+        // 旧实现回 409「该任务已有待确认的修复」，而界面上看不到那份计划 → 走不下去。
+        clearInvocations(sourceReader, sinkReader);
         mockMvc.perform(post("/api/v1/tasks/" + taskId + "/repairs")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(planBody(jobId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(firstId))
+                .andExpect(jsonPath("$.data.status").value("PENDING"))
+                .andExpect(jsonPath("$.data.plannedKeys").value(2));
+
+        // 复用不是"再算一遍"：复核扫描一次都不该发生（大表一次要几十秒到几分钟）
+        verify(sourceReader, never()).scan(any());
+        verify(sinkReader, never()).scan(any());
+        verify(deleter, never()).deleteByKeys(any(), anyString(), anyString(), anyList(), anyList(), anyInt());
+        assertThat(auditCount("REPAIR_CREATE", taskId)).isEqualTo(1);
+        assertThat(repairCount(taskId)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("已有别的核对作业发起的待确认计划 → 仍 409，且说清是哪一份")
+    void rejectsPendingPlanFromAnotherReconcile() throws Exception {
+        String taskId = createTask("b29-other-plan-" + UUID.randomUUID());
+        String firstJob = insertReconcileJob(taskId);
+        String secondJob = insertReconcileJob(taskId);
+        plan(taskId, firstJob);
+
+        mockMvc.perform(post("/api/v1/tasks/" + taskId + "/repairs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(planBody(secondJob)))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.message").value(
-                        org.hamcrest.Matchers.containsString("待确认的修复")));
+                        org.hamcrest.Matchers.containsString("待确认的修复")))
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString(firstJob)));
+
+        assertThat(repairCount(taskId)).isEqualTo(1);
     }
 
     // ------------------------------------------------------------------ 执行
@@ -368,16 +400,18 @@ class ExtraKeyRepairApiTest {
         return taskId;
     }
 
-    /** 造一条「已发现 2 个多余键」的核对记录（修复计划的依据）。 */
-    private void insertReconcileJob(String taskId) {
+    /** 造一条「已发现 2 个多余键」的核对记录（修复计划的依据）；返回作业 id。 */
+    private String insertReconcileJob(String taskId) {
+        String jobId = "rec_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         Instant now = Instant.now();
         reconcileRepository.insert(new ReconcileJobRecord(
-                "rec_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16),
+                jobId,
                 taskId, "b29-task", 1, "demo.orders", "ods.orders",
                 "id", "name", null, null, null, null,
                 1000, 100, 1, ReconcileStatus.DIFF_FOUND,
                 3, 3, 1, 3, 0, 2, 0, false, false, false, 0, 0,
                 "发现 2 个多余键", now, now, now, now));
+        return jobId;
     }
 
     private String reconcileJobOf(String taskId) {
@@ -424,6 +458,12 @@ class ExtraKeyRepairApiTest {
         Integer count = jdbcTemplate.queryForObject(
                 "SELECT COUNT(1) FROM sync_audit_log WHERE action = ? AND object_id = ?",
                 Integer.class, action, taskId);
+        return count == null ? 0 : count;
+    }
+
+    private int repairCount(String taskId) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(1) FROM sync_repair_job WHERE task_id = ?", Integer.class, taskId);
         return count == null ? 0 : count;
     }
 

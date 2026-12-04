@@ -10,8 +10,9 @@ import {
   ElTableColumn,
   ElTag,
 } from 'element-plus'
-import { cancelRepair, confirmRepair, planRepair } from '@/api/repair'
-import { confirmDanger, errorMessage, notifyError, notifySuccess } from '@/utils/feedback'
+import { cancelRepair, confirmRepair, getRepair, listRepairs, planRepair } from '@/api/repair'
+import { ApiError, isTimeoutError } from '@/api/errors'
+import { confirmDanger, errorMessage, notifyError, notifyInfo, notifySuccess, notifyWarning } from '@/utils/feedback'
 import {
   REPAIR_STATUS_LABEL,
   REPAIR_STATUS_TAG,
@@ -49,7 +50,50 @@ const visible = computed({
 const reason = ref('')
 const acknowledged = ref(false)
 const busy = ref(false)
+/** 载入"已存在但未确认"的计划时的忙碌态（与生成计划分开，避免两个按钮互相冒充 loading）。 */
+const loadingExisting = ref(false)
 const plan = ref<RepairView | null>(null)
+
+/**
+ * 把后端已有的待确认计划载进弹窗。
+ *
+ * <p>为什么必须有这一步：计划是**服务端事实**——复核一次要重扫两侧全表，大表几十秒到几分钟，
+ * 前端很可能先超时。超时的那次请求在后端继续跑并落了 `PENDING`；
+ * 如果界面只知道"这次请求失败了"，用户就会再点一次、再撞 409，
+ * 而那份计划既看不见也确认不了（现场 2026-12-04 正是这样卡住）。
+ *
+ * <p>`reconcileJobId` 不一致时也载入（否则同一任务永远卡在 409），但要明确提示它来自另一次核对。
+ *
+ * @returns 是否载入了一份待确认计划
+ */
+async function loadPendingPlan(): Promise<boolean> {
+  if (!props.taskId) {
+    return false
+  }
+  loadingExisting.value = true
+  try {
+    const list = await listRepairs(props.taskId)
+    const pending = (list ?? []).find((item) => item.status === 'PENDING') ?? null
+    if (!pending) {
+      return false
+    }
+    plan.value = pending
+    if (pending.reconcileJobId === props.reconcileJobId) {
+      notifyInfo(`已载入上次生成但未确认的计划（${pending.id}），本次未重新复核`)
+    } else {
+      notifyWarning(
+        `该任务已有一份待确认的计划（${pending.id}），它依据的是另一次核对`
+          + `（${pending.reconcileJobId}）；请先确认或取消它`,
+      )
+    }
+    return true
+  } catch {
+    // 列不出来不影响主流程（真要报错，下面的操作自己会报），这里只静默失败
+    return false
+  } finally {
+    loadingExisting.value = false
+  }
+}
 
 watch(
   () => props.modelValue,
@@ -58,8 +102,12 @@ watch(
       plan.value = null
       reason.value = ''
       acknowledged.value = false
+      // 打开即对齐服务端：上一次可能超时了，但计划其实已经生成
+      void loadPendingPlan()
     }
   },
+  // 组件挂载时就是打开状态（父组件 v-model 初值为 true）也要对齐一次
+  { immediate: true },
 )
 
 const canSubmitPlan = computed(
@@ -87,9 +135,51 @@ async function onCreatePlan() {
     })
     notifySuccess(`已生成计划：将删除 ${plan.value.plannedKeys} 行（尚未删除）`)
   } catch (error) {
-    notifyError(errorMessage(error, '生成修复计划失败'))
+    if (isTimeoutError(error)) {
+      // 超时 ≠ 失败：后端可能仍在复核，也可能已经落库。
+      // 先试一次把已有计划载进来；没有就告诉用户怎么继续，别让人误以为要重来。
+      notifyInfo(
+        '复核仍在后端执行（大表可能超过 1 分钟）。超时不代表失败：'
+          + '稍后点「载入待确认计划」即可，不要重复生成',
+      )
+      await loadPendingPlan()
+    } else if (error instanceof ApiError && error.status === 409) {
+      // 409「已有待确认的修复」不是死路：把那一份载进来，让用户确认或取消
+      const loaded = await loadPendingPlan()
+      if (!loaded) {
+        notifyError(errorMessage(error, '生成修复计划失败'))
+      }
+    } else {
+      notifyError(errorMessage(error, '生成修复计划失败'))
+    }
   } finally {
     busy.value = false
+  }
+}
+
+/** 「载入待确认计划」：超时/409 之后的一键恢复入口（不重新复核、不删数据）。 */
+async function onReload() {
+  const loaded = await loadPendingPlan()
+  if (!loaded) {
+    notifyInfo('当前没有待确认的修复计划：可以再次生成（不删除任何数据）')
+  }
+}
+
+/**
+ * 按修复 id 查真实状态。
+ *
+ * <p>删除是「重扫 + 分批 DELETE」，前端超时**不代表没删**。超时后必须回查状态，
+ * 而不是让用户再点一次确认（那只会得到 409，更让人确定"失败了"）。
+ */
+async function refreshPlan() {
+  const current = plan.value
+  if (!current) {
+    return
+  }
+  try {
+    plan.value = await getRepair(current.id)
+  } catch (error) {
+    notifyError(errorMessage(error, '刷新修复状态失败'))
   }
 }
 
@@ -117,7 +207,16 @@ async function onConfirm() {
     }
     emit('done')
   } catch (error) {
-    notifyError(errorMessage(error, '执行修复失败'))
+    if (isTimeoutError(error)) {
+      // 执行请求超时 ≠ 没删：后端可能还在复核/分批删除。回查状态，别让用户重复确认。
+      notifyInfo(
+        '执行请求未在超时前返回：后端可能仍在复核/删除。'
+          + '请稍后点「刷新状态」确认结果，不要重复确认',
+      )
+      await refreshPlan()
+    } else {
+      notifyError(errorMessage(error, '执行修复失败'))
+    }
   } finally {
     busy.value = false
   }
@@ -189,7 +288,18 @@ async function onCancelPlan() {
         >
           复核并生成计划（不删除）
         </el-button>
+        <el-button
+          :loading="loadingExisting"
+          data-test="repair-reload"
+          @click="onReload"
+        >
+          载入待确认计划
+        </el-button>
         <span class="hint">这一步不会删除任何数据，只返回要删的键与快照。</span>
+      </div>
+      <div class="hint" data-test="repair-slow-tip">
+        复核要重新扫两侧全表，几十万行的表可能要 1 分钟以上；超时不代表失败——
+        完成后点「载入待确认计划」即可，重复点击不会生成第二份。
       </div>
     </div>
 
@@ -204,6 +314,9 @@ async function onCancelPlan() {
         <span v-if="plan.status !== 'PENDING'">
           已删除 <b data-test="repair-deleted">{{ plan.deletedRows }}</b> 行 ·
           跳过 <b data-test="repair-skipped">{{ plan.skippedKeys }}</b> 个
+        </span>
+        <span v-if="plan.reconcileJobId !== reconcileJobId" class="hint" data-test="repair-other-job">
+          依据另一次核对（{{ plan.reconcileJobId }}），不是本页这次
         </span>
       </div>
 
@@ -265,6 +378,13 @@ async function onCancelPlan() {
           @click="onCancelPlan"
         >
           取消计划（不删除）
+        </el-button>
+        <el-button
+          :loading="busy"
+          data-test="repair-refresh"
+          @click="refreshPlan"
+        >
+          刷新状态
         </el-button>
         <el-button v-if="!plan.status || plan.status !== 'PENDING'" data-test="repair-close" @click="visible = false">
           关闭

@@ -2,7 +2,8 @@ import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as repairApi from '@/api/repair'
-import { confirmDanger, notifyError } from '@/utils/feedback'
+import { ApiError } from '@/api/errors'
+import { confirmDanger, notifyError, notifyInfo } from '@/utils/feedback'
 import ExtraKeyRepairDialog from '@/components/ExtraKeyRepairDialog.vue'
 import type { RepairView } from '@/types/repair'
 
@@ -27,15 +28,20 @@ vi.mock('@/utils/feedback', () => ({
   confirmDanger: vi.fn(),
   notifySuccess: vi.fn(),
   notifyError: vi.fn(),
+  notifyInfo: vi.fn(),
+  notifyWarning: vi.fn(),
   errorMessage: (error: unknown, fallback = '操作失败') =>
     error instanceof Error && error.message ? error.message : fallback,
 }))
 
 const planMock = vi.mocked(repairApi.planRepair)
+const listMock = vi.mocked(repairApi.listRepairs)
 const confirmMock = vi.mocked(repairApi.confirmRepair)
 const cancelMock = vi.mocked(repairApi.cancelRepair)
+const getMock = vi.mocked(repairApi.getRepair)
 const confirmDangerMock = vi.mocked(confirmDanger)
 const notifyErrorMock = vi.mocked(notifyError)
+const notifyInfoMock = vi.mocked(notifyInfo)
 
 function repair(overrides: Partial<RepairView> = {}): RepairView {
   return {
@@ -117,7 +123,11 @@ async function fillAckAndReason(reason = '清理历史残留') {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks()
   confirmDangerMock.mockResolvedValue(true)
+  // 默认：后端没有已存在的修复记录（个别用例按需覆盖）
+  listMock.mockReset()
+  listMock.mockResolvedValue([])
 })
 
 describe('ExtraKeyRepairDialog', () => {
@@ -283,5 +293,101 @@ describe('ExtraKeyRepairDialog', () => {
     expect(has('[data-test="repair-confirm"]')).toBe(false)
     const textarea = input('[data-test="repair-reason"]', 'TEXTAREA').element as HTMLTextAreaElement
     expect(textarea.value).toBe('')
+  })
+
+  // ---------------------------------------------------------------- 超时 / 409 的恢复路径
+  //
+  // 现场 2026-12-04：复核要重扫两侧全表，前端 8 秒超时后提示"后端超时"，
+  // 但后端其实已经算完并落了 PENDING；用户再点一次就被 409「该任务已有待确认的修复」
+  // 顶回去，而界面上根本看不到那份计划 —— 只能取消接口手动作业。下面四条钉住恢复路径。
+
+  it('打开时载入后端已存在的待确认计划（超时后不再是死路）', async () => {
+    listMock.mockResolvedValue([repair()])
+    render()
+    await flushPromises()
+
+    // 不重新复核、也不重新生成：直接进入"确认/取消"阶段
+    expect(planMock).not.toHaveBeenCalled()
+    expect(has('[data-test="repair-confirm"]')).toBe(true)
+    expect(q('[data-test="repair-id"]').text()).toBe('rep_1')
+    expect(notifyInfoMock).toHaveBeenCalledWith(expect.stringContaining('未确认的计划'))
+  })
+
+  it('生成计划超时：走中性提示并尝试载入已有计划，不弹红色失败', async () => {
+    // axios 超时的形状：isAxiosError + code=ECONNABORTED
+    planMock.mockRejectedValue(Object.assign(new Error('timeout of 120000ms exceeded'), {
+      isAxiosError: true,
+      code: 'ECONNABORTED',
+    }))
+    // 打开时后端还没有计划（表单可见）；请求超时之后那份计划才"出现"
+    listMock.mockResolvedValueOnce([]).mockResolvedValue([repair()])
+    render()
+    await flushPromises()
+    await fillAckAndReason()
+    await q('[data-test="repair-plan"]').trigger('click')
+    await flushPromises()
+
+    expect(notifyInfoMock).toHaveBeenCalledWith(expect.stringContaining('超时不代表失败'))
+    expect(notifyErrorMock).not.toHaveBeenCalled()
+    // 已经落库的那一份被载入，用户可以直接确认或取消
+    expect(has('[data-test="repair-confirm"]')).toBe(true)
+  })
+
+  it('409「已有待确认的修复」：载入那一份，而不是只弹一句错误', async () => {
+    planMock.mockRejectedValue(
+      new ApiError('该任务已有待确认的修复（rep_old）；请先确认或取消它', 'http', 409, 'CONFLICT'),
+    )
+    // 打开时还没有计划；409 之后才拿到那一份
+    listMock.mockResolvedValueOnce([]).mockResolvedValue([repair({ id: 'rep_old' })])
+    render()
+    await flushPromises()
+    await fillAckAndReason()
+    await q('[data-test="repair-plan"]').trigger('click')
+    await flushPromises()
+
+    expect(notifyErrorMock).not.toHaveBeenCalled()
+    expect(q('[data-test="repair-id"]').text()).toBe('rep_old')
+    expect(has('[data-test="repair-confirm"]')).toBe(true)
+  })
+
+  it('「载入待确认计划」一键恢复：没有计划时给中性提示，不报错', async () => {
+    listMock.mockResolvedValue([])
+    render()
+    await flushPromises()
+
+    await q('[data-test="repair-reload"]').trigger('click')
+    await flushPromises()
+
+    expect(notifyInfoMock).toHaveBeenCalledWith(expect.stringContaining('没有待确认'))
+    expect(notifyErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('确认执行超时：中性提示并按 id 回查真实状态（不能让人以为"没删"）', async () => {
+    planMock.mockResolvedValue(repair())
+    confirmMock.mockRejectedValue(Object.assign(new Error('timeout of 120000ms exceeded'), {
+      isAxiosError: true,
+      code: 'ECONNABORTED',
+    }))
+    // 回查时后端已经删完：1 行删除 + 1 个跳过
+    getMock.mockResolvedValue(repair({
+      status: 'SUCCEEDED',
+      deletedRows: 1,
+      skippedKeys: 1,
+      canConfirm: false,
+      message: '已删除 1 行（跳过 1 个执行前已不再多余的键）',
+    }))
+    render()
+    await flushPromises()
+    await fillAckAndReason()
+    await q('[data-test="repair-plan"]').trigger('click')
+    await flushPromises()
+
+    await q('[data-test="repair-confirm"]').trigger('click')
+    await flushPromises()
+
+    expect(notifyInfoMock).toHaveBeenCalledWith(expect.stringContaining('不要重复确认'))
+    expect(getMock).toHaveBeenCalledWith('rep_1')
+    expect(q('[data-test="repair-deleted"]').text()).toBe('1')
+    expect(has('[data-test="repair-confirm"]')).toBe(false)
   })
 })

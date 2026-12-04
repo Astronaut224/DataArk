@@ -4,12 +4,12 @@ import com.dataark.server.common.api.ApiResponse;
 import com.dataark.server.common.web.TraceIdFilter;
 import java.util.List;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -28,13 +28,20 @@ public class RepairController {
         this.repairService = repairService;
     }
 
-    /** 创建修复计划（不删数据；必须带 reason 与 acknowledgeDestructive=true）。 */
+    /**
+     * 创建修复计划（不删数据；必须带 reason 与 acknowledgeDestructive=true）。
+     *
+     * <p><b>201 = 新建；200 = 复用</b>：同一核对作业重复提交（典型是前端超时后的重试）返回
+     * 已有的那份 `PENDING` 计划，不重新复核。前端不需要区分状态码，拿到的 body 结构相同。
+     */
     @PostMapping("/tasks/{taskId}/repairs")
-    @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse<RepairView> plan(
+    public ResponseEntity<ApiResponse<RepairView>> plan(
             @PathVariable String taskId,
             @RequestBody(required = false) RepairService.PlanRequest request) {
-        return ApiResponse.ok(repairService.plan(taskId, request), traceId());
+        RepairService.PlanOutcome outcome = repairService.plan(taskId, request);
+        HttpStatus status = outcome.reused() ? HttpStatus.OK : HttpStatus.CREATED;
+        return ResponseEntity.status(status)
+                .body(ApiResponse.ok(outcome.repair(), traceId()));
     }
 
     @GetMapping("/tasks/{taskId}/repairs")
