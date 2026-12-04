@@ -137,7 +137,7 @@ public class RepairService {
                     + "）；请先确认或取消它");
         });
 
-        int maxKeys = properties.maxKeysOrDefault();
+        int maxKeys = rescanCap(job);
         ExtraKeyScan scan = reconcileService.scanExtraKeys(job.id(), maxKeys);
         if (scan.truncated()) {
             throw ApiException.conflict(
@@ -149,6 +149,14 @@ public class RepairService {
                     "复核发现当前已没有多余键（可能已被修复，或上次核对结果已过期）；未做任何修改");
         }
         requireIntegerKeys(scan);
+        // 「扫多少行」与「一次删多少键」是两件事：扫描面必须够大才能算准键集，
+        // 但删除规模仍受全局上限约束（这是删生产数据的入口，宁可分批）。
+        int deleteLimit = properties.maxKeysOrDefault();
+        if (scan.extras().size() > deleteLimit) {
+            throw ApiException.conflict(
+                    "本次复核发现多余键 " + scan.extras().size() + " 个，超过单次修复上限 "
+                            + deleteLimit + " 个：请用范围/分片缩小核对后分批修复（未删除任何数据）");
+        }
 
         String snapshot = snapshot(scan);
         Instant now = Instant.now();
@@ -188,7 +196,7 @@ public class RepairService {
 
         ReconcileJobRecord job = reconcileRepository.findById(record.reconcileJobId())
                 .orElseThrow(() -> ApiException.conflict("依据的核对作业已不存在，无法执行"));
-        ExtraKeyScan current = reconcileService.scanExtraKeys(job.id(), properties.maxKeysOrDefault());
+        ExtraKeyScan current = reconcileService.scanExtraKeys(job.id(), rescanCap(job));
         if (current.truncated()) {
             RepairRecord failed = record.copy(RepairStatus.FAILED, null, null, null, null,
                     "执行前复核扫描达到上限，键集合不完整，已放弃执行（未删除任何数据）", Instant.now());
@@ -274,6 +282,23 @@ public class RepairService {
     // ------------------------------------------------------------------ 内部
 
     /** 非整数主键的删除需要单独的字面量转义规则（B28）；这里直接拒绝而不是凑合。 */
+    /**
+     * 复核扫描上限：取「核对作业自己的上限」与「全局修复默认值」的较大者。
+     *
+     * <p>为什么不能只用全局默认（默认 1000）：复核要重新扫一遍两侧键集，确认"这些键现在仍然是多余的"。
+     * 若上限被压到 1000，任何超过 1000 行的表都会命中"键集不完整，不能删"——3.5 万行的表
+     * 直接没法修复多余键（现场 2026-12-04 踩到）。这个上限的本意是限制**一次删多少个键**，
+     * 而不是限制**一次扫多少行**；核对时用户已经把上限设成 26 万，复核就不该比它更小。
+     */
+    private int rescanCap(ReconcileJobRecord job) {
+        return rescanCap(job == null ? 0 : job.maxKeys(), properties.maxKeysOrDefault());
+    }
+
+    /** 纯函数便于单测：谁大用谁（核对上限通常由用户在界面上显式设定）。 */
+    static int rescanCap(int jobMaxKeys, int fallbackMaxKeys) {
+        return Math.max(jobMaxKeys, fallbackMaxKeys);
+    }
+
     private void requireIntegerKeys(ExtraKeyScan scan) {
         for (ExtraKeyScan.ExtraKey key : scan.extras()) {
             for (String value : key.keyValues()) {

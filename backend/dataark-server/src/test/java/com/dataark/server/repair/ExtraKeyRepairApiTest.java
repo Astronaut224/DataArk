@@ -176,6 +176,27 @@ class ExtraKeyRepairApiTest {
     }
 
     @Test
+    @DisplayName("多余键超过单次删除上限 → 409（扫描面可以大，但一次不许删太多）")
+    void rejectsWhenExtrasExceedDeleteLimit() throws Exception {
+        String taskId = taskWithReconcile("b29-too-many-extras");
+        String jobId = reconcileJobOf(taskId);
+        List<String> sinkKeys = new ArrayList<>();
+        for (int i = 1; i <= 1001; i++) {
+            sinkKeys.add(String.valueOf(i));
+        }
+        stubSides(List.of(), sinkKeys, false);
+
+        mockMvc.perform(post("/api/v1/tasks/" + taskId + "/repairs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(planBody(jobId)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("超过单次修复上限")));
+
+        assertThat(auditCount("REPAIR_CREATE", taskId)).isZero();
+    }
+
+    @Test
     @DisplayName("非整数主键 → 409（字面量转义规则属 B28，未关闭前不删）")
     void rejectsNonIntegerKeys() throws Exception {
         String taskId = taskWithReconcile("b29-string-key");

@@ -7,7 +7,7 @@ import * as datasourceApi from '@/api/datasources'
 import * as backfillApi from '@/api/backfill'
 import * as reconcileApi from '@/api/reconcile'
 import { listTables, readTableSchema } from '@/api/metadata'
-import { confirmDanger, notifyError, notifySuccess } from '@/utils/feedback'
+import { confirmDanger, notifyError, notifyInfo, notifySuccess } from '@/utils/feedback'
 import TaskListView from '@/views/TaskListView.vue'
 import type { DataSource } from '@/types/datasource'
 import type { RunView, SyncTask } from '@/types/task'
@@ -91,6 +91,8 @@ vi.mock('@/utils/feedback', () => ({
   confirmDanger: vi.fn(),
   notifySuccess: vi.fn(),
   notifyError: vi.fn(),
+  notifyWarning: vi.fn(),
+  notifyInfo: vi.fn(),
   errorMessage: (error: unknown, fallback = '操作失败') =>
     error instanceof Error && error.message ? error.message : fallback,
 }))
@@ -131,6 +133,7 @@ const listTablesMock = vi.mocked(listTables)
 const readSchemaMock = vi.mocked(readTableSchema)
 const confirmMock = vi.mocked(confirmDanger)
 const notifyErrorMock = vi.mocked(notifyError)
+const notifyInfoMock = vi.mocked(notifyInfo)
 const notifySuccessMock = vi.mocked(notifySuccess)
 
 function ds(overrides: Partial<DataSource> = {}): DataSource {
@@ -1193,6 +1196,38 @@ describe('TaskListView 同步任务页', () => {
       rangeEnd: '100',
       shards: 4,
     }))
+  })
+
+  /**
+   * 现场反馈 2026-12-04：创建核对后提示"执行中"，但样式是红色错误——用户以为失败了。
+   * 中间态（PENDING/RUNNING）必须走中性提示，红色只留给失败。
+   */
+  it('核对刚创建（执行中）用中性提示，不能弹成错误样式', async () => {
+    const running = {
+      id: 'rec_run', taskId: 'task_1', taskName: '订单同步', taskVersion: 1,
+      tableName: 'orders', sinkTable: 'ods.orders', keyColumns: ['id'],
+      status: 'RUNNING', sourceRows: 0, sinkRows: 0, sourceKeys: 0, sinkKeys: 0,
+      missingKeys: 0, extraKeys: 0, fieldDiffs: 0, truncated: false, sequenceProtected: false,
+      message: '执行中', maxKeys: 260000, sampleLimit: 100,
+      createdAt: '2026-12-04T00:00:00Z', updatedAt: '2026-12-04T00:00:00Z',
+    }
+    createReconcileMock.mockResolvedValue(running as never)
+    startReconcileMock.mockResolvedValue(running as never)
+    listReconcileDiffsMock.mockResolvedValue([] as never)
+    notifyInfoMock.mockClear()
+    notifyErrorMock.mockClear()
+
+    const wrapper = render()
+    await flushPromises()
+    await openMore(wrapper, 'task_1')
+    await wrapper.find('[data-test="task-reconcile-task_1"]').trigger('click')
+    await flushPromises()
+    await wrapper.findComponent({ name: 'ReconcileDialog' })
+      .find('[data-test="reconcile-create"]').trigger('click')
+    await flushPromises()
+
+    expect(notifyInfoMock).toHaveBeenCalledWith(expect.stringContaining('执行中'))
+    expect(notifyErrorMock).not.toHaveBeenCalledWith(expect.stringContaining('执行中'))
   })
 
   it('B20：核对发现缺失键时可一键按差异键补数，并展示覆盖说明', async () => {

@@ -13,7 +13,7 @@ import {
 import { createBackfillFromReconcile } from '@/api/backfill'
 import ExtraKeyRepairDialog from './ExtraKeyRepairDialog.vue'
 import { fetchTableBounds } from '@/api/datasources'
-import { errorMessage, notifyError, notifySuccess } from '@/utils/feedback'
+import { errorMessage, notifyError, notifyInfo, notifySuccess } from '@/utils/feedback'
 import {
   RECONCILE_KIND_LABEL,
   RECONCILE_STATUS_LABEL,
@@ -294,6 +294,9 @@ async function onCreateAndRun() {
       notifySuccess(started.truncated ? '核对完成，但已达扫描上限（未完整核对）' : '核对完成：未发现差异')
     } else if (started.status === 'DIFF_FOUND') {
       notifyError(`发现差异：缺失 ${started.missingKeys}，多余 ${started.extraKeys}，字段 ${started.fieldDiffs}`)
+    } else if (started.status === 'PENDING' || started.status === 'RUNNING') {
+      // 中间态用中性提示：这里弹红色会让用户以为失败了（现场反馈 2026-12-04）
+      notifyInfo(started.message ?? '核对已开始执行，完成后结果会自动刷新')
     } else {
       notifyError(started.message ?? '核对未通过')
     }

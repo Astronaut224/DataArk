@@ -36,6 +36,16 @@ export function notifyWarning(message: string): void {
   ElMessage.warning(message)
 }
 
+/**
+ * 中性提示：用于"已受理/正在执行"这类既不是成功也不是失败的中间态。
+ *
+ * <p>现场反馈：创建核对后提示"执行中"却用了红色错误样式，用户以为失败了。
+ * 中间态必须用中性样式，否则"在跑"和"挂了"看起来一模一样。
+ */
+export function notifyInfo(message: string): void {
+  ElMessage.info(message)
+}
+
 /** 把未知异常转成可读文案（不泄露内部细节）。 */
 export function errorMessage(error: unknown, fallback = '操作失败，请重试'): string {
   return error instanceof Error && error.message ? error.message : fallback
