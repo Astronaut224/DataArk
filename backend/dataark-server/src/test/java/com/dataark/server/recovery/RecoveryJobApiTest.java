@@ -17,6 +17,7 @@ import com.dataark.server.task.engine.CdcEngineClient;
 import com.dataark.server.testsupport.TestServerIds;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -26,6 +27,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -266,6 +268,97 @@ class RecoveryJobApiTest {
         verify(engineClient, times(1)).submit(any(Path.class), eq("hdfs://nn:8020/flink/sp/recover-g"));
     }
 
+    @Test
+    @DisplayName("B2 降级：checkpoint 路径失效（目录不存在）→ 退到同版本保存点，来源改写为 SAVEPOINT")
+    void fallsBackToSavepointWhenCheckpointIsGone() throws Exception {
+        String taskId = createTask();
+        String savepointPath = "hdfs://nn:8020/flink/sp/b2-fallback";
+        markLost(taskId, 1, savepointPath, "file:///data/dataark/checkpoints/gone/chk-9");
+
+        String jobId = createJob().path("id").asText();
+        mockMvc.perform(post("/api/v1/recovery/jobs/" + jobId + "/start")).andExpect(status().isOk());
+
+        JsonNode item = awaitSettled(jobId).path("items").get(0);
+        assertThat(item.path("status").asText()).isEqualTo("SUBMITTED");
+        // 实际用的是保存点，明细的 source 必须跟着改（否则审计看不出来）
+        assertThat(item.path("source").asText()).isEqualTo("SAVEPOINT");
+        assertThat(item.path("message").asText()).contains("checkpoint 已失效");
+
+        ArgumentCaptor<String> used = ArgumentCaptor.forClass(String.class);
+        verify(engineClient).submit(any(Path.class), used.capture());
+        assertThat(used.getValue()).isEqualTo(savepointPath);
+    }
+
+    @Test
+    @DisplayName("B2 降级：checkpoint 失效且没有保存点 → 需人工决定，且一行都不提交")
+    void degradesToNeedDecisionWhenNoStateLeft() throws Exception {
+        String taskId = createTask();
+        markLost(taskId, 1, null, "file:///data/dataark/checkpoints/gone/chk-10");
+
+        String jobId = createJob().path("id").asText();
+        mockMvc.perform(post("/api/v1/recovery/jobs/" + jobId + "/start")).andExpect(status().isOk());
+
+        JsonNode item = awaitSettled(jobId).path("items").get(0);
+        assertThat(item.path("status").asText()).as("不能直接判 FAILED，要留给人工决定").isEqualTo("NEED_DECISION");
+        assertThat(item.path("message").asText()).contains("恢复源已失效").contains("全量重扫");
+        verify(engineClient, never()).submit(any(Path.class), any());
+    }
+
+    @Test
+    @DisplayName("B2：保存点自己也失效时不再降级（没有更下一级可用）")
+    void doesNotDegradeFromSavepoint() throws Exception {
+        String taskId = createTask();
+        markLost(taskId, 1, "file:///data/dataark/savepoints/gone/sp-1", null);
+
+        String jobId = createJob().path("id").asText();
+        mockMvc.perform(post("/api/v1/recovery/jobs/" + jobId + "/start")).andExpect(status().isOk());
+
+        JsonNode item = awaitSettled(jobId).path("items").get(0);
+        assertThat(item.path("status").asText()).isEqualTo("NEED_DECISION");
+        assertThat(item.path("message").asText()).contains("恢复源已失效");
+        verify(engineClient, never()).submit(any(Path.class), any());
+    }
+
+    @Test
+    @DisplayName("B2：本地路径真的存在时不误判（预检通过 → 正常提交）")
+    void doesNotBlockValidLocalPath(@TempDir Path tempDir) throws Exception {
+        Path checkpointDir = Files.createDirectory(tempDir.resolve("chk-1"));
+        Files.writeString(checkpointDir.resolve("_metadata"), "{}");
+        String taskId = createTask();
+        markLost(taskId, 1, null, checkpointDir.toUri().toString());
+
+        String jobId = createJob().path("id").asText();
+        mockMvc.perform(post("/api/v1/recovery/jobs/" + jobId + "/start")).andExpect(status().isOk());
+
+        JsonNode item = awaitSettled(jobId).path("items").get(0);
+        assertThat(item.path("status").asText()).isEqualTo("SUBMITTED");
+        assertThat(item.path("source").asText()).isEqualTo("CHECKPOINT");
+
+        ArgumentCaptor<String> used = ArgumentCaptor.forClass(String.class);
+        verify(engineClient).submit(any(Path.class), used.capture());
+        assertThat(used.getValue()).isEqualTo(checkpointDir.toUri().toString());
+    }
+
+    @Test
+    @DisplayName("B2：checkpoint 与保存点同时失效 → 直接需人工决定，不再白提交一次")
+    void degradesDirectlyWhenBothPathsAreGone() throws Exception {
+        String taskId = createTask();
+        markLost(taskId, 1,
+                "file:///data/dataark/savepoints/gone/sp-2",
+                "file:///data/dataark/checkpoints/gone/chk-11");
+
+        String jobId = createJob().path("id").asText();
+        mockMvc.perform(post("/api/v1/recovery/jobs/" + jobId + "/start")).andExpect(status().isOk());
+
+        JsonNode item = awaitSettled(jobId).path("items").get(0);
+        assertThat(item.path("status").asText()).isEqualTo("NEED_DECISION");
+        assertThat(item.path("message").asText())
+                .contains("checkpoint 与保存点都已失效")
+                .contains("全量重扫");
+        // 两个都失效时不该再尝试提交
+        verify(engineClient, never()).submit(any(Path.class), any());
+    }
+
     // ------------------------------------------------------------------ helpers
 
     /** 轮询到会话离开 RUNNING（执行在后台单线程里）。 */
@@ -294,8 +387,13 @@ class RecoveryJobApiTest {
         return objectMapper.readTree(result.getResponse().getContentAsString()).path("data");
     }
 
-    /** 造一条「作业丢了」的记录；path 为 null 表示没有可用恢复源。 */
+    /** 造一条「作业丢了」的记录；savepointPath 为 null 表示没有可用保存点。 */
     private void markLost(String taskId, int version, String savepointPath) {
+        markLost(taskId, version, savepointPath, null);
+    }
+
+    /** 同上，并可选地挂一条 checkpoint（`external_path`）记录。 */
+    private void markLost(String taskId, int version, String savepointPath, String checkpointPath) {
         String runId = "run_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         String now = Instant.now().toString();
         jdbcTemplate.update(
@@ -314,6 +412,13 @@ class RecoveryJobApiTest {
                     "INSERT INTO sync_task_savepoint (task_id, run_id, path, trigger_id, status, message, created_at) "
                             + "VALUES (?, ?, ?, NULL, 'ACTIVE', NULL, ?)",
                     taskId, runId, savepointPath, now);
+        }
+        if (checkpointPath != null) {
+            jdbcTemplate.update(
+                    "INSERT INTO sync_run_checkpoint (run_id, task_id, completed, failed, restored, "
+                            + "in_progress, total, last_id, last_size_bytes, last_duration_ms, last_at, "
+                            + "external_path, collected_at) VALUES (?, ?, 5, 0, 0, 0, 5, 7, 1024, 120, ?, ?, ?)",
+                    runId, taskId, now, checkpointPath, now);
         }
     }
 

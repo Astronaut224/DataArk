@@ -5373,6 +5373,11 @@ components:
         status:
           type: string
           enum: [PENDING, SUBMITTED, QUEUED, SKIPPED, FAILED, NEED_DECISION]
+          description: |
+            `NEED_DECISION` 有两种来源：① 一开始就没有恢复源；② **原恢复源已失效**
+            （checkpoint/保存点文件被删或被顶掉）。第二种情况下平台已自动降级尝试过保存点，
+            仍不可用才落到这里——**不提交**，等人工确认全量重扫。
+            `FAILED` 表示提交本身失败（引擎/配置问题），与"状态文件没了"不是一回事。
         runAfter:
           type: string
           nullable: true

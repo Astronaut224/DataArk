@@ -125,10 +125,21 @@ public class RecoveryRepository {
 
     public void settleItem(long id, RecoveryItemStatus status, String runAfter, String message,
                            Instant settledAt) {
+        settleItem(id, status, runAfter, message, settledAt, null);
+    }
+
+    /**
+     * 结案并可选地改写恢复源（B2 降级：checkpoint 失效改用保存点时，来源要跟着改）。
+     *
+     * @param source 非 null 时覆盖明细的 source（审计与历史要能看出实际用的是哪一级）
+     */
+    public void settleItem(long id, RecoveryItemStatus status, String runAfter, String message,
+                           Instant settledAt, RecoveryItemSource source) {
         jdbcTemplate.update(
                 "UPDATE sync_recovery_item SET status = ?, run_after = COALESCE(?, run_after), "
-                        + "message = ?, settled_at = ? WHERE id = ?",
-                status.name(), runAfter, message, settledAt.toString(), id);
+                        + "message = ?, settled_at = ?, source = COALESCE(?, source) WHERE id = ?",
+                status.name(), runAfter, message, settledAt.toString(),
+                source == null ? null : source.name(), id);
     }
 
     /** 取消时把还没执行的条目统一标 SKIPPED（不留在 PENDING 里假装"还会跑"）。 */

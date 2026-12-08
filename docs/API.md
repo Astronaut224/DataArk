@@ -988,10 +988,22 @@ curl -s -H "Authorization: Bearer $T" $API/recovery/jobs/$REC \
 | `QUEUED` | 已提交但容量不足进队列，`drainQueue` 会推进 | 不用，但要知道还要等 |
 | `SKIPPED` | 没提交：任务已删、版本在计划后变了、已有活跃 run | 看 `message`，必要时重新建会话 |
 | `FAILED` | 提交失败（引擎报错等） | 要看 `message` |
-| `NEED_DECISION` | 没有恢复源，等人确认全量重扫 | **必须人处理**，平台不会自己提交 |
+| `NEED_DECISION` | 没有恢复源，或**原来的恢复源已失效**（文件被删/被顶掉），等人确认全量重扫 | **必须人处理**，平台不会自己提交 |
 
 `NEED_DECISION` 的处理：确认前先想清楚代价——全量重扫会**重读整张表**，期间该表数据滞后。
 确认时 `reason` 必填，会写进审计（`RECOVERY_FULL_RESTART`）。
+
+#### 10.13.4 恢复源失效时会自动降级（B2）
+
+提交前平台会对 `file://` 的恢复源做预检（目录 + `_metadata`）。失效时按顺序处理：
+
+1. 来源是 checkpoint → **自动改用同版本保存点**重试（明细 `source` 会改成 `SAVEPOINT`，看得到）；
+2. 保存点**也会预检**；两者都失效（或本来就没有保存点）→ 记 `NEED_DECISION`，**不提交**（全量重扫要人确认）；
+3. 分布式路径（hdfs/s3）平台查不了，照旧交给 Flink 判断；
+4. 兜底：提交后 Flink 仍报状态文件不存在 → 同样记 `NEED_DECISION` 而不是 `FAILED`。
+
+所以看到 `SKIPPED`/`FAILED` 时不必先怀疑状态文件；"状态没了"这一类会明确落在 `NEED_DECISION`
+并在 `message` 里写「恢复源已失效」+ 具体原因。
 
 #### 10.13.3 与补数的互斥（B69 决策 5）
 

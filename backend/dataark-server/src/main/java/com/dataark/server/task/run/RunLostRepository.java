@@ -91,6 +91,27 @@ public class RunLostRepository {
                 (rs, rowNum) -> map(rs));
     }
 
+    /**
+     * 该任务在指定版本下最新的 ACTIVE 保存点（B2 降级用）。
+     *
+     * <p>用途：checkpoint 路径失效时退到保存点。版本必须与**将要提交的版本**一致——
+     * 与候选查询同一口径（见 {@link #findRecoverable()} 的注释）。
+     */
+    public java.util.Optional<String> findActiveSavepoint(String taskId, int version) {
+        return jdbcTemplate.query(
+                """
+                SELECT sp.path
+                  FROM sync_task_savepoint sp
+                  JOIN sync_task_run r ON r.id = sp.run_id
+                 WHERE sp.task_id = ?
+                   AND sp.status = 'ACTIVE'
+                   AND r.task_version = ?
+                 ORDER BY sp.id DESC
+                 LIMIT 1
+                """,
+                (rs, rowNum) -> rs.getString("path"), taskId, version).stream().findFirst();
+    }
+
     /** 候选行的原始形状（不含策略判断）。 */
     public record LostRow(
             String runId,

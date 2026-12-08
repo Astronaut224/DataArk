@@ -32,7 +32,7 @@
 | 准入/排队/超时/审计/唯一活跃 run 都现成 | `launchInternal` → `SlotAdmission` → `QUEUED`；`ux_sync_task_run_active` 覆盖 `QUEUED`（V005）；`drainQueue` FIFO | 恢复**不需要**另开特权通道 |
 | 现存缺口：LOST 没有落库标记 | 只有审计行 + message 文案 | 恢复候选**不能**靠 message 字符串匹配（文案一改就崩），必须加结构化标记 |
 | 现存缺口：恢复期能建补数 | `guardAgainstActiveBackfill` 只在实时**正在跑**时生效 | 恢复空窗期是漏洞，必须补守卫 |
-| 平台容器挂了 savepoints 卷、**没挂** checkpoints 卷 | `deploy/compose/compose.images.yml` dataark-server volumes | `file://` checkpoint 的本地预检会误报「不存在」→ 恢复路径不能直接复用 `resume()` |
+| 平台容器挂了 savepoints 卷、**当时没挂** checkpoints 卷 | `deploy/compose/compose.images.yml` dataark-server volumes | 实测证明这会**直接导致 checkpoint 恢复失败**（不是"预检误报"）→ 已补挂只读卷，见「实测」一节 |
 
 ## 决策
 
@@ -120,7 +120,7 @@ Flink HA（ZooKeeper + 共享 `state.checkpoints.dir`）能从根本上让作业
 | 默认开启自动恢复 | 见决策 1：不可自愈的失败会被无限重启，把根因埋掉。要做也只能做成「同轮巡检中 ≥N 个作业同时 404」才触发的探测式恢复，且不在本轮 |
 | 靠 message 文案判断「是否 LOST」 | 文案是给人看的，会改；且无法区分「用户主动停止」。（本次实现前的事实核对就发现有两处 LOST 产生点） |
 | 无恢复源时自动全量重扫 | 把几小时级的决定替人做了。大表重扫期间数据滞后、Doris 压力上升，必须由人确认 |
-| 直接复用 `RunService#resume()` 做恢复 | 它对 `file://` 路径会做「平台本地是否存在」的预检，而平台容器**没挂** checkpoints 卷 → 会把合法路径判成不可用并写进消息。恢复走底层 `launch(...)`，预检降级为提示（或给平台补挂只读卷） |
+| 直接复用 `RunService#resume()` 做恢复 | 它对 `file://` 路径会做「平台本地是否存在」的预检；恢复走底层 `launch(...)` 可避免把预检结论写进消息。**但实测之后这条理由要更正**：真正的坑不是"预检误报"，而是提交端必须真能读到路径——已通过给平台补挂只读 checkpoints 卷解决（见「实测」） |
 | 平台侧定期自动打保存点来保证「总有恢复点」 | 保存点会阻塞 checkpoint、开销大、且需要额外生命周期管理；用 checkpoint（本来就每 30s 一次）成本低得多 |
 | 让 Flink 自己重提交作业（调 REST） | Flink 1.20 没有「把已消失的作业按原 YAML 重新提交」的 REST 接口；作业必须由客户端重新提交（这也是平台存在 CLI 提交路径的原因） |
 
@@ -206,19 +206,58 @@ CREATE TABLE sync_recovery_item (
 | AF11 | 单个任务失败不中断会话，其余继续 |
 | AF12 | 契约：新增接口进 OpenAPI 与 `API.md`（`OpenApiContractTest` 双向校验） |
 
-## 未验证
+## 实测（2026-12-08，B1 已闭环）
 
-以下三条**没有实测证据**，实施时必须在真实集群上先验证再定稿，不得写进对外文档：
+用**部署同款镜像**（`dataark/dataark-server:0.2.9-cdc`，内置 Flink 1.20.1）起 JM+TM，
+按部署的 `FLINK_PROPERTIES` 配置，提交有状态示例作业后逐项测量。**两条推断被实测否定**，
+记在这里避免以后照着错的结论做设计。
 
-1. **`external_path` 是否真的非空。** 它取决于
-   `execution.checkpointing.externalized-checkpoint-retention`，当前部署脚本只设了
-   `interval / min-pause / timeout / checkpoints.dir`，**没设保留策略**。若为空，
-   「checkpoint 优先」这一级实际不可用，方案退化为「保存点优先」。
-2. **`-t remote` 下 checkpoint 路径由谁解析。** 推断是 JobManager（它挂载了
-   `dataark-checkpoints` 卷），因此 `file:///data/dataark/checkpoints/...` 成立；
-   但平台容器没挂这个卷，**从平台进程看路径不存在**。这需要一次「JM 重建后从 checkpoint 恢复」的实测。
-3. **全量重扫的真实代价。** 只有 5M 行的 L1 数据（约 65 秒）；上亿行表的重扫时长、对 Doris
-   compaction 与查询的影响未测。界面上的「代价提示」文案在拿到数据前只能定性。
+| # | 测量项 | 结果 | 结论 |
+|---|---|---|---|
+| 1 | `latest.completed.external_path`（**未开** retention，即原部署状态） | `file:/data/dataark/checkpoints/<jid>/chk-N`，**非空** | **原推断 1 错了**：`external_path` 只要 checkpoint 落到持久目录就有值，与 retention 无关 |
+| 2 | JM 崩溃重建后（`docker kill` + 重建容器，卷保留） | `/jobs/overview` 为空；卷里 checkpoint 文件**仍在** | B69 的症状与前提都成立 |
+| 3 | 从 checkpoint 恢复（提交端**挂**了 checkpoints 卷） | 提交成功，`counts.restored=1` | checkpoint 恢复**真的可用** |
+| 4 | 从 checkpoint 恢复（提交端**未挂**卷 = 原部署拓扑） | 失败：`FileNotFoundException: Cannot find checkpoint or savepoint file/directory` | **原推断 2 错了**：`file://` 由**提交端**读取，不是 JM 解析 |
+| 5 | 未开 retention 时优雅取消作业 | checkpoint 文件**被删除** | 平台记录的路径会变成死路径 |
+| 6 | 开 `RETAIN_ON_CANCELLATION` 后取消 | 文件保留 | 该开关有效（`-D` 传也可，实测） |
+| 7 | `num-retained` 用 `flink run -D...` 传 | **不生效**（22 个 checkpoint 仍只留 1 个） | 必须写进集群配置（`FLINK_PROPERTIES`）；写入后确认保留 3 个 |
+| 8 | 用被新 checkpoint 顶掉的旧路径恢复 | 失败（`FileNotFoundException`） | 只留 1 个时，平台记录的路径可能已失效 → 需要 `num-retained` 兜住 |
+
+### 由实测推翻的两条原推断
+
+1. **不是"retention 关了就没有 external_path"。** 只要 `state.checkpoints.dir` 指到持久目录，
+   `external_path` 就有值。retention 管的是"作业取消后文件还在不在"，不是"路径有没有"。
+2. **不是"路径由 JobManager 解析、客户端无所谓"。** `file://` 的 checkpoint 在**提交端**
+   就要能读到（CLI 需要读 `_metadata` 构造 JobGraph）。所以「平台容器不挂 checkpoints 卷」
+   不是"预检误报"这种表面问题，而是**功能直接失败**。
+
+### 由此确定的两处部署改动
+
+- `dataark-server` 挂载 `dataark-checkpoints:/data/dataark/checkpoints:ro`（只读，平台从不写 checkpoint）；
+- Flink 集群配置增加 `externalized-checkpoint-retention: RETAIN_ON_CANCELLATION` 与
+  `state.checkpoints.num-retained: 3`；外部 Flink 集群（不走我们的 compose）由现场的
+  `DATAARK_ENGINE_CLIENT_OPTIONS` 带 retention，`num-retained` 需集群侧配置。
+
+### 仍然未验证
+
+- **全量重扫的真实代价**：只有 5M 行约 65 秒的证据；上亿行表的耗时、对 Doris compaction
+  与查询的影响未测，界面文案目前只能定性。
+- **保存点在同一拓扑下是否也要求提交端可读**：平台一直挂着 `dataark-savepoints`，
+  所以历史上没暴露；未单独测"不挂卷时保存点恢复是否也失败"。
+
+## 降级实现（B2，2026-12-08）
+
+三级顺序在**提交前**就要判一次，而不是等 Flink 报错：
+
+| 步骤 | 动作 | 依据 |
+|---|---|---|
+| 1 | 对 `file://` 的恢复源做预检（目录 + `_metadata`） | 平台现在挂了两个卷，能真查明；复用 `SavepointPaths.preflight` |
+| 2 | 失效且来源是 checkpoint → 退到**同版本保存点**重试，明细 `source` 改写为 `SAVEPOINT` | 保存点与 checkpoint 是同级状态，换一个能读的比全量重扫便宜得多 |
+| 3 | 保存点**也要预检**；两者都失效、或本来就没有保存点 → `NEED_DECISION` | 只剩全量重扫这一条路，**必须人确认**（决策 2）；两个都失效时不再白提交一次 |
+| 4 | 分布式 scheme（hdfs/s3）→ 预检 `checked=false`，放行交给 Flink | 平台没有这些文件系统的客户端，不能凭"看不到"否决合法路径（ADR-0026 同一取舍） |
+| 5 | 兜底：提交后 Flink 仍报状态文件不存在 → 记 `NEED_DECISION` 而不是 `FAILED` | 检查与提交之间文件可能被删；"状态没了"和"提交失败"是两件事，前者还有全量重扫这条路。**只认 `Cannot find checkpoint or savepoint` / `FileNotFoundException` 两种措辞**——`does not exist` 太宽，会把"源表不存在"这类真故障误藏进 NEED_DECISION |
+
+要点：**降级不等于自动全量重扫**。第 3 步只改状态与说明，平台不替人做"重读整张表"的决定。
 
 ## 后果
 
@@ -238,8 +277,8 @@ CREATE TABLE sync_recovery_item (
 | A1 | `sync_run_lost` 标记 + 候选查询接口（只读） | **已交付 2026-12-08**（`V031`、`RunLostRepository`、`GET /api/v1/recovery/candidates`，14 例用例） |
 | A2 | 恢复会话 + 后台单线程执行 + 审计 | **已交付 2026-12-08**（`V032`、`/recovery/jobs` 六个端点、`RecoveryStartup` 收敛中断会话，9 例用例） |
 | A3 | 前端「作业恢复」面板 | **已交付 2026-12-08**（`运维中心 → 作业恢复`：候选表、两步式按钮、进度、确认全量重扫弹窗，9 例用例） |
-| B1 | 实测 `external_path` 是否非空（决定「checkpoint 优先」是否真可用） | 未开始 |
-| B2 | 三级降级 + 平台补挂 checkpoints 只读卷 | 未开始 |
+| B1 | 实测 `external_path` 是否非空（决定「checkpoint 优先」是否真可用） | **已完成 2026-12-08**：`external_path` 非空、checkpoint 恢复可用；同时推翻两条推断并补了部署改动（见「实测」） |
+| B2 | 三级降级 + 平台补挂 checkpoints 只读卷 | **已完成 2026-12-08**：只读卷已补挂（B1 强制要求）；路径失效自动降级已实现（预检判定 → checkpoint 退保存点 → 需人工决定） |
 
 A1 交付时纠正了一处设计细节：保存点匹配必须对齐 **`sync_task.current_version`**（恢复按当前版本提交），
 而不是丢失那条 run 的 `task_version`。用后者会让「升级后丢失」的任务拿到旧版本保存点、

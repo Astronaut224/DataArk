@@ -221,7 +221,7 @@ public class RecoveryService {
             }
             Outcome outcome = submitOne(item);
             repository.settleItem(item.id(), outcome.status(), outcome.runId(), outcome.message(),
-                    Instant.now());
+                    Instant.now(), outcome.source());
             if (outcome.status() == RecoveryItemStatus.FAILED) {
                 auditLogRepository.recordFailure("RECOVERY_ITEM_FAILED", "task", item.taskId(),
                         "job=" + jobId + ",item=" + item.id() + "," + outcome.message());
@@ -239,43 +239,133 @@ public class RecoveryService {
     private Outcome submitOne(RecoveryItemRecord item) {
         if (item.source() == RecoveryItemSource.NONE) {
             return new Outcome(RecoveryItemStatus.NEED_DECISION, null,
-                    "没有可用的 checkpoint 或同版本保存点：全量重扫会重读整张表，等人工确认");
+                    "没有可用的 checkpoint 或同版本保存点：全量重扫会重读整张表，等人工确认", null);
         }
 
         TaskRecord task;
         try {
             task = taskService.require(item.taskId());
         } catch (RuntimeException e) {
-            return new Outcome(RecoveryItemStatus.SKIPPED, null, "任务已不存在，跳过");
+            return new Outcome(RecoveryItemStatus.SKIPPED, null, "任务已不存在，跳过", null);
         }
         // 计划之后任务又被编辑过：旧恢复源对应的是旧映射，不能拿它去套新结构
         if (task.currentVersion() != item.taskVersion()) {
             return new Outcome(RecoveryItemStatus.SKIPPED, null,
                     "任务在计划后从 v" + item.taskVersion() + " 变为 v" + task.currentVersion()
-                            + "：本次不提交，请重新生成恢复会话");
+                            + "：本次不提交，请重新生成恢复会话", null);
         }
 
+        // B2：先判恢复源是否还在。平台现在挂了 savepoints/checkpoints 两个卷，
+        // `file://` 路径可以真的查（目录 + _metadata），不必等 Flink 提交失败才发现。
+        // 只有 file:// 能查；分布式路径 checked=false，照旧交给 Flink 判断。
+        String staleReason = staleStatePathReason(item.sourcePath());
+        if (staleReason != null) {
+            return degrade(item, staleReason);
+        }
+
+        return submitWith(item, item.source(), item.sourcePath());
+    }
+
+    /**
+     * 恢复源失效时的降级（B2 三级顺序的最后一级）。
+     *
+     * <p>顺序：checkpoint 失效 → 退到同版本保存点；保存点也没有/也失效 → **需人工决定**。
+     * 绝不因为"状态文件没了"就静默改成全量重扫——那要重读整张表，得由人点头（决策 2）。
+     */
+    private Outcome degrade(RecoveryItemRecord item, String staleReason) {
+        if (item.source() == RecoveryItemSource.CHECKPOINT) {
+            java.util.Optional<String> savepoint =
+                    lostRepository.findActiveSavepoint(item.taskId(), item.taskVersion());
+            if (savepoint.isPresent()) {
+                // 保存点也要预检：两个都失效时不该再白提交一次
+                String savepointStale = staleStatePathReason(savepoint.get());
+                if (savepointStale == null) {
+                    String reason = "checkpoint 已失效（" + staleReason + "），改用同版本保存点重试";
+                    Outcome retried = submitWith(item, RecoveryItemSource.SAVEPOINT, savepoint.get());
+                    return new Outcome(retried.status(), retried.runId(),
+                            reason + "；" + retried.message(), RecoveryItemSource.SAVEPOINT);
+                }
+                return new Outcome(RecoveryItemStatus.NEED_DECISION, null,
+                        "checkpoint 与保存点都已失效（checkpoint：" + staleReason
+                                + "；保存点：" + savepointStale + "）：只能全量重扫（重读整张表），"
+                                + "请确认后执行", null);
+            }
+        }
+        return new Outcome(RecoveryItemStatus.NEED_DECISION, null,
+                "恢复源已失效（" + staleReason + "）：没有其他可用状态，只能全量重扫（重读整张表），"
+                        + "请确认后执行", null);
+    }
+
+    /** 用指定恢复源提交一次。返回的 Outcome 可能不带 source（由调用方决定是否改写）。 */
+    private Outcome submitWith(RecoveryItemRecord item, RecoveryItemSource source, String path) {
         try {
-            RunView run = runService.submit(item.taskId(), item.sourcePath());
+            RunView run = runService.submit(item.taskId(), path);
             if (run.status() == RunStatus.QUEUED) {
                 // 容量不足进了队列：这不算失败，drainQueue 会推进
                 return new Outcome(RecoveryItemStatus.QUEUED, run.id(),
-                        "已提交但容量不足，排队中：" + run.message());
+                        "已提交但容量不足，排队中：" + run.message(), source);
             }
             if (run.status() == RunStatus.FAILED) {
-                return new Outcome(RecoveryItemStatus.FAILED, run.id(), run.message());
+                // 兜底：预检放过了但提交时文件没了（或分布式路径，平台查不了）。
+                // Flink 的原话是 "Cannot find checkpoint or savepoint file/directory"。
+                if (looksLikeMissingStateFile(run.message())) {
+                    return new Outcome(RecoveryItemStatus.NEED_DECISION, run.id(),
+                            "Flink 报状态文件不存在：" + run.message() + "；需要人工决定是否全量重扫", null);
+                }
+                return new Outcome(RecoveryItemStatus.FAILED, run.id(), run.message(), source);
             }
-            return new Outcome(RecoveryItemStatus.SUBMITTED, run.id(), "已提交：" + run.status());
+            return new Outcome(RecoveryItemStatus.SUBMITTED, run.id(), "已提交：" + run.status(), source);
         } catch (com.dataark.server.common.api.ApiException e) {
             // 409（已有活跃运行等）属于"这次不适用"，跳过并说明；其余（400 配置错）算失败
             RecoveryItemStatus status = e.status() == org.springframework.http.HttpStatus.CONFLICT
                     ? RecoveryItemStatus.SKIPPED
                     : RecoveryItemStatus.FAILED;
-            return new Outcome(status, null, e.getMessage());
+            return new Outcome(status, null, e.getMessage(), source);
         } catch (RuntimeException e) {
             return new Outcome(RecoveryItemStatus.FAILED, null,
-                    "提交异常：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+                    "提交异常：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()),
+                    source);
         }
+    }
+
+    /**
+     * 恢复源路径是否已失效；null 表示"没发现失效"（或平台无能力判断）。
+     *
+     * <p>只对 `file://` 有结论：复用 {@link com.dataark.server.task.engine.SavepointPaths#preflight}，
+     * 它会真的查目录与 `_metadata`。分布式 scheme 返回 checked=false，这里一律放行——
+     * 平台没有对应客户端，不能凭"看不到"就否决一个合法路径（ADR-0026 的取舍）。
+     */
+    private String staleStatePathReason(String path) {
+        if (path == null || path.isBlank()) {
+            return null;
+        }
+        try {
+            var preflight = com.dataark.server.task.engine.SavepointPaths.preflight(path, null);
+            if (preflight.checked() && !preflight.usable()) {
+                // detail() 已写明「目录不存在 / 缺少 _metadata」这类可行动的原因
+                return preflight.detail();
+            }
+            return null;
+        } catch (RuntimeException e) {
+            // 路径格式非法（理论上不会，路径来自平台自己的记录）→ 当作失效，交给降级逻辑
+            return "路径不合法：" + e.getMessage();
+        }
+    }
+
+    /**
+     * Flink 找不到状态文件时的原文特征（兜底用，不作为唯一判据）。
+     *
+     * <p>刻意只认这两条**足够具体**的措辞：`does not exist` 太宽——"源表不存在"这类提交错误
+     * 也会命中，把真正的失败伪装成"需人工决定"。漏判的代价只是记成 FAILED（如实），
+     * 误判的代价却是把一个真故障藏进 NEED_DECISION。
+     */
+    private static boolean looksLikeMissingStateFile(String message) {
+        if (message == null) {
+            return false;
+        }
+        String lower = message.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("cannot find checkpoint or savepoint")
+                || lower.contains("filenotfoundexception");
     }
 
     /** 人在看到「需要决定」后确认全量重扫（决策 2 的唯一出口）。 */
@@ -429,7 +519,12 @@ public class RecoveryService {
     record Choice(String source, String path, String action) {
     }
 
-    /** 单条处理结果（内部用，不对外暴露）。 */
-    private record Outcome(RecoveryItemStatus status, String runId, String message) {
+    /**
+     * 单条处理结果（内部用，不对外暴露）。
+     *
+     * @param source 非 null 表示要改写明细的恢复源（降级时 checkpoint → 保存点）
+     */
+    private record Outcome(RecoveryItemStatus status, String runId, String message,
+                           RecoveryItemSource source) {
     }
 }

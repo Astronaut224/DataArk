@@ -1673,6 +1673,32 @@ docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revisi
 - 恢复期间该任务**不能建补数**（会与全量重扫抢同一张表，接口返回 409）；
 - 恢复只负责"把作业拉起来"，**不保证数据已经一致**——一致与否用核对回答。
 
+**从 checkpoint 恢复的前提（2026-12-08 实测，ADR-0057 B1）**：
+
+- `file://` 的 checkpoint 由**提交端**读取（CLI 要读 `_metadata`），所以**平台容器必须挂
+  `dataark-checkpoints` 卷**。0.3.0 起的 compose 已挂（只读）；若你手工部署/自行改了 compose 却没挂，
+  恢复会失败并报 `FileNotFoundException: Cannot find checkpoint or savepoint file/directory`——
+  这时不是"checkpoint 坏了"，是平台看不到它。
+- 集群需开 `execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION`，
+  否则作业被**优雅取消**时 checkpoint 文件会被删掉，平台记录的路径变成死路径。
+- 集群需配 `state.checkpoints.num-retained: 3`（默认 1）。平台每 30 秒轮询一次 `external_path`，
+  与 checkpoint 间隔相同；只留 1 个时，记录的路径可能已被新 checkpoint 顶掉。
+  **这个参数必须写进集群配置**（本仓 compose 的 `FLINK_PROPERTIES` 已写），
+  实测用 `flink run -Dstate.checkpoints.num-retained=3` 传下去**不生效**。
+- 外部 Flink 集群（不走本仓 compose）由现场的 `DATAARK_ENGINE_CLIENT_OPTIONS` 带 retention；
+  `num-retained` 需要现场在 flink-conf.yaml 里加。
+
+**恢复失败的常见原因对照**：
+
+| 报错 | 原因 | 处理 |
+|---|---|---|
+| `Cannot find checkpoint or savepoint file/directory` | 平台容器没挂 checkpoints 卷；或该 checkpoint 已被新 checkpoint 顶掉（`num-retained` 太小）；或作业被取消且未开 retention | 补挂卷 / 调大 `num-retained` / 开 retention；实在没有可用状态就走「确认全量重扫」 |
+| 提交时报连接被拒 / `0.0.0.0:8081` | 客户端从集群配置取到了 `rest.address: 0.0.0.0` | 确认 `.env` 的 `DATAARK_ENGINE_CLIENT_OPTIONS` 里有 `-Drest.address=flink-jobmanager` |
+
+**平台会自动兜住"状态文件没了"这种情况**（B2）：提交前先预检 `file://` 路径，失效则自动改用
+同版本保存点；保存点也没有就记成**需人工决定**（不会静默改成全量重扫）。所以明细里出现
+「恢复源已失效」的 `NEED_DECISION` 时，说明平台已经试过能试的，剩下的只有全量重扫或修好状态文件。
+
 ## 11. 发布产物
 
 | 产物 | 路径 | 说明 |

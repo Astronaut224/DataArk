@@ -133,7 +133,7 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 
 | 范围 | 数量 | 说明 |
 |---|---|---|
-| 后端 | 694 | server 607 + engine 52 + migrator 35 |
+| 后端 | 699 | server 612 + engine 52 + migrator 35 |
 | 前端 | 267（27 个文件） | Vitest 组件与工具函数用例 |
 | 浏览器 E2E | 8 条断言 | 真实浏览器 + 真实后端 + 假引擎（不证明真实同步） |
 | 鉴权冒烟 | 30 项断言 | 真实进程 |
@@ -148,7 +148,7 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 
 | 检查 | 命令 | 结果 |
 |---|---|---|
-| 后端测试 + 打包 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS，`Tests run: 694, Failures: 0`（server 607 / engine 52 / migrator 35） |
+| 后端测试 + 打包 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS，`Tests run: 699, Failures: 0`（server 612 / engine 52 / migrator 35） |
 | 前端类型检查 | `cd frontend && pnpm typecheck` | 通过（无错误输出） |
 | 前端单元测试 | `cd frontend && pnpm test` | 27 个文件 / 267 个用例通过 |
 | 前端生产构建 | `cd frontend && pnpm build` | 通过 |
@@ -216,12 +216,72 @@ L2 未完成时，对外只能说"已按 L1 验证平台侧能力"，不得给�
 | 优先级 | 事项 | 说明 |
 |---|---|---|
 | P1 | B34-L2 产能承诺 | 上线后在低峰窗口用生产规格集群补测 |
-| **P1** | **B69 JM 重建后的作业恢复** | 方案 [ADR-0057](ADR/ADR-0057-jm-rebuild-job-recovery.md)：人工一键 + 三级恢复源 + 不做自愈。**A1+A2+A3 已交付**（标记、候选、会话、单线程提交、运维界面），仅 B1 实测未做 |
+| **P1** | **B69 JM 重建后的作业恢复** | 方案 [ADR-0057](ADR/ADR-0057-jm-rebuild-job-recovery.md)：人工一键 + 三级恢复源 + 不做自愈。**A1–A3 + B1 实测 + B2 降级全部完成** |
 | 约束 | B37 多实例支持 | 需先做共享会话 + 分布式调度锁，当前仅支持单实例 |
 | P2 | 未验证项补齐 | Z8 保存点跨文件系统、M12 真实 Kettle 样本、H12 真实单 slot 排队、AE14 切换双跑、AF15 删除与实时写入并发、B69-B1 `external_path` 是否非空、AH10 E2E 进 CI |
 | P2 | 体验与工程化小项 | 见附录 A 台账（B13/B15/B17/B19/B26/B28/B30–B36/B38–B40/B67 等） |
 
 ## 7. 变更记录
+
+### 2026-12-08 B2：恢复源失效自动降级（B69 收口）
+
+B1 的实测留下一个坑：平台记录的 `external_path` 可能已被新 checkpoint 顶掉并删除，
+这时提交会失败。B2 把它变成一条有顺序的降级，而不是一个 `FAILED`。
+
+| 步骤 | 动作 |
+|---|---|
+| 1 | 提交**前**预检 `file://` 恢复源（目录 + `_metadata`，复用 `SavepointPaths.preflight`） |
+| 2 | 失效且来源是 checkpoint → 自动改用**同版本保存点**重试，明细 `source` 改写为 `SAVEPOINT` |
+| 3 | 保存点也没有/也失效 → `NEED_DECISION`（**不提交**，全量重扫要人确认） |
+| 4 | 分布式路径 → 预检 `checked=false`，放行交给 Flink（不凭"看不到"否决） |
+| 5 | 兜底：提交后仍报状态文件不存在 → `NEED_DECISION` 而非 `FAILED` |
+
+**为什么用预检而不是匹配报错文案**：CLI 失败时平台只拿得到 `tail(output)` 的片段，
+靠 "Cannot find checkpoint" 这种英文字符串做判定，换个 Flink 版本或话术就会失效。
+平台现在挂了两个卷，能直接查文件——确定性判定优于文本匹配。文案匹配只保留为兜底网。
+
+**证据**：新增 5 例（`RecoveryJobApiTest` 14 例）：失效→退保存点且 `source` 真的被改写、
+都失效→`NEED_DECISION` 且 `engineClient.submit` **一次都没被调用**、两者同时失效直接决策、
+保存点自己失效不再降级、本地有效路径（真建目录 + `_metadata`）不被误判。
+`mvn clean verify` → **699 例全绿**。
+
+**同时更新的文档**：ADR-0057 增加「降级实现」一节（含每步依据）；API.md §10.13.4 说明
+`NEED_DECISION` 现在也覆盖"原恢复源已失效"；RUNBOOK §10.12 补一句"平台会自动兜住状态文件没了"。
+
+### 2026-12-08 B1 实测：`external_path` 非空，但 checkpoint 恢复需要平台挂卷（两条推断被推翻）
+
+用**部署同款镜像**（`dataark/dataark-server:0.2.9-cdc`，内置 Flink 1.20.1）起 JM+TM，
+按部署的 `FLINK_PROPERTIES` 配好，提交有状态示例作业后逐项测量。结论与原来的推断不一致，
+按仓库铁律以实测为准，并回头改了部署。
+
+| # | 测量 | 结果 |
+|---|---|---|
+| 1 | 原部署配置（**未开** retention）下的 `external_path` | **非空**：`file:/data/dataark/checkpoints/<jid>/chk-N` |
+| 2 | `docker kill` JM 后重建（卷保留） | `/jobs/overview` 空（B69 症状），卷里 checkpoint 文件仍在 |
+| 3 | 提交端**挂**卷时从 checkpoint 恢复 | 成功，`counts.restored=1` |
+| 4 | 提交端**不挂**卷（原部署拓扑）时恢复 | **失败**：`FileNotFoundException: Cannot find checkpoint or savepoint file/directory` |
+| 5 | 未开 retention 时优雅取消 | checkpoint 文件**被删** |
+| 6 | 开 `RETAIN_ON_CANCELLATION` 后取消 | 文件保留 |
+| 7 | `num-retained` 用 `flink run -D` 传 | **不生效**（22 个仍只留 1 个）；写进 `FLINK_PROPERTIES` 后保留 3 个 |
+
+**两条被推翻的推断**（都写进了 ADR，避免以后照着错的做设计）：
+
+1. 不是「retention 关了就没有 `external_path`」——只要 checkpoint 落到持久目录，它就有值；
+   retention 管的是"取消后文件还在不在"。
+2. 不是「路径由 JobManager 解析、客户端无所谓」——`file://` 在**提交端**就要能读到
+   （CLI 要读 `_metadata`）。所以平台不挂 checkpoints 卷不是"预检误报"，而是**功能直接失败**。
+
+**由此改的三处部署**：`dataark-server` 挂 `dataark-checkpoints:/data/dataark/checkpoints:ro`；
+Flink 加 `externalized-checkpoint-retention: RETAIN_ON_CANCELLATION`；
+Flink 加 `state.checkpoints.num-retained: 3`（配 3 是因为平台每 30 秒轮询一次 `external_path`，
+与 checkpoint 间隔相同，只留 1 个时记录的路径可能已被顶掉）。外部 Flink 集群由
+`DATAARK_ENGINE_CLIENT_OPTIONS` 带 retention（`-D` 方式已实测有效），`num-retained` 需集群侧配。
+
+**证据**：`docker compose config` 渲染确认平台侧 `read_only: true`、JM 侧读写；
+`bash -n` 两个部署脚本通过。测试集群（容器/网络/卷）已全部清理。
+
+**仍未验证**：全量重扫的真实代价（只有 5M 行约 65 秒）；保存点在"不挂卷"时是否同样失败；
+路径失效的自动降级（B2 未做——记录路径被顶掉时当前记 `FAILED`，不会降级为「需人工决定」）。
 
 ### 2026-12-08 B69-A3：前端「作业恢复」面板（A1+A2+A3 收官，B1 未做）
 
@@ -1112,7 +1172,7 @@ docker compose --env-file .loop/compose.env -f deploy/compose/compose.loop.yml -
 > 规则：每条必须写清「现象/影响/建议做法/验收口径/建议阶段」，不允许只写一句「待优化」。
 > 当前修复阶段内的缺陷不记在这里（它们直接修 + 补测试 + 写进 ADR/PRD）。
 
-最后更新：2026-12-08（B69-A3 已交付：作业恢复面板上线，A1+A2+A3 收官；B68 已关闭）
+最后更新：2026-12-08（B69 全部完成：A1–A3 + B1 实测 + B2 失效降级，699 例后端用例全绿）
 
 ### 优先级说明
 
@@ -1247,7 +1307,7 @@ docker compose --env-file .loop/compose.env -f deploy/compose/compose.loop.yml -
   同表被**两个不同任务**写的互斥（B04 原文另一条建议，属独立问题）；
   切换成功后无自动回滚。**界面入口已由 B64 补上**（运行弹窗内的切换区块）。
 
-#### B69 JM 重建后只能逐个手工重提，没有批量恢复入口【P1，2026-12-08 定方案；**A1+A2+A3 已交付**，B1 未做】
+#### B69 JM 重建后只能逐个手工重提，没有批量恢复入口【P1，2026-12-08 **A1+A2+A3+B1+B2 全部完成**】
 
 - **现象**：本项目没有启用 Flink HA。JobManager 一旦重建（容器 `up -d` 重建、OOM、节点重启、
   改配置后重新拉起），作业元数据随 JM 内存消失，**作业不会自己回来**。平台能把 run 收敛为
@@ -1322,11 +1382,34 @@ docker compose --env-file .loop/compose.env -f deploy/compose/compose.loop.yml -
   - 过程中两个实测结论（不是推断）：①Element Plus 的 `data-test` 会**透传到内部 `<textarea>`**，
     选择器写成 `textarea[data-test=...]`；②`el-dialog` 未设 `append-to-body` 时**就地渲染**，
     与 `extra-key-repair.spec.ts` 里那个 teleport 到 body 的弹窗不同，取元素要两处都找。
-- **B1 未做**：`external_path` 是否真非空仍未实测。
-- **未验证**（B1 必补，不得写进对外文档）：`external_path` 在未开启 externalized retention 时是否为空
-  （若为空，「checkpoint 优先」这一级实际不可用，方案退化为「保存点优先」）；
-  `-t remote` 下 checkpoint 路径由 JobManager 解析（推断成立，需实测）；
-  上亿行表全量重扫的真实代价（界面上的代价提示目前只能定性）。
+- **B1 实测完成（2026-12-08）**：用部署同款镜像（`dataark-server:0.2.9-cdc`，内置 Flink 1.20.1）
+  起 JM+TM，按部署配置提交有状态作业逐项测量。**两条原推断被实测否定**：
+  1. `external_path` **非空**（`file:/data/dataark/checkpoints/<jid>/chk-N`）——它与 retention 无关，
+     只要 checkpoint 落到持久目录就有值；
+  2. `file://` checkpoint **由提交端读取**（CLI 要读 `_metadata`），不是 JM 解析。
+     平台容器不挂 checkpoints 卷时，恢复直接失败：
+     `FileNotFoundException: Cannot find checkpoint or savepoint file/directory`。
+  同时确认：JM 崩溃重建后作业全丢、checkpoint 文件仍在卷里；提交端挂上卷后
+  `counts.restored=1`（真接上了）；未开 retention 时优雅取消会删掉 checkpoint 文件。
+  **由此改了三处部署**：①`dataark-server` 挂 `dataark-checkpoints:ro`；
+  ②Flink 加 `externalized-checkpoint-retention: RETAIN_ON_CANCELLATION`；
+  ③`state.checkpoints.num-retained: 3`（实测用 `-D` 传给 `flink run` **不生效**，必须进集群配置）。
+- **B2 已完成（2026-12-08）**：路径失效自动降级。
+  - 提交**前**对 `file://` 恢复源做预检（复用 `SavepointPaths.preflight`，真查目录 + `_metadata`）——
+    平台现在两个卷都挂了，能真查，不必等 Flink 报错。
+  - 失效时：checkpoint → **自动改用同版本保存点**重试（明细 `source` 改写为 `SAVEPOINT`，
+    审计与界面都看得出实际用了哪一级）；保存点**也会预检**，两者都失效或本来没有保存点
+    → 记 `NEED_DECISION`（**不提交**，两个都失效时不再白提交一次）。
+  - 分布式 scheme（hdfs/s3）预检 `checked=false` → 放行交给 Flink，不凭"看不到"否决合法路径。
+  - 兜底：提交后 Flink 仍报状态文件不存在 → 同样记 `NEED_DECISION` 而非 `FAILED`
+    （只认 `Cannot find checkpoint or savepoint` / `FileNotFoundException` 两种措辞；
+    `does not exist` 太宽，会把"源表不存在"这类真故障误藏进 NEED_DECISION）。
+  - **降级不等于自动全量重扫**：最后一级只改状态与说明，仍要人确认（决策 2）。
+  - 证据：新增 5 例（`RecoveryJobApiTest` 共 14 例）——checkpoint 失效→退保存点且 `source` 被改写、
+    都失效→`NEED_DECISION` 且零提交、两者同时失效→直接决策不白提交、保存点自己失效不再降级、
+    **本地有效路径不被误判**；`mvn clean verify` → **699 例全绿**（server 612 / engine 52 / migrator 35）。
+- **未验证**（不写成结论）：全量重扫的真实代价（只有 5M 行约 65 秒的证据）；保存点在"不挂卷"时
+  是否同样失败（平台一直挂 savepoints，未暴露）。
 
 ### 二、数据正确性
 
@@ -1692,7 +1775,7 @@ docker compose --env-file .loop/compose.env -f deploy/compose/compose.loop.yml -
 | 升级切换 | ~~B04~~（已关闭：后端+契约+B64 界面入口；真实双跑未验证） |
 | 数据修复 | ~~B29~~（已关闭：两步确认+执行前复核+快照+审计+B64 界面入口；真实 DELETE 2026-12-08 已实测语法/影响行数/分块上限，删除与实时写入并发未验证；仅整数主键） |
 | 未闭环 | B34 的 **L2**（产能承诺；L1 已于 2026-11-26 闭环） |
-| 部分实现 | **B69** JM 重建后的作业恢复（ADR-0057）：A1 标记/候选 + A2 会话/单线程提交 + A3 运维界面已交付；仅 B1（`external_path` 实测）未做 |
+| 已交付 | **B69** JM 重建后的作业恢复（ADR-0057）：A1 标记/候选 + A2 会话/单线程提交 + A3 运维界面 + B1 实测（含部署挂卷与 retention）+ B2 失效降级 |
 | 未闭环 P2 | B13、B15、B17、B19、B26、B28、B30–B33、B35、B36、B38–B40、B67 |
 
 > **B23 关闭说明（2026-11-24）**：`tests/e2e/run.sh` 一键跑完「起隔离 MySQL → 造数 → 建 Doris 库表 →
