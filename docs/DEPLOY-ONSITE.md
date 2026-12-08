@@ -644,7 +644,9 @@ docker run --rm -v <项目>_dataark-data:/d -v /backup:/b alpine \
 
 ```bash
 grep CLIENT_OPTIONS .env
-# 应包含 -Dexecution.checkpointing.interval=30s 与 -Dstate.checkpoints.dir=...
+# 应包含 -Dexecution.checkpointing.interval=30s、-Dstate.checkpoints.dir=...
+# 以及 -Dexecution.checkpointing.externalized-checkpoint-retention=RETAIN_ON_CANCELLATION
+# （没有 retention 时，作业被取消后 checkpoint 文件会被删掉，平台记录的路径变成死路径）
 ```
 
 缺了就补回，然后 `bash install.sh`（会重建容器，作业需重新提交）。

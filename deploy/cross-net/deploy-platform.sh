@@ -359,8 +359,8 @@ prepare_env() {
           set_env DATAARK_ENGINE_CLIENT_OPTIONS "$cur_opts" "$ENV_FILE"
           ;;
         *)
-          set_env DATAARK_ENGINE_CLIENT_OPTIONS "${cur_opts},-Dexecution.checkpointing.interval=30s,-Dexecution.checkpointing.min-pause=10s,-Dexecution.checkpointing.timeout=10min,-Dstate.checkpoints.dir=file:///data/dataark/checkpoints,-Dstate.savepoints.dir=file:///data/dataark/savepoints" "$ENV_FILE"
-          log "已追加 checkpoint（30 秒）与 savepoint 目录：作业重启后可从保存点续跑"
+          set_env DATAARK_ENGINE_CLIENT_OPTIONS "${cur_opts},-Dexecution.checkpointing.interval=30s,-Dexecution.checkpointing.min-pause=10s,-Dexecution.checkpointing.timeout=10min,-Dexecution.checkpointing.externalized-checkpoint-retention=RETAIN_ON_CANCELLATION,-Dstate.checkpoints.dir=file:///data/dataark/checkpoints,-Dstate.savepoints.dir=file:///data/dataark/savepoints" "$ENV_FILE"
+          log "已追加 checkpoint（30 秒）、保存点/checkpoint 目录与取消后保留策略：作业重启后可从保存点或 checkpoint 续跑"
           ;;
       esac
     fi

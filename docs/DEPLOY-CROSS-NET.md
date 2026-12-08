@@ -761,9 +761,20 @@ bash deploy/cross-net/deploy-platform.sh up --cdc
    - `DATAARK_ENGINE_FLINK_REST_URL=http://flink-jobmanager:8081`
    - `DATAARK_ENGINE_JARS=/opt/flink-cdc/lib/mysql-connector-j-8.4.0.jar`
    - `DATAARK_ENGINE_CLIENT_OPTIONS=-Drest.address=flink-jobmanager,-Djobmanager.rpc.address=flink-jobmanager`
+     以及（首次写入时自动追加）checkpoint 相关参数：
+     `-Dexecution.checkpointing.interval=30s`、`-Dstate.checkpoints.dir=file:///data/dataark/checkpoints`、
+     `-Dexecution.checkpointing.externalized-checkpoint-retention=RETAIN_ON_CANCELLATION`
    - `DATAARK_ENGINE_SAVEPOINT_DIRECTORY=file:///data/dataark/savepoints`
 3. 带 `--profile cdc` 启动，于是额外拉起 `flink-jobmanager` 与 `flink-taskmanager`；
-4. 三个容器共享 `dataark-savepoints` 卷（保存点是 JobManager 写的，平台要能读到）。
+4. 三个容器共享 `dataark-savepoints` **与 `dataark-checkpoints`** 两个卷：保存点/checkpoint 都是
+   JobManager 写的，平台要能读到——**不挂 checkpoints 卷时从 checkpoint 恢复会直接失败**
+   （`FileNotFoundException: Cannot find checkpoint or savepoint file/directory`，2026-12-08 实测，
+   见 `RUNBOOK` §10.12）。
+
+> `state.checkpoints.num-retained: 3` 只在 `deploy/compose/compose.images.yml` 的 `FLINK_PROPERTIES`
+> 里生效——实测用 `-D` 传给 `flink-cdc.sh` **不生效**。若现场用的是**自建 Flink 集群**，
+> 需要在它的 `flink-conf.yaml` 里加这一项（以及 retention），否则 checkpoint 只保留最新 1 个，
+> 平台记录的路径可能已被顶掉。
 
 验证引擎是否就绪：
 

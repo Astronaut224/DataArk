@@ -174,6 +174,9 @@ POST /api/v1/runs/{runId}/cancel  → PATCH /jobs/{id}?mode=cancel → STOPPING
 - `dataark-web` 由 Nginx 托管 `dist`（Element Plus 按需引入后入口 JS 209 kB）；
 - server 带 HEALTHCHECK，web 通过 `depends_on: service_healthy` 等待后端就绪；
 - 元数据库落在命名卷 `dataark-data`（容器内 `/var/lib/dataark`），容器重建不丢配置；
+- Flink 的状态目录是两个命名卷 `dataark-savepoints` / `dataark-checkpoints`，**平台与 JM 都要挂**：
+  `file://` 的保存点/checkpoint 在**提交端**就要能读到（Flink CLI 要读 `_metadata` 构造 JobGraph），
+  平台侧只挂不写。只挂 savepoints 时从 checkpoint 恢复会失败（2026-12-08 实测，ADR-0057）；
 - Compose 命令必须使用 `deploy/scripts/compose.sh`（或 `--env-file .env`），
   否则根目录 `.env` 不会被读取，`DATAARK_MASTER_KEY` 为空。
 

@@ -364,9 +364,11 @@ ENVEOF
     set_env DATAARK_ENGINE_JARS "/opt/flink-cdc/lib/mysql-connector-j-8.4.0.jar"
     set_env DATAARK_ENGINE_SAVEPOINT_DIRECTORY "file:///data/dataark/savepoints"
     # checkpoint 必须随提交参数下发（集群侧配置对 CLI 提交的作业不生效，实测踩过）
+    # externalized retention：作业被取消后保留 checkpoint，否则平台记录的 external_path 会变成死路径
+    # （2026-12-08 实测，ADR-0057 B1）。`num-retained` 不能走这里——实测 -D 传下去不生效，只能配集群。
     if ! grep -q '^DATAARK_ENGINE_CLIENT_OPTIONS=.*checkpointing.interval' .env; then
       set_env DATAARK_ENGINE_CLIENT_OPTIONS \
-"-Drest.address=flink-jobmanager,-Djobmanager.rpc.address=flink-jobmanager,-Dexecution.checkpointing.interval=30s,-Dexecution.checkpointing.min-pause=10s,-Dexecution.checkpointing.timeout=10min,-Dstate.checkpoints.dir=file:///data/dataark/checkpoints,-Dstate.savepoints.dir=file:///data/dataark/savepoints"
+"-Drest.address=flink-jobmanager,-Djobmanager.rpc.address=flink-jobmanager,-Dexecution.checkpointing.interval=30s,-Dexecution.checkpointing.min-pause=10s,-Dexecution.checkpointing.timeout=10min,-Dexecution.checkpointing.externalized-checkpoint-retention=RETAIN_ON_CANCELLATION,-Dstate.checkpoints.dir=file:///data/dataark/checkpoints,-Dstate.savepoints.dir=file:///data/dataark/savepoints"
     fi
   else
     set_env DATAARK_SERVER_IMAGE "dataark/dataark-server:${tag}"

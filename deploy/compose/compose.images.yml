@@ -69,6 +69,12 @@ services:
       - dataark-data:/var/lib/dataark
       # 保存点目录必须与 Flink JobManager 共享（保存点是 JM 写的，平台只读路径做探测）
       - dataark-savepoints:/data/dataark/savepoints
+      # checkpoint 目录也必须共享（2026-12-08 实测，ADR-0057 B1）：
+      # `file://` 的 checkpoint 在**提交端**要被读取（CLI 要读 `_metadata` 才能构造 JobGraph）。
+      # 平台容器不挂这个目录时，从 checkpoint 恢复会直接失败：
+      #   FileNotFoundException: Cannot find checkpoint or savepoint file/directory
+      # 挂上后同一路径恢复成功（counts.restored=1）。平台只读，不写 checkpoint。
+      - dataark-checkpoints:/data/dataark/checkpoints:ro
     restart: unless-stopped
 
   # ------------------------------------------------------------------ Flink 集群（可选）
@@ -89,6 +95,15 @@ services:
         state.checkpoints.dir: file:///data/dataark/checkpoints
         state.savepoints.dir: file:///data/dataark/savepoints
         execution.checkpointing.interval: 30s
+        # 作业被取消后仍保留 checkpoint（2026-12-08 实测，ADR-0057 B1）：
+        # 默认 NO_EXTERNALIZED_CHECKPOINTS 会在取消时删掉 checkpoint 文件，
+        # 于是平台记录的 external_path 变成死路径，JM 重建后无从恢复。
+        execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
+        # 保留最近 3 个 checkpoint（默认 1）：平台每 30 秒轮询一次 external_path，
+        # 与 checkpoint 间隔相同，只留 1 个时记录的路径可能已被新 checkpoint 顶掉并删除。
+        # 【注意】这一项必须放集群配置——实测用 `flink run -Dstate.checkpoints.num-retained=3`
+        # 传下去**不生效**（仍只留 1 个），放进 FLINK_PROPERTIES 后确认保留 3 个。
+        state.checkpoints.num-retained: 3
     ports:
       # Flink Web UI 只是排障用，**默认不映射到宿主机**：共享主机上端口很紧张
       # （2026-12-02 实测 18081/18082/18091/18092 全被别人的服务占用，导致整个部署失败）。
