@@ -13,12 +13,20 @@
 
 name: ${DATAARK_COMPOSE_PROJECT:-dataark-dev}
 
+# 日志上限：Docker 默认 json-file 不轮转，长期跑会写满磁盘（2026-12-08）
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
 services:
   dataark-server:
     build:
       context: ../..
       dockerfile: deploy/docker/server/Dockerfile
-    image: ${DATAARK_IMAGE_NAMESPACE:-dataark}/dataark-server:${DATAARK_TAG:-0.2.0}
+    image: ${DATAARK_IMAGE_NAMESPACE:-dataark}/dataark-server:${DATAARK_TAG:-0.3.0}
+    logging: *default-logging
     environment:
       DATAARK_SERVER_PORT: "8080"
       DATAARK_SERVER_LOG_LEVEL: ${DATAARK_SERVER_LOG_LEVEL:-INFO}
@@ -59,7 +67,8 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/web/Dockerfile
-    image: ${DATAARK_IMAGE_NAMESPACE:-dataark}/dataark-web:${DATAARK_TAG:-0.2.0}
+    image: ${DATAARK_IMAGE_NAMESPACE:-dataark}/dataark-web:${DATAARK_TAG:-0.3.0}
+    logging: *default-logging
     depends_on:
       dataark-server:
         # 等后端健康检查通过再启动 Nginx，避免首屏长期 502

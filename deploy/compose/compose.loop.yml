@@ -13,15 +13,23 @@
 #   * compose.loop.yml：自带 MySQL 8.0 + Doris 3.1.4 + Flink 1.20.1 + 平台，用于本机复现闭环。
 #
 # 版本刻意与项目锁定版本一致（见 ADR-0002、docs/PERF.md §5.9）：
-#   MySQL 8.0（8.4 移除了 SHOW MASTER STATUS，Debezium 会拿不到位点）
+#   MySQL 8.0（本机既有镜像；8.4 也已实测可跑 CDC，见 ADR-0056，这里不刻意升级）
 #   Doris 3.1.4、Flink 1.20.1、Flink CDC 3.7.0-1.20
 
 name: ${DATAARK_LOOP_PROJECT:-dataark-loop}
+
+# 日志上限：Docker 默认 json-file 不轮转，长期跑会写满磁盘（2026-12-08）
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
 
 services:
   # ---------------------------------------------------------------- 源库（MySQL + binlog）
   mysql:
     image: ${DATAARK_LOOP_MYSQL_IMAGE:-mysql:8.0}
+    logging: *default-logging
     command:
       - --server-id=1
       - --log-bin=mysql-bin
@@ -47,6 +55,7 @@ services:
   # ---------------------------------------------------------------- 目标库（Doris FE）
   doris-fe:
     image: ${DATAARK_LOOP_DORIS_FE_IMAGE:-apache/doris:fe-3.1.4}
+    logging: *default-logging
     environment:
       FE_SERVERS: fe1:${DATAARK_LOOP_FE_IP:-172.31.0.10}:9010
       FE_ID: "1"
@@ -65,6 +74,7 @@ services:
 
   doris-be:
     image: ${DATAARK_LOOP_DORIS_BE_IMAGE:-apache/doris:be-3.1.4}
+    logging: *default-logging
     depends_on:
       - doris-fe
     environment:
@@ -80,6 +90,7 @@ services:
   # ---------------------------------------------------------------- CDC 引擎（Flink）
   flink-jm:
     image: ${DATAARK_LOOP_FLINK_IMAGE:-flink:1.20.1-scala_2.12-java17}
+    logging: *default-logging
     command: jobmanager
     environment:
       JOB_MANAGER_RPC_ADDRESS: flink-jm
@@ -95,6 +106,7 @@ services:
   # 用 --scale taskmanager=N 起多个；每个 TM 的 slot 数与内存由脚本按预算分配
   taskmanager:
     image: ${DATAARK_LOOP_FLINK_IMAGE:-flink:1.20.1-scala_2.12-java17}
+    logging: *default-logging
     command: taskmanager
     depends_on:
       - flink-jm
@@ -111,7 +123,8 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/loop-server/Dockerfile
-    image: ${DATAARK_LOOP_SERVER_IMAGE:-dataark/loop-server:0.2.0}
+    image: ${DATAARK_LOOP_SERVER_IMAGE:-dataark/loop-server:0.3.0}
+    logging: *default-logging
     depends_on:
       mysql:
         condition: service_healthy
@@ -149,11 +162,12 @@ services:
       - loop
 
   # ---------------------------------------------------------------- 前端（可选）
-  # 镜像已在上轮构建过（dataark/dataark-web:0.2.0）；没有镜像时先：
-  #   docker build -f deploy/docker/web/Dockerfile -t dataark/dataark-web:0.2.0 .
+  # 镜像已在上轮构建过（dataark/dataark-web:0.3.0）；没有镜像时先：
+  #   docker build -f deploy/docker/web/Dockerfile -t dataark/dataark-web:0.3.0 .
   # nginx 反代写死了 http://dataark-server:8080，所以本服务名不能改。
   dataark-web:
-    image: ${DATAARK_LOOP_WEB_IMAGE:-dataark/dataark-web:0.2.0}
+    image: ${DATAARK_LOOP_WEB_IMAGE:-dataark/dataark-web:0.3.0}
+    logging: *default-logging
     profiles: ["web"]
     depends_on:
       dataark-server:

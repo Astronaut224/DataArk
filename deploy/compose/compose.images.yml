@@ -15,13 +15,24 @@
 
 name: ${DATAARK_COMPOSE_PROJECT:-dataark-deploy}
 
+# 日志上限（2026-12-08）：Docker 默认的 json-file 驱动**不轮转**，容器日志会一直长。
+# 现场是长期运行 + 30 秒一轮巡检，磁盘写满会变成"平台整体停摆"，而且没有任何告警，
+# 属于最安静的一类事故。50m × 5 = 单容器上限 250MB，够排障，也不会撑爆根分区。
+# 需要集中日志时改成 syslog/journald/fluentd 驱动，但**任何驱动都要有上限**。
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
 services:
   dataark-server:
     # 默认是精简镜像；要做 CDC 时把 DATAARK_SERVER_IMAGE 指向 -cdc 变体
-    # （形如 dataark/dataark-server:0.2.0-cdc，内含 Flink 1.20.1 + Flink CDC 3.7.0）
-    image: ${DATAARK_SERVER_IMAGE:-dataark/dataark-server:0.2.0}
+    # （形如 dataark/dataark-server:0.3.0-cdc，内含 Flink 1.20.1 + Flink CDC 3.7.0）
+    image: ${DATAARK_SERVER_IMAGE:-dataark/dataark-server:0.3.0}
     # 镜像必须已存在于本地；禁止 compose 联网拉取，出错时给出明确提示而不是卡住
     pull_policy: never
+    logging: *default-logging
     environment:
       DATAARK_SERVER_PORT: "8080"
       DATAARK_SERVER_LOG_LEVEL: ${DATAARK_SERVER_LOG_LEVEL:-INFO}
@@ -65,8 +76,9 @@ services:
   # 这两个服务与 dataark-server 用的是**同一个镜像**（-cdc 变体），
   # 所以服务器上不需要另外下载 Flink 发行版，镜像一 load 就齐了。
   flink-jobmanager:
-    image: ${DATAARK_SERVER_IMAGE:-dataark/dataark-server:0.2.0}
+    image: ${DATAARK_SERVER_IMAGE:-dataark/dataark-server:0.3.0}
     pull_policy: never
+    logging: *default-logging
     profiles: ["cdc"]
     command: ["jobmanager"]
     environment:
@@ -96,8 +108,9 @@ services:
     restart: unless-stopped
 
   flink-taskmanager:
-    image: ${DATAARK_SERVER_IMAGE:-dataark/dataark-server:0.2.0}
+    image: ${DATAARK_SERVER_IMAGE:-dataark/dataark-server:0.3.0}
     pull_policy: never
+    logging: *default-logging
     profiles: ["cdc"]
     command: ["taskmanager"]
     depends_on:
@@ -124,8 +137,9 @@ services:
     restart: unless-stopped
 
   dataark-web:
-    image: ${DATAARK_IMAGE_NAMESPACE:-dataark}/dataark-web:${DATAARK_TAG:-0.2.0}
+    image: ${DATAARK_IMAGE_NAMESPACE:-dataark}/dataark-web:${DATAARK_TAG:-0.3.0}
     pull_policy: never
+    logging: *default-logging
     depends_on:
       dataark-server:
         # 等后端健康检查通过再启动 Nginx，避免首屏长期 502

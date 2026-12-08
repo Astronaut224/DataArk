@@ -1163,6 +1163,8 @@ bash deploy/scripts/loop-stack.sh down --purge    # 停并删数据卷
 | Doris 建表权限（如需自动建表） | 与 DBA 确认 | CDC 首启失败 |
 | 源库 CDC 权限（REPLICATION SLAVE/CLIENT） | `SHOW GRANTS` | 实时同步起不来 |
 | 磁盘余量 ≥ 10 倍元数据库大小 | `df -h` | 备份/恢复时空间不足 |
+| **容器日志有上限**（见 10.11） | `docker compose config \| grep -A3 logging` | 默认 json-file 不轮转，长期运行写满磁盘 → 平台整体停摆 |
+| **版本可追溯**（见 10.11） | `curl -s :8080/api/v1/health` 看 `version` / `commit` | 出问题时分不清现场跑的是哪个包、哪个提交 |
 | 已确认目标表 key 模型（UNIQUE/DUP） | `SHOW CREATE TABLE` | DUP 模型下补数会重复 |
 | **是否配置 sequence 列**（乱序业务必备） | 任务页确认 | 迟到数据覆盖新值（ADR-0013） |
 | **部署为单个后端实例**（见 10.0） | `ps`/容器编排确认只有 1 个 dataark-server | 多实例会随机掉登录、重复推进队列 |
@@ -1573,6 +1575,58 @@ SELECT created_at, actor, action, detail FROM sync_audit_log
 
 > 未验证：真实 Doris 上的 DELETE 尚未实测（本机无集群）。首次在真实环境使用时，
 > 建议先在可重建的测试表上跑一遍，确认 `deletedRows` 与 `SELECT COUNT(*)` 的差值一致。
+
+### 10.11 容器日志上限与构建标识核对（2026-12-08）
+
+**为什么单列一节**：这两条都属于「平时完全没感觉、出事时才发现」的基础设施缺口——
+一个会悄悄把磁盘写满，另一个会让你在排障时对着一个自称 `0.2.0` 的 0.2.9 实例。
+
+#### 10.11.1 容器日志必须有上限
+
+Docker 默认的 `json-file` 日志驱动**不轮转**：`docker run` 起一个长期运行的容器，
+`/var/lib/docker/containers/<id>/*-json.log` 会一直长。平台每 30 秒一轮巡检、每个请求一行日志，
+现场跑几个月后根分区被写满，表现为「数据库写入失败 / 进程被杀 / 平台整体停摆」，
+而且**没有任何前置告警**。
+
+三份 compose（`deploy/compose/compose.images.yml`、`compose.dev.yml`、`compose.loop.yml`）
+已统一加上限：`max-size=50m`、`max-file=5`（单容器最多 250MB）。
+
+```bash
+# 确认生效（应能看到 driver: json-file + max-size: 50m / max-file: "5"）
+docker compose -f compose.yml config | grep -A4 logging
+# 看实际占用
+docker ps -q | xargs -r docker inspect --format '{{.Name}} {{.LogPath}}' | while read n p; do
+  [ -n "$p" ] && [ -f "$p" ] && echo "$(du -h "$p" | cut -f1)  $n"
+done
+```
+
+要集中采集时改成 `syslog` / `journald` / `fluentd` 驱动，但**任何驱动都要有上限**；
+宿主机层面的 docker 日志清理（`deploy/scripts/audit-retention.sh` 只管审计表，不管容器日志）不要混为一谈。
+
+#### 10.11.2 版本/提交必须能从运行实例读出来
+
+`GET /api/v1/health` 自 0.3.0 起返回三个构建标识：
+
+| 字段 | 含义 | 取值 |
+|---|---|---|
+| `version` | 交付包标签（`build-bundle.sh` 的 `--tag`） | 如 `0.3.0`；未注入的本地构建回落 Maven 版本 |
+| `commit` | git 提交短 SHA | 如 `3594e67`；工作区不干净时带 `+dirty`；未注入为 `unknown` |
+| `buildTime` | 构建时间 | UTC ISO-8601；未注入为 `unknown` |
+
+```bash
+curl -s http://127.0.0.1:8080/api/v1/health \
+  | grep -o '"version":"[^"]*"\|"commit":"[^"]*"\|"buildTime":"[^"]*"'
+# 容器内一行日志里也有（启动时打印一次，不必调接口）
+docker logs dataark-server 2>&1 | grep '构建标识'
+# 镜像 label 同源
+docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' dataark/dataark-server:0.3.0
+```
+
+判读规则：
+
+- `commit=unknown` → 这个包不是由 `build-bundle.sh` 打的，**不能当作可复现的发版产物**；
+- `commit` 带 `+dirty` → 构建时工作区有未提交改动，现场复现问题前先确认那部分改动是否已合并；
+- `version` 与 `MANIFEST.txt` 的 `版本` 不一致 → 镜像/安装脚本版本串了，按 10.3 重新升级。
 
 ## 11. 发布产物
 
