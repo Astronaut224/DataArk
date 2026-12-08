@@ -221,7 +221,9 @@ paths:
                 data:
                   status: UP
                   application: dataark-server
-                  version: 0.2.0
+                  version: 0.3.0
+                  commit: 3594e67
+                  buildTime: '2026-12-08T02:30:00Z'
                   profile: local
                   javaVersion: 21.0.11
                   startedAt: '2026-11-23T11:00:00Z'
@@ -2613,7 +2615,7 @@ components:
           example: 3f1c9a2e-7b0d-4c2a-9f7e-1a2b3c4d5e6f
     HealthData:
       type: object
-      required: [status, application, version, profile, javaVersion, startedAt, uptimeSeconds]
+      required: [status, application, version, commit, buildTime, profile, javaVersion, startedAt, uptimeSeconds]
       properties:
         status:
           type: string
@@ -2624,8 +2626,20 @@ components:
           example: dataark-server
         version:
           type: string
-          description: 构建版本，由 Maven 资源过滤写入
-          example: 0.2.0
+          description: |
+            发布标签（交付包 tag 参数），由打包时注入；未注入的本地构建回落到 Maven 版本。
+            现场排查「装的是哪个包」以本字段 + `commit` 为准，不看 MANIFEST.txt 也行。
+          example: 0.3.0
+        commit:
+          type: string
+          description: |
+            git 提交短 SHA；工作区有未提交改动时带 `+dirty`。
+            `unknown` 表示构建时没有注入（本地直构），**不代表某个具体提交**，不能据此认定版本可复现。
+          example: 3594e67
+        buildTime:
+          type: string
+          description: 构建时间（UTC ISO-8601）；`unknown` 表示未注入。
+          example: '2026-12-08T02:30:00Z'
         profile:
           type: string
           description: 当前 Spring profile，未指定为 default

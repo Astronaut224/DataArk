@@ -33,7 +33,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-TAG="${DATAARK_TAG:-0.2.0}"
+TAG="${DATAARK_TAG:-0.3.0}"
 NAMESPACE="${DATAARK_IMAGE_NAMESPACE:-dataark}"
 ARCH="${DATAARK_ARCH:-amd64}"
 OUT_BASE="${DATAARK_BUNDLE_DIR:-$ROOT_DIR/dist-bundle}"
@@ -65,7 +65,7 @@ usage() {
 
 可选参数：
   --arch amd64|arm64   目标服务器架构（默认 amd64）
-  --tag 0.2.1          版本号（默认取 DATAARK_TAG 或 0.2.0）
+  --tag 0.2.1          版本号（默认取 DATAARK_TAG 或 0.3.0）
   --namespace dataark  镜像前缀
   --out-dir <目录>     输出目录（默认 ./dist-bundle）
   --platform-only      只打平台镜像，不含 Flink/CDC
@@ -127,6 +127,20 @@ APT_MIRROR="${DATAARK_APT_MIRROR:-mirrors.tuna.tsinghua.edu.cn}"
 build_args+=(--build-arg "APT_MIRROR=$APT_MIRROR")
 log "apt 镜像源：$APT_MIRROR"
 
+# 构建可追溯性（2026-12-08）：把「这次是哪个提交、什么时候、打的哪个 tag」同时写进
+# jar（健康接口 + 启动日志）与镜像 label。此前 LABEL 写死 0.2.0，0.2.9 的包仍自称 0.2.0，
+# 现场无法从运行实例判断装的是哪个包。
+# 工作区有未提交改动时打 +dirty —— 最怕"看着像发版包，其实夹着本地改动"。
+GIT_COMMIT="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+if [ "$GIT_COMMIT" != "unknown" ] && [ -n "$(git -C "$ROOT_DIR" status --porcelain 2>/dev/null)" ]; then
+  GIT_COMMIT="${GIT_COMMIT}+dirty"
+fi
+BUILD_TIME="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+build_args+=(--build-arg "VERSION=$TAG")
+build_args+=(--build-arg "COMMIT=$GIT_COMMIT")
+build_args+=(--build-arg "BUILD_TIME=$BUILD_TIME")
+log "构建标识：version=$TAG commit=$GIT_COMMIT buildTime=$BUILD_TIME"
+
 log "构建平台镜像 $SERVER_IMG（首次 5~10 分钟，需联网下载 Maven 依赖）"
 docker build --platform "$PLATFORM" ${build_args[@]+"${build_args[@]}"} \
   -f deploy/docker/server/Dockerfile -t "$SERVER_IMG" "$ROOT_DIR"
@@ -134,6 +148,9 @@ docker build --platform "$PLATFORM" ${build_args[@]+"${build_args[@]}"} \
 log "构建前端镜像 $WEB_IMG"
 docker build --platform "$PLATFORM" \
   --build-arg "NPM_REGISTRY=$NPM_REGISTRY" \
+  --build-arg "VERSION=$TAG" \
+  --build-arg "COMMIT=$GIT_COMMIT" \
+  --build-arg "BUILD_TIME=$BUILD_TIME" \
   -f deploy/docker/web/Dockerfile -t "$WEB_IMG" "$ROOT_DIR"
 
 IMAGES=("$SERVER_IMG" "$WEB_IMG")
@@ -210,6 +227,7 @@ cat > "$stage/MANIFEST.txt" <<EOF
 载数方舟（DataArk）离线交付包
 ========================================
 版本        : $TAG
+代码提交    : $GIT_COMMIT
 目标架构    : $ARCH（$PLATFORM）
 是否含 CDC  : $([ "$WITH_CDC" -eq 1 ] && echo "是（含 Flink 1.20.1 + Flink CDC 3.7.0）" || echo "否")
 构建时间    : $(date '+%Y-%m-%d %H:%M:%S %z')

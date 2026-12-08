@@ -151,7 +151,9 @@ Content-Type: application/json
   "data": {
     "status": "UP",
     "application": "dataark-server",
-    "version": "0.2.0",
+    "version": "0.3.0",
+    "commit": "3594e67",
+    "buildTime": "2026-12-08T02:30:00Z",
     "profile": "local",
     "javaVersion": "21.0.11",
     "startedAt": "2026-11-24T01:00:00Z",
@@ -162,6 +164,17 @@ Content-Type: application/json
 ```
 
 `status=UP` 只代表管理进程可用；外部依赖健康在数据源测试与后续里程碑中单独判定。
+
+**构建标识（2026-12-08 起）**：`version` 是交付包标签，`commit` 是 git 提交短 SHA，
+`buildTime` 是构建时间（UTC）；三者由打包入口注入（`deploy/onsite/build-bundle.sh` 与三份 Dockerfile），
+未注入时为 `unknown`。现场排查「这台机器装的是哪个包」看这三个字段即可，不必翻 MANIFEST 或镜像 label：
+
+```bash
+curl -s http://127.0.0.1:8080/api/v1/health | grep -o '"version":"[^"]*"\|"commit":"[^"]*"\|"buildTime":"[^"]*"'
+docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' dataark/dataark-server:0.3.0
+```
+
+`commit` 带 `+dirty` 说明镜像不是从干净工作区构建的 —— 这种包不能当作可复现的发版产物。
 
 ### 4.2 数据源管理（T002）
 

@@ -30,7 +30,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # 未设置时只能使用 --save-only 生成本地镜像包。
 SERVER="${DATAARK_SERVER:-}"
 REMOTE_IMAGE_DIR="${DATAARK_REMOTE_IMAGE_DIR:-/data/dataark/images}"
-TAG="${DATAARK_TAG:-0.2.0}"
+TAG="${DATAARK_TAG:-0.3.0}"
 NAMESPACE="${DATAARK_IMAGE_NAMESPACE:-dataark}"
 PLATFORM="${DATAARK_BUILD_PLATFORM:-linux/amd64}"
 MIRROR="${DATAARK_REGISTRY_MIRROR:-docker.m.daocloud.io}"

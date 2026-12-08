@@ -13,7 +13,8 @@
 #
 # 构建（由 deploy/cross-net/build-images.sh --with-cdc 自动完成，它会先把
 # CDC 发行版放到构建上下文的 .engine/flink-cdc/ 下）：
-#   docker build -f deploy/docker/server/Dockerfile.engine -t dataark/dataark-server:0.2.0-cdc .
+#   docker build -f deploy/docker/server/Dockerfile.engine -t dataark/dataark-server:0.3.0-cdc \
+#     --build-arg VERSION=0.3.0 --build-arg COMMIT=<sha> --build-arg BUILD_TIME=<utc> .
 #
 # 关键取舍（都是踩过的坑）：
 #   1. 基础镜像用 eclipse-temurin:21-jre：**带 bash**，且是标准 JRE（不像 jlink 裁剪版缺模块）。
@@ -32,12 +33,26 @@ WORKDIR /workspace
 # 可选 Maven 镜像源（国内直连中央仓库实测约 94 KB/s，阿里云约 4.2 MB/s）
 ARG MAVEN_MIRROR=""
 
+# 构建可追溯性：版本/提交/构建时间由打包入口传入，同时进 jar（健康接口）与镜像 label。
+# VERSION=dev 表示未注入发布标签（本地直构），此时不覆盖 Maven 版本。
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_TIME=unknown
+
 # 必须复制整个 backend/：dataark-server 依赖同级的 dataark-engine 与 dataark-migrator 模块
 COPY backend/ backend/
 
 RUN --mount=type=cache,target=/root/.m2 \
     set -e; \
-    MVN_ARGS="-B -f backend/pom.xml -pl dataark-server -am -DskipTests package"; \
+    VERSION_ARGS=""; \
+    if [ "$VERSION" != "dev" ]; then \
+      VERSION_ARGS="-Ddataark.build.version=$VERSION"; \
+    fi; \
+    MVN_ARGS="-B -f backend/pom.xml -pl dataark-server -am -DskipTests \
+      $VERSION_ARGS \
+      -Ddataark.build.commit=$COMMIT \
+      -Ddataark.build.time=$BUILD_TIME \
+      package"; \
     if [ -n "$MAVEN_MIRROR" ]; then \
       printf '%s' "<settings><mirrors><mirror><id>dataark-mirror</id><mirrorOf>*</mirrorOf><url>${MAVEN_MIRROR}</url></mirror></mirrors></settings>" > /tmp/maven-settings.xml && \
       MVN_ARGS="-s /tmp/maven-settings.xml ${MVN_ARGS}"; \
@@ -52,9 +67,18 @@ FROM flink:1.20.1-scala_2.12-java17@sha256:d51a693da76581f2483d3f83d5997d3226b07
 # ---------------------------------------------------------------- 3) 运行镜像
 FROM eclipse-temurin:21-jre@sha256:d77e090ae1f6970c047b443c6f0a6c1358b0426d44432bb5a7753408cd43de0d
 
+# 构建阶段的 ARG 不跨 FROM 传递，这里必须重新声明
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_TIME=unknown
+
 LABEL org.opencontainers.image.title="dataark-server-cdc" \
       org.opencontainers.image.description="载数方舟（DataArk）平台 + Flink 1.20.1 + Flink CDC 3.7.0" \
-      org.opencontainers.image.version="0.2.0"
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${COMMIT}" \
+      org.opencontainers.image.created="${BUILD_TIME}" \
+      com.dataark.build.version="${VERSION}" \
+      com.dataark.build.commit="${COMMIT}"
 
 # rev：Flink 的 config.sh 版本比较要用（Ubuntu 24.04+ 在 bsdextrautils 包里）
 # gettext-base：提供 envsubst，Flink 官方入口处理 FLINK_PROPERTIES 时要用

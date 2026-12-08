@@ -13,7 +13,7 @@
 
     <groupId>com.dataark</groupId>
     <artifactId>dataark-backend</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
     <packaging>pom</packaging>
 
     <name>dataark-backend</name>
@@ -36,6 +36,21 @@
         <java.version>21</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+
+        <!--
+          构建可追溯性（2026-12-08）：运行实例上报的版本必须是「打包时注入」的事实，
+          不能在代码里手写，也不能拿 Maven 版本冒充发布标签。
+
+            dataark.build.version  发布标签（交付包 tag 参数），默认取 Maven 版本；
+            dataark.build.commit   git 提交短 SHA（工作区有未提交改动时带 +dirty），默认 unknown；
+            dataark.build.time     构建时间（UTC ISO-8601），默认 unknown。
+
+          打包入口用 -D 覆盖（见 deploy/onsite/build-bundle.sh 与三份 Dockerfile）。
+          默认值故意写成 unknown：未注入时健康接口显示 unknown，而不是一个看起来可信的假版本。
+        -->
+        <dataark.build.version>${project.version}</dataark.build.version>
+        <dataark.build.commit>unknown</dataark.build.commit>
+        <dataark.build.time>unknown</dataark.build.time>
     </properties>
 
     <build>

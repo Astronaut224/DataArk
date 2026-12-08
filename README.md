@@ -119,8 +119,12 @@ curl -s http://127.0.0.1:8080/api/v1/health
 期望输出（版本、时间、traceId 随构建与请求变化）：
 
 ```json
-{"code":"OK","message":"ok","data":{"status":"UP","application":"dataark-server","version":"0.2.0","profile":"default","javaVersion":"21.0.11","startedAt":"2026-11-23T11:00:00Z","uptimeSeconds":12},"traceId":"…"}
+{"code":"OK","message":"ok","data":{"status":"UP","application":"dataark-server","version":"0.3.0","commit":"3594e67","buildTime":"2026-12-08T02:30:00Z","profile":"default","javaVersion":"21.0.11","startedAt":"2026-11-23T11:00:00Z","uptimeSeconds":12},"traceId":"…"}
 ```
+
+`version` 是发布标签（交付包 `--tag`），`commit` 是 git 提交短 SHA（工作区不干净时带 `+dirty`），
+`buildTime` 是构建时间（UTC）；未经打包脚本构建时两者均为 `unknown`。
+现场排查「这台机器装的是哪个包」看这三个字段即可，详见 [docs/RUNBOOK.md §10.11](docs/RUNBOOK.md)。
 
 ### 3. 启动前端（默认 5173）
 
@@ -141,7 +145,7 @@ profile、Java 版本与本次请求的 traceId；后端未启动时显示失败
 
 ```bash
 bash tests/smoke/health-smoke.sh http://127.0.0.1:8080
-# SMOKE OK: application=dataark-server version=0.2.0 profile=default java=21.0.11 uptime=…s traceId=…
+# SMOKE OK: application=dataark-server version=0.3.0 commit=3594e67 profile=default java=21.0.11 uptime=…s traceId=…
 ```
 
 脚本校验 HTTP 200、统一响应包装、`status=UP`、版本号格式，以及 `X-Trace-Id` 与响应体 `traceId` 一致。
@@ -233,7 +237,7 @@ slot 怎么定、各档位对应什么规模，见 [docs/RUNBOOK.md](docs/RUNBOO
 | 端口被占用 | 换端口启动后端并同步修改前端代理目标 |
 | Maven 长时间无响应 / 连接超时 | 使用 `-s deploy/config/maven-settings.example.xml`（只镜像 central） |
 | `pnpm install` 报 `ERR_PNPM_IGNORED_BUILDS` | 依赖安装脚本被阻止；确认 `frontend/pnpm-workspace.yaml` 的 `allowBuilds` 包含所需依赖 |
-| 健康接口 `version` 显示 `@project.version@` | 用 IDE 直接运行未经过 Maven 资源过滤；改用 `mvn package` 后 `java -jar` |
+| 健康接口 `version` 显示 `@dataark.build.version@` | 用 IDE 直接运行未经过 Maven 资源过滤；改用 `mvn package` 后 `java -jar` |
 | `mvn` 报发行版本不支持 | `JAVA_HOME` 未指向 JDK 21 |
 
 更多排错与运维步骤见 [docs/RUNBOOK.md](docs/RUNBOOK.md)。

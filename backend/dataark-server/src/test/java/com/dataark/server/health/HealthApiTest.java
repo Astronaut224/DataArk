@@ -46,6 +46,12 @@ class HealthApiTest {
                 .andExpect(jsonPath("$.data.application").value("dataark-server"))
                 // 版本号来自 Maven 资源过滤；若过滤失效会得到 "@project.version@"，此处直接拦截
                 .andExpect(jsonPath("$.data.version").value(matchesPattern("\\d+\\.\\d+\\.\\d+([-.][A-Za-z0-9]+)*")))
+                // 构建标识：未注入时必须是 unknown，注入后是短 SHA（工作区不干净时带 +dirty）。
+                // 两种都允许，但 "@dataark.build.commit@" 这类未替换的占位符必须被拦下 —— 见下一条用例
+                .andExpect(jsonPath("$.data.commit")
+                        .value(matchesPattern("unknown|[0-9a-f]{7,40}(\\+dirty)?")))
+                .andExpect(jsonPath("$.data.buildTime")
+                        .value(matchesPattern("unknown|\\d{4}-\\d{2}-\\d{2}T[0-9:.]+Z")))
                 .andExpect(jsonPath("$.data.profile").value("test"))
                 .andExpect(jsonPath("$.data.javaVersion").value(matchesPattern("21.*")))
                 .andExpect(jsonPath("$.data.startedAt").value(not(emptyOrNullString())))
@@ -87,5 +93,23 @@ class HealthApiTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string(TraceIdFilter.HEADER_NAME, both(not(unsafe)).and(
                         matchesPattern("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))));
+    }
+
+    @Test
+    @DisplayName("构建标识不得残留未替换的占位符（资源过滤失效时立刻失败）")
+    void buildIdentityIsNeverAnUnresolvedPlaceholder() throws Exception {
+        // 现场分不清"装的是哪个包"的根因之一，就是过滤没生效、接口把 @xxx@ 原样吐出来。
+        // 这里不假设注入值，只钉住"绝不能是占位符"这一条不变量。
+        MvcResult result = mockMvc.perform(get("/api/v1/health"))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        String body = result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        org.assertj.core.api.Assertions.assertThat(body)
+                .as("健康响应里出现 @...@ 说明资源过滤没生效，字段值不可信")
+                .doesNotContain("@project.version@")
+                .doesNotContain("@dataark.build.version@")
+                .doesNotContain("@dataark.build.commit@")
+                .doesNotContain("@dataark.build.time@");
     }
 }

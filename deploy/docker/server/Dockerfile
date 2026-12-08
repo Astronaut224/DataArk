@@ -1,7 +1,9 @@
 # 载数方舟管理后端镜像（dataark-server）
 #
 # 构建上下文必须为仓库根目录：
-#   docker build -f deploy/docker/server/Dockerfile -t dataark/dataark-server:0.2.0 .
+#   docker build -f deploy/docker/server/Dockerfile -t dataark/dataark-server:0.3.0 \
+#     --build-arg VERSION=0.3.0 --build-arg COMMIT=$(git rev-parse --short HEAD) \
+#     --build-arg BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ) .
 #
 # 体积策略（560MB → 193MB，实测数据见 docs/RUNBOOK.md）：
 #   1. 构建阶段挂载 BuildKit 缓存保存 Maven 依赖，重复构建不重复下载；
@@ -23,6 +25,15 @@ WORKDIR /workspace
 # 传入；留空表示使用默认中央仓库。
 ARG MAVEN_MIRROR=""
 
+# 构建可追溯性（2026-12-08）：版本/提交/构建时间必须由**打包入口**传进来，
+# 在 Dockerfile 里写死会立刻过时（此前 LABEL 写死 0.2.0，0.2.9 的包仍自称 0.2.0）。
+# 三个值同时进 jar（健康接口与启动日志）和镜像 label，靠 build-arg 保证同源。
+# VERSION=dev 表示「没注入发布标签」（本地 compose.dev 直接构建的情形）：
+# 这时不覆盖 Maven 版本，健康接口回落到 project.version，而不是假装自己是个发布包。
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_TIME=unknown
+
 # 必须复制整个 backend/：
 # dataark-server 依赖 dataark-engine 与 dataark-migrator 两个同级模块，
 # 只复制 dataark-server 会让 Maven 在解析父 pom 的 <modules> 时直接失败
@@ -31,7 +42,15 @@ COPY backend/ backend/
 
 RUN --mount=type=cache,target=/root/.m2 \
     set -e; \
-    MVN_ARGS="-B -f backend/pom.xml -pl dataark-server -am -DskipTests package"; \
+    VERSION_ARGS=""; \
+    if [ "$VERSION" != "dev" ]; then \
+      VERSION_ARGS="-Ddataark.build.version=$VERSION"; \
+    fi; \
+    MVN_ARGS="-B -f backend/pom.xml -pl dataark-server -am -DskipTests \
+      $VERSION_ARGS \
+      -Ddataark.build.commit=$COMMIT \
+      -Ddataark.build.time=$BUILD_TIME \
+      package"; \
     if [ -n "$MAVEN_MIRROR" ]; then \
       mkdir -p /tmp/mvn-args && \
       printf '%s' "<settings><mirrors><mirror><id>dataark-mirror</id><mirrorOf>*</mirrorOf><url>${MAVEN_MIRROR}</url></mirror></mirrors></settings>" > /tmp/maven-settings.xml && \
@@ -52,9 +71,18 @@ RUN jlink \
 
 FROM alpine:3.21
 
+# 这些 ARG 必须在这里重新声明：构建阶段的 ARG 不会跨 FROM 传递
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_TIME=unknown
+
 LABEL org.opencontainers.image.title="dataark-server" \
       org.opencontainers.image.description="载数方舟（DataArk）管理后端" \
-      org.opencontainers.image.version="0.2.0"
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${COMMIT}" \
+      org.opencontainers.image.created="${BUILD_TIME}" \
+      com.dataark.build.version="${VERSION}" \
+      com.dataark.build.commit="${COMMIT}"
 
 RUN addgroup -S -g 10001 dataark \
     && adduser -S -D -H -u 10001 -G dataark dataark \

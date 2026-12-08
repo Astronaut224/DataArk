@@ -350,7 +350,7 @@ cmd_up() {
   if (( WITH_WEB == 1 )); then
     log "构建前端镜像（首次需要下载 pnpm 依赖，几分钟）"
     docker build -f "$ROOT_DIR/deploy/docker/web/Dockerfile" \
-      -t "${DATAARK_LOOP_WEB_IMAGE:-dataark/dataark-web:0.2.0}" "$ROOT_DIR" >/dev/null
+      -t "${DATAARK_LOOP_WEB_IMAGE:-dataark/dataark-web:0.3.0}" "$ROOT_DIR" >/dev/null
   fi
 
   # --profile 是 compose 的全局参数，必须排在子命令之前

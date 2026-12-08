@@ -16,12 +16,17 @@ spring:
     serialization:
       write-dates-as-timestamps: false
 
-# 版本号由 spring-boot-starter-parent 的资源过滤（@ 分隔符）在打包时替换为 pom 版本，
+# 版本号由 spring-boot-starter-parent 的资源过滤（@ 分隔符）在打包时替换为 pom 属性，
 # 保证健康接口返回的版本与构建产物一致，不在代码里重复维护。
+# version 是「发布标签」（交付包 --tag），commit 是 git 短 SHA，build-time 是构建时间（UTC）；
+# 三者均由打包入口用 -D 注入（deploy/onsite/build-bundle.sh、三份 Dockerfile），
+# 未注入时为 unknown —— 宁可显示 unknown，也不要显示一个看起来可信的假版本。
 dataark:
   app:
     name: dataark-server
-    version: @project.version@
+    version: @dataark.build.version@
+    commit: @dataark.build.commit@
+    build-time: @dataark.build.time@
   storage:
     # SQLite 元数据库文件；目录不存在时启动会自动创建（见 SqliteDataSourceConfig）
     sqlite-path: ${DATAARK_STORAGE_PATH:./data/dataark.db}

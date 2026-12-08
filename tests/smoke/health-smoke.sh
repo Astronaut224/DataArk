@@ -62,6 +62,17 @@ if (body.data.application !== 'dataark-server') fail(`data.application 期望 da
 if (!/^\d+\.\d+\.\d+([-.][A-Za-z0-9]+)*$/.test(body.data.version ?? '')) {
   fail(`data.version 非法（可能是 Maven 资源过滤未生效）：${body.data.version}`)
 }
+// 构建可追溯性（2026-12-08）：commit/buildTime 必须存在且不是未替换的占位符。
+// unknown 是允许的（本地直构），但 "@dataark.build.commit@" 这类说明过滤没生效。
+if (typeof body.data.commit !== 'string' || body.data.commit === '') {
+  fail('缺少 data.commit（构建标识未接入）')
+}
+if (/^@|@$/.test(body.data.commit)) {
+  fail(`data.commit 是未替换的占位符：${body.data.commit}（Maven 资源过滤未生效）`)
+}
+if (typeof body.data.buildTime !== 'string' || /^@|@$/.test(body.data.buildTime)) {
+  fail(`data.buildTime 缺失或是未替换的占位符：${body.data.buildTime}`)
+}
 if (!Number.isInteger(body.data.uptimeSeconds) || body.data.uptimeSeconds < 0) {
   fail(`data.uptimeSeconds 非法：${body.data.uptimeSeconds}`)
 }
@@ -80,7 +91,7 @@ if (traceHeader !== expectedTraceId) fail(`X-Trace-Id 未沿用调用方值：${
 if (body.traceId !== traceHeader) fail(`响应体 traceId(${body.traceId}) 与响应头(${traceHeader}) 不一致`)
 
 console.log(
-  `SMOKE OK: application=${body.data.application} version=${body.data.version} ` +
+  `SMOKE OK: application=${body.data.application} version=${body.data.version} commit=${body.data.commit} ` +
     `profile=${body.data.profile} java=${body.data.javaVersion} uptime=${body.data.uptimeSeconds}s traceId=${body.traceId}`,
 )
 NODE

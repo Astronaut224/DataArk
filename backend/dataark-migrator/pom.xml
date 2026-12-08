@@ -7,7 +7,7 @@
     <parent>
         <groupId>com.dataark</groupId>
         <artifactId>dataark-backend</artifactId>
-        <version>0.2.0</version>
+        <version>0.3.0</version>
     </parent>
 
     <artifactId>dataark-migrator</artifactId>

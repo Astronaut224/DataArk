@@ -1,7 +1,8 @@
 # 载数方舟前端镜像（dataark-web：Nginx 托管静态产物 + 同源反代 /api）
 #
 # 构建上下文必须为仓库根目录：
-#   docker build -f deploy/docker/web/Dockerfile -t dataark/dataark-web:0.2.0 .
+#   docker build -f deploy/docker/web/Dockerfile -t dataark/dataark-web:0.3.0 \
+#     --build-arg VERSION=0.3.0 --build-arg COMMIT=<sha> --build-arg BUILD_TIME=<utc> .
 #
 # 说明：
 #   * 容器内构建只依赖 frontend/ 目录；pnpm 版本由 package.json#packageManager 固定；
@@ -33,9 +34,18 @@ RUN pnpm build
 
 FROM nginx:1.27-alpine
 
+# 构建可追溯性：版本/提交/构建时间由打包入口传入（web 镜像不跑 Java，只有 label 可查）
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_TIME=unknown
+
 LABEL org.opencontainers.image.title="dataark-web" \
       org.opencontainers.image.description="载数方舟（DataArk）Web 管理端" \
-      org.opencontainers.image.version="0.2.0"
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${COMMIT}" \
+      org.opencontainers.image.created="${BUILD_TIME}" \
+      com.dataark.build.version="${VERSION}" \
+      com.dataark.build.commit="${COMMIT}"
 
 COPY deploy/docker/web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html

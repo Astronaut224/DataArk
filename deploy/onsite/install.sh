@@ -316,11 +316,11 @@ write_env() {
     local key pw pkg_tag pkg_ver
     key="$(gen_secret)"
     pw="ark-$(gen_password)"
-    # 版本号从 MANIFEST 里读（交付包自描述），读不到就退回 0.2.0。
+    # 版本号从 MANIFEST 里读（交付包自描述），读不到就退回 0.3.0。
     # 必须在 heredoc 之前算好：.env 是给 docker compose 的 key=value 文件，
     # 里面不能出现 shell 语句（写成 `[ -n "$X" ] || X=...` 会被 compose 判为非法行）。
     pkg_ver="$(sed -n 's/^版本 *: *//p' MANIFEST.txt 2>/dev/null | head -1 | awk '{print $1}')"
-    pkg_tag="${pkg_ver:-0.2.0}"
+    pkg_tag="${pkg_ver:-0.3.0}"
     cat > .env <<ENVEOF
 # 载数方舟现场配置（由 install.sh 生成于 $(date '+%Y-%m-%d %H:%M:%S')）
 # 主密钥用于加密数据源密码。**丢失它旧密文就解不开**，请随备份一起保存。
@@ -355,7 +355,7 @@ ENVEOF
   # CDC 开关：用镜像 tag 的 -cdc 变体表达（compose 里 jobmanager/taskmanager 也读同一个变量）
   local tag
   tag="$(env_get DATAARK_TAG)"
-  tag="${tag:-0.2.0}"
+  tag="${tag:-0.3.0}"
   if [ "$WITH_CDC" -eq 1 ]; then
     set_env DATAARK_SERVER_IMAGE "dataark/dataark-server:${tag}-cdc"
     set_env DATAARK_ENGINE_FLINK_CDC_HOME "/opt/flink-cdc"
