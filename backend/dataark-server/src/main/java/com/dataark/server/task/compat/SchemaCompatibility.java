@@ -89,6 +89,21 @@ public final class SchemaCompatibility {
                             + " 不一致：不同源行可能被当成同一行覆盖（静默丢数）"));
         }
 
+        // 2.1) 删除行数口径（B68，2026-12-08 真实 Doris 3.1.4 实测）：
+        //      非 MoW 或开了 enable_mow_light_delete 的表，DELETE 会真的删掉行但返回 0 影响行数。
+        //      同步本身不受影响，只影响「修复多余键」的删除行数统计——平台已改用计数口径兜住，
+        //      所以这里是 WARN（不阻断），不是 ERROR。仍然要让人看见：这类表迟早要重建。
+        if (keyModel != null && "UNIQUE".equalsIgnoreCase(keyModel.type())
+                && keyModel.deleteCountKnownUnreliable()) {
+            String reason = Boolean.TRUE.equals(keyModel.mowLightDelete())
+                    ? "开启了 enable_mow_light_delete（轻量删除）"
+                    : "未启用 merge-on-write（enable_unique_key_merge_on_write=false）";
+            issues.add(new Issue(Severity.WARN, "SINK_DELETE_COUNT_UNRELIABLE", null,
+                    "目标表" + reason + "：Doris 的 DELETE 会真的删掉行，但返回的影响行数是 0。"
+                            + "修复多余键时平台改用「删除前匹配行数」统计，数字依然正确；"
+                            + "建议改建为 merge-on-write 且关闭 light delete 的表，让口径回到原生影响行数"));
+        }
+
         // 3) 映射列逐列比对
         List<ColumnPair> mapped = (columns == null || columns.isEmpty())
                 ? source.columns().stream()

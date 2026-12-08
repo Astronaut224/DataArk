@@ -96,7 +96,7 @@ class SchemaCompatibilityTest {
         TableSchema source = source(col("id", "bigint", false, "PRI"));
         TableSchema sink = new TableSchema("ods", "orders", "BASE TABLE", "", "OLAP",
                 List.of(col("id", "bigint", false, "")), List.of(),
-                new DorisKeyModel("DUPLICATE", List.of("id"), List.of("id"), 4, 1), null, false);
+                new DorisKeyModel("DUPLICATE", List.of("id"), List.of("id"), 4, 1, null, null), null, false);
 
         SchemaCompatibility.Report report =
                 SchemaCompatibility.compare(source, sink, List.of(pair("id")));
@@ -191,6 +191,58 @@ class SchemaCompatibilityTest {
 
     // ------------------------------------------------------------------ 工具
 
+    /**
+     * B68：目标表用非 MoW（或开了 light delete）时，Doris 的 DELETE 会删行却报 0 行。
+     * 同步本身没问题，所以是 WARN；但必须让人看见，否则修复记录的行数会被误读。
+     */
+    @Test
+    @DisplayName("B68：目标表非 merge-on-write → WARN（删除行数不可信，但不阻断）")
+    void nonMowSinkWarnsAboutDeleteCount() {
+        TableSchema source = source(col("id", "bigint", false, "PRI"));
+        TableSchema sink = dorisWithFlags("UNIQUE", List.of("id"), false, false,
+                col("id", "bigint", false, ""));
+
+        SchemaCompatibility.Report report =
+                SchemaCompatibility.compare(source, sink, List.of(pair("id")));
+
+        assertThat(report.ok()).as("WARN 不阻断保存/提交").isTrue();
+        assertThat(report.issues()).anyMatch(issue -> issue.code().equals("SINK_DELETE_COUNT_UNRELIABLE")
+                && issue.severity() == SchemaCompatibility.Severity.WARN
+                && issue.message().contains("merge-on-write"));
+    }
+
+    @Test
+    @DisplayName("B68：目标表开了 enable_mow_light_delete → WARN（同样是删了却报 0 行）")
+    void lightDeleteSinkWarnsAboutDeleteCount() {
+        TableSchema source = source(col("id", "bigint", false, "PRI"));
+        TableSchema sink = dorisWithFlags("UNIQUE", List.of("id"), true, true,
+                col("id", "bigint", false, ""));
+
+        SchemaCompatibility.Report report =
+                SchemaCompatibility.compare(source, sink, List.of(pair("id")));
+
+        assertThat(report.ok()).isTrue();
+        assertThat(report.issues()).anyMatch(issue -> issue.code().equals("SINK_DELETE_COUNT_UNRELIABLE")
+                && issue.message().contains("light delete"));
+    }
+
+    @Test
+    @DisplayName("B68：MoW 且未开 light delete → 不告警；属性未知也不告警（不制造误报）")
+    void doesNotWarnWhenDeleteCountIsReliableOrUnknown() {
+        TableSchema source = source(col("id", "bigint", false, "PRI"));
+
+        TableSchema reliable = dorisWithFlags("UNIQUE", List.of("id"), true, false,
+                col("id", "bigint", false, ""));
+        assertThat(SchemaCompatibility.compare(source, reliable, List.of(pair("id"))).issues())
+                .noneMatch(issue -> issue.code().equals("SINK_DELETE_COUNT_UNRELIABLE"));
+
+        TableSchema unknown = dorisWithFlags("UNIQUE", List.of("id"), null, null,
+                col("id", "bigint", false, ""));
+        assertThat(SchemaCompatibility.compare(source, unknown, List.of(pair("id"))).issues())
+                .noneMatch(issue -> issue.code().equals("SINK_DELETE_COUNT_UNRELIABLE"));
+    }
+
+
     private static List<SchemaCompatibility.Issue> severity(
             SchemaCompatibility.Report report, SchemaCompatibility.Severity severity) {
         return report.issues().stream().filter(issue -> issue.severity() == severity).toList();
@@ -212,6 +264,15 @@ class SchemaCompatibilityTest {
     private static TableSchema doris(String model, List<String> keys, ColumnInfo... columns) {
         return new TableSchema("huanggang", "orders", "BASE TABLE", "", "OLAP",
                 List.of(columns), List.of(),
-                new DorisKeyModel(model, keys, keys, 4, 1), null, false);
+                new DorisKeyModel(model, keys, keys, 4, 1, true, false), null, false);
+    }
+
+    /** B68 用例专用：显式指定 merge-on-write / light delete（{@code null} = 未知）。 */
+    private static TableSchema dorisWithFlags(String model, List<String> keys,
+                                              Boolean mergeOnWrite, Boolean lightDelete,
+                                              ColumnInfo... columns) {
+        return new TableSchema("huanggang", "orders", "BASE TABLE", "", "OLAP",
+                List.of(columns), List.of(),
+                new DorisKeyModel(model, keys, keys, 4, 1, mergeOnWrite, lightDelete), null, false);
     }
 }

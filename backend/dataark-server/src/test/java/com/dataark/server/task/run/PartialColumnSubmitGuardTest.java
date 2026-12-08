@@ -77,7 +77,7 @@ class PartialColumnSubmitGuardTest {
                 List.of(column("id"), column("user_name"), column("amount")), List.of(), null, "", false);
         TableSchema sinkSchema = new TableSchema("ods", "orders", "BASE TABLE", null, "OLAP",
                 List.of(column("id"), column("user_name"), column("amount")), List.of(),
-                sinkModel == null ? null : new DorisKeyModel(sinkModel, List.of("id"), List.of("id"), 1, 1),
+                sinkModel == null ? null : new DorisKeyModel(sinkModel, List.of("id"), List.of("id"), 1, 1, true, false),
                 "", false);
         when(metadataReader.readTable(any(), anyString())).thenReturn(sourceSchema);
         when(metadataReader.readTable(any(), eq("orders"))).thenReturn(sourceSchema);

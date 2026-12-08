@@ -24,6 +24,13 @@ public final class DorisDefinitionParser {
     private static final Pattern BUCKETS = Pattern.compile("(?is)BUCKETS\\s+(\\d+)");
     private static final Pattern REPLICATION = Pattern.compile(
             "(?is)[\"']replication_num[\"']\\s*=\\s*[\"'](\\d+)[\"']");
+    // B68：这两个布尔属性决定「DELETE 的影响行数能不能当删除行数用」。
+    // 实测 Doris 3.1.4 的 SHOW CREATE TABLE 会把默认值也显式写出来（默认 true / false），
+    // 所以「读不到」= 老版本或非 OLAP 表，按未知处理（见 DorisKeyModel 的说明）。
+    private static final Pattern MERGE_ON_WRITE = Pattern.compile(
+            "(?is)[\"']enable_unique_key_merge_on_write[\"']\\s*=\\s*[\"'](true|false)[\"']");
+    private static final Pattern MOW_LIGHT_DELETE = Pattern.compile(
+            "(?is)[\"']enable_mow_light_delete[\"']\\s*=\\s*[\"'](true|false)[\"']");
     private static final Pattern AGGREGATE_FUNCTION_SUFFIX =
             Pattern.compile("(?is)\\s+(SUM|MIN|MAX|REPLACE|REPLACE_IF_NOT_NULL|HLL_UNION|BITMAP_UNION)\\s*$");
 
@@ -55,8 +62,11 @@ public final class DorisDefinitionParser {
 
         Integer buckets = firstInt(BUCKETS.matcher(ddl));
         Integer replicationNum = firstInt(REPLICATION.matcher(ddl));
+        Boolean mergeOnWrite = firstBoolean(MERGE_ON_WRITE.matcher(ddl));
+        Boolean mowLightDelete = firstBoolean(MOW_LIGHT_DELETE.matcher(ddl));
 
-        return Optional.of(new DorisKeyModel(keyType, keyColumns, distributionColumns, buckets, replicationNum));
+        return Optional.of(new DorisKeyModel(keyType, keyColumns, distributionColumns, buckets, replicationNum,
+                mergeOnWrite, mowLightDelete));
     }
 
     /** 列定义中可能带聚合函数后缀（如 {@code amount SUM}），这里只取列名。 */
@@ -74,5 +84,10 @@ public final class DorisDefinitionParser {
 
     private static Integer firstInt(Matcher matcher) {
         return matcher.find() ? Integer.valueOf(matcher.group(1)) : null;
+    }
+
+    /** 属性缺失返回 {@code null}（未知），不要退化成 false —— false 有明确语义（非 MoW）。 */
+    private static Boolean firstBoolean(Matcher matcher) {
+        return matcher.find() ? Boolean.valueOf(matcher.group(1)) : null;
     }
 }

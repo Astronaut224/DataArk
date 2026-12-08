@@ -911,7 +911,14 @@ curl -s -X POST -H "Authorization: Bearer $T" $API/repairs/$REP/confirm \
 
 配置：`dataark.repair.max-keys`（默认 1000）、`dataark.repair.chunk-size`（默认 500）。
 
-> **未验证**：真实 Doris 上的 DELETE 语法与影响行数语义从未实测（本机无集群）。
+> **删除行数口径（B68，2026-12-08）**：`deletedRows` 是**实际删除的行数**。
+> 默认情况下取 Doris 的 `affected rows`；当目标表是非 merge-on-write、或开了
+> `enable_mow_light_delete=true` 时（这类表 Doris 会删行却自报 0 行），平台改为
+> 「删除前 `SELECT COUNT(*)` 匹配行数」，数值同样真实。响应里的 `message` 与日志会写明口径来源。
+>
+> **已验证**（真实 Doris 3.1.4）：两种 DELETE 形态（单键 `IN`、组合键 `OR` 展开）的语法与影响行数、
+> 500/1000 键批量、三类表的删除行数统计一致。
+> **未验证**：删除与实时写入并发时的相互影响；带 `sequenceColumn` 的表。
 > **已知限制**：仅整数主键；单次上限 1000 键；分块非原子（失败会留下"删了一部分"的事实，
 > `deletedRows` 如实记录）；无自动回滚与自动重试。界面入口在核对结果页的「修复多余键（删除）」，
 > 打开时会自动载入该任务已有的待确认计划（超时后不必重新生成）。

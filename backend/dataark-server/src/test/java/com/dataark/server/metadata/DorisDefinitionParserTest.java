@@ -94,4 +94,58 @@ class DorisDefinitionParserTest {
 
         assertThat(model.keyColumns()).containsExactly("a", "b");
     }
+
+    @Test
+    @DisplayName("B68：解析 merge-on-write 与 light delete（DDL 样例取自真实 Doris 3.1.4）")
+    void parsesDeleteCountProperties() {
+        // 真实 3.1.4 的 SHOW CREATE TABLE 会把默认值也显式写出来（默认 true / false）
+        String mowDefault = """
+                CREATE TABLE `ark_mow`.`t_mow_default` (
+                  `id` int NOT NULL,
+                  `v` varchar(8) NULL
+                ) ENGINE=OLAP
+                UNIQUE KEY(`id`)
+                DISTRIBUTED BY HASH(`id`) BUCKETS 1
+                PROPERTIES (
+                "replication_allocation" = "tag.location.default: 1",
+                "enable_unique_key_merge_on_write" = "true",
+                "enable_mow_light_delete" = "false"
+                );
+                """;
+        DorisKeyModel model = DorisDefinitionParser.parse(mowDefault).orElseThrow();
+        assertThat(model.mergeOnWrite()).isTrue();
+        assertThat(model.mowLightDelete()).isFalse();
+        assertThat(model.deleteAffectedRowsReliable()).isTrue();
+        assertThat(model.deleteCountKnownUnreliable()).isFalse();
+
+        String nonMow = mowDefault
+                .replace("\"enable_unique_key_merge_on_write\" = \"true\"",
+                        "\"enable_unique_key_merge_on_write\" = \"false\"");
+        DorisKeyModel nonMowModel = DorisDefinitionParser.parse(nonMow).orElseThrow();
+        assertThat(nonMowModel.mergeOnWrite()).isFalse();
+        assertThat(nonMowModel.deleteAffectedRowsReliable()).isFalse();
+        assertThat(nonMowModel.deleteCountKnownUnreliable()).isTrue();
+
+        String lightDelete = mowDefault.replace(
+                "\"enable_mow_light_delete\" = \"false\"", "\"enable_mow_light_delete\" = \"true\"");
+        DorisKeyModel lightModel = DorisDefinitionParser.parse(lightDelete).orElseThrow();
+        assertThat(lightModel.mowLightDelete()).isTrue();
+        assertThat(lightModel.deleteAffectedRowsReliable()).isFalse();
+        assertThat(lightModel.deleteCountKnownUnreliable()).isTrue();
+    }
+
+    @Test
+    @DisplayName("B68：属性缺失是「未知」而不是 false（不能把老版本误判成非 MoW）")
+    void absentPropertiesStayUnknown() {
+        String ddl = "CREATE TABLE t (`id` int) ENGINE=OLAP UNIQUE KEY(`id`) "
+                + "PROPERTIES (\"replication_num\" = \"1\")";
+
+        DorisKeyModel model = DorisDefinitionParser.parse(ddl).orElseThrow();
+
+        assertThat(model.mergeOnWrite()).isNull();
+        assertThat(model.mowLightDelete()).isNull();
+        // 未知时删除要按「不可信」走计数（宁可多查一次），但体检不告警
+        assertThat(model.deleteAffectedRowsReliable()).isFalse();
+        assertThat(model.deleteCountKnownUnreliable()).isFalse();
+    }
 }

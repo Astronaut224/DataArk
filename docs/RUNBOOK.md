@@ -1573,8 +1573,21 @@ SELECT created_at, actor, action, detail FROM sync_audit_log
 | `dataark.repair.max-keys` | `1000` | 单次最多处理多少个键（超出拒绝，不是自动分批） |
 | `dataark.repair.chunk-size` | `500` | 每批 DELETE 的键数 |
 
-> 未验证：真实 Doris 上的 DELETE 尚未实测（本机无集群）。首次在真实环境使用时，
-> 建议先在可重建的测试表上跑一遍，确认 `deletedRows` 与 `SELECT COUNT(*)` 的差值一致。
+> **已验证（2026-12-08，真实 Doris 3.1.4 单 BE）**：平台生成的两种 DELETE 形态
+> （单键 `IN (...)`、组合键 `(a = x AND b = y) OR (...)`）语法可用、影响行数与实际删除数一致；
+> 500 / 1000 键的批量语句无长度问题；键不存在时返回 0 行且不报错。
+>
+> **仍然未验证**：删除与实时写入并发时的相互影响、带 `sequenceColumn` 表的删除行为、
+> 全平台两步确认流程在真实 Doris 上的端到端（API 层有 16 例，走的是 MockMvc + 假扫描器）。
+>
+> **一个统计口径的坑（B68，2026-12-08 已修复）**：目标表是 `UNIQUE KEY` 但
+> `enable_unique_key_merge_on_write=false`，或开了 `enable_mow_light_delete=true` 时，
+> Doris 的 `DELETE` 会真的删掉行，却返回 `0 rows affected`。
+> 平台现在会在修复开始时读一次目标表 DDL：这类表改用「删除前 `SELECT COUNT(*)` 匹配行数」统计，
+> **记录与审计里的删除行数依然是真实值**；日志会写明 `匹配 N 行 / Doris 自报 0 行`。
+> 建表体检会给出 WARN `SINK_DELETE_COUNT_UNRELIABLE`（不阻断同步，但建议改建为
+> merge-on-write 且关闭 light delete 的表，让口径回到原生影响行数）。
+> 排障时确认目标表口径：`SHOW CREATE TABLE db.tbl` 里看这两个属性。
 
 ### 10.11 容器日志上限与构建标识核对（2026-12-08）
 

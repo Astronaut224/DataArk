@@ -30,6 +30,10 @@ export interface DorisKeyModel {
   distributionColumns: string[]
   buckets?: number
   replicationNum?: number
+  /** enable_unique_key_merge_on_write；undefined 表示后端没解析到（未知，不等于 false） */
+  mergeOnWrite?: boolean
+  /** enable_mow_light_delete；为 true 时 DELETE 会删行但自报 0 行（见 B68） */
+  mowLightDelete?: boolean
 }
 
 export interface TableSchema {

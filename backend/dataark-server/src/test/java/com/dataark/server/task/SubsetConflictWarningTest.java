@@ -55,7 +55,7 @@ class SubsetConflictWarningTest {
     void stubSchemas() {
         TableSchema schema = new TableSchema("ods", "orders", "BASE TABLE", null, "OLAP",
                 List.of(column("id"), column("user_name"), column("amount"), column("note")),
-                List.of(), new DorisKeyModel("UNIQUE", List.of("id"), List.of("id"), 1, 1), "", false);
+                List.of(), new DorisKeyModel("UNIQUE", List.of("id"), List.of("id"), 1, 1, true, false), "", false);
         when(metadataReader.readTable(any(), anyString())).thenReturn(schema);
     }
 

@@ -7,7 +7,7 @@
 > 产品需求、架构设计、操作步骤与决策依据，**不再重复维护进度与交付状态**；
 > 若与本文档冲突，以本文档为准。
 >
-> 最后更新：2026-12-04
+> 最后更新：2026-12-08
 
 ## 1. 文档约定
 
@@ -131,7 +131,7 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 
 | 范围 | 数量 | 说明 |
 |---|---|---|
-| 后端 | 661 | server 574 + engine 52 + migrator 35 |
+| 后端 | 671 | server 584 + engine 52 + migrator 35 |
 | 前端 | 258（26 个文件） | Vitest 组件与工具函数用例 |
 | 浏览器 E2E | 8 条断言 | 真实浏览器 + 真实后端 + 假引擎（不证明真实同步） |
 | 鉴权冒烟 | 30 项断言 | 真实进程 |
@@ -146,7 +146,7 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 
 | 检查 | 命令 | 结果 |
 |---|---|---|
-| 后端测试 + 打包 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS，`Tests run: 661, Failures: 0`（server 574 / engine 52 / migrator 35） |
+| 后端测试 + 打包 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS，`Tests run: 671, Failures: 0`（server 584 / engine 52 / migrator 35） |
 | 前端类型检查 | `cd frontend && pnpm typecheck` | 通过（无错误输出） |
 | 前端单元测试 | `cd frontend && pnpm test` | 26 个文件 / 258 个用例通过 |
 | 前端生产构建 | `cd frontend && pnpm build` | 通过 |
@@ -182,7 +182,7 @@ SQLite 文件检索确认不含明文密码。
 |---|---|---|---|
 | P1 | **B34** 500 万行压测 | L1 已闭环（本机 5M 实测，见 `docs/PERF.md` §5.9）；L2 属上线后工作 | L1（上线前）：一台独占小机或本机 Docker，只验平台侧；L2（上线后）：生产规格集群 + 低峰窗口 |
 | 未验证 | **AH10** 浏览器 E2E 进 CI | 本地可跑，CI 需引入 Playwright（新依赖决策） | 本地门禁 + QA 阶段人工触发 |
-| 未验证 | **AF15** 多余键真实删除 | 两步确认/复核/快照/审计都有覆盖，真实 Doris 上的 DELETE 从未执行 | 隔离 Doris 环境，用可重建测试表 |
+| 部分验证 | **AF15** 多余键真实删除 | 2026-12-08 已在真实 Doris 3.1.4 上验证语法/影响行数/分块上限（见 §7 与 B68）；**删除与实时写入并发**仍未验证 | 隔离环境持续写入的同时执行修复，逐键核对 |
 | 未验证 | **AE14** 切换双跑端到端 | 状态机/回退/索引有覆盖，「真实双跑无空窗无回退」未在集群上证明 | 真实 Flink + Doris，双跑期间持续写入并逐键核对 |
 | 未验证 | **Z8** HDFS/S3 保存点端到端 | 跨文件系统恢复只有平台侧契约验证 | 真实 Flink + HDFS/S3 环境 |
 | 未验证 | **M12** 真实 Kettle 样本覆盖率 | 解析只在自造样本上验证过 | 3–5 组脱敏 KJB/KTR 样本 |
@@ -218,6 +218,136 @@ L2 未完成时，对外只能说"已按 L1 验证平台侧能力"，不得给�
 | P2 | 体验与工程化小项 | 见附录 A 台账（B13/B15/B17/B19/B26/B28/B30–B36/B38–B40 等） |
 
 ## 7. 变更记录
+
+### 2026-12-08 修复 B68：非 MoW / 轻量删除的表，删除行数不再写 0
+
+上午在同一台 Doris 3.1.4 上实测到：`DELETE` 明明删掉了行，`affected rows` 却是 0。
+两种表都会这样——**非 MoW**，以及 **MoW + `enable_mow_light_delete=true`**（后者是这次修复时补测出来的，
+最初的台账只写了非 MoW）。平台正好拿这个返回值统计「修复删了几行」，于是审计里会写「删了 0 行」。
+
+这一轮不是加个提示了事，而是把数字变成真的。完整台账（现象/影响/修复/证据/未做）见
+[附录 A · B68](DEVELOPMENT-PROGRESS.md)，这里只记结论：
+
+| 改动 | 要点 |
+|---|---|
+| `DorisKeyModel` | 新增 `mergeOnWrite` / `mowLightDelete`；`null` = 未知，**不退化成 false**；`deleteAffectedRowsReliable()` 只在「明确 MoW 且未开 light delete」时为真 |
+| `DorisDefinitionParser` | 从 `SHOW CREATE TABLE` 的 PROPERTIES 解析这两个布尔值（实测 3.1.4 连默认值都会显式写出） |
+| `JdbcDorisRowDeleter` | 每次修复做**一次** `SHOW CREATE TABLE` 判口径；不可信则「先计数再删」，计数与删除共用 `buildWhere`；DDL 读不到也走计数；`buildWhere` 增加「键列/键值为空即拒绝」 |
+| `SchemaCompatibility` | 新增 WARN `SINK_DELETE_COUNT_UNRELIABLE`（不阻断同步，但让人看见） |
+| 前端 | `DorisKeyModel` 类型补两个可选字段，语义与后端一致 |
+
+**真实实例证据**（临时用例，跑完删除，不入库）：非 MoW 表删 4 行 → 平台返回 **4**（修复前 0），剩余 `1,6`；
+light delete 表同样 4；MoW 普通表仍走影响行数（删 2 返 2）；删不存在的键返回 0。日志逐块可见
+`匹配 2 行 / Doris 自报 0 行`。
+
+```
+后端：mvn -f backend/pom.xml -B clean verify → BUILD SUCCESS，584 / 52 / 35（合计 671），0 失败
+      （新增 9 例：解析器 +2、删除器 +4、体检 +3）
+前端：pnpm typecheck / test → exit 0 / 26 文件 258 例（类型只加了两个可选字段，行为未变）
+```
+
+> 口径：**已验证**的是「删除行数在三类表上都与实际删除数一致」；
+> **仍未验证**的是「删除与实时写入并发时的相互影响」——那属 AF15 的另一半，仍挂在台账里。
+
+### 2026-12-08 构建可追溯性 + 容器日志上限 + 真实 Doris 删除实测（AF15 部分闭环）
+
+本轮三件事：把「现场到底装的是哪个包」变成接口能回答的事实；给容器日志加硬上限；
+用真实 Doris 3.1.4 把「多余键修复的 DELETE 到底行不行」实测一遍。
+
+#### 1) 版本可追溯：版本/提交/构建时间三件套
+
+**问题（有证据）**：`backend/pom.xml` 是 `0.2.0`、`frontend/package.json` 是 `0.2.0`、
+镜像 `LABEL` 写死 `0.2.0`，而交付包是 `0.2.9`——`0.2.9` 只存在于 `--tag` 参数里。
+`/api/v1/health` 的 `version` 取 `@project.version@`，于是现场跑着 0.2.9 的包却自称 0.2.0，
+既分不清 0.2.0 与 0.2.9，也对不上任何 commit。
+
+| 改动 | 位置 | 说明 |
+|---|---|---|
+| Maven 版本 | `backend/pom.xml` + 3 个子模块 `<parent>` | `0.2.0` → `0.3.0`（0.2.9 已发出，内容已变，不再复用该标签） |
+| 新增构建属性 | `backend/pom.xml` `<properties>` | `dataark.build.version`（默认 `${project.version}`）、`.commit`、`.time`（后两者默认 **unknown**，不伪造） |
+| 资源过滤 | `application.yml` | 三个字段分别过滤，不再用 `@project.version@` 冒充发布标签 |
+| 健康接口 | `HealthStatus` / `HealthService` | 新增 `commit`、`buildTime`；启动时打一行「构建标识：…」，容器日志里就能看到 |
+| 镜像 label | 三份 Dockerfile | `ARG VERSION/COMMIT/BUILD_TIME` → OCI `version`/`revision`/`created` + `com.dataark.build.*`；`VERSION=dev` 表示未注入，**不覆盖 Maven 版本**（本地直构不假装是发布包） |
+| 打包入口 | `deploy/onsite/build-bundle.sh` | `git rev-parse --short HEAD`（工作区不干净时 `+dirty`）+ UTC 构建时间，三处 `--build-arg` 同源注入；`MANIFEST.txt` 增「代码提交」一行 |
+| 默认 tag 对齐 | build-bundle / cross-net / compose / install.sh / loop-stack | 全部 `0.2.0` → `0.3.0`（此前默认值与代码版本脱节，容易打出「标签旧、内容新」的包） |
+
+判读口径（写进 `docs/RUNBOOK.md §10.11.2`）：`commit=unknown` = 不是打包脚本产的，不算可复现产物；
+带 `+dirty` = 构建时工作区有未提交改动。
+
+#### 2) 容器日志上限
+
+**问题（有证据）**：三份 compose 与 onsite 脚本里**没有任何 `logging:` 配置**，
+`RUNBOOK` 也没有相关章节。Docker 默认 `json-file` 驱动不轮转，现场长期运行 + 30 秒巡检会写满根分区，
+表现为「数据库写入失败 / 进程被杀」，且没有任何前置告警。
+
+改动：`compose.images.yml`（server / jobmanager / taskmanager / web）、`compose.dev.yml`（server / web）、
+`compose.loop.yml`（7 个服务）统一用 `x-logging` 锚点设置 `max-size=50m`、`max-file=5`；
+`RUNBOOK` 新增 §10.11（含「怎么确认生效」「怎么改采集驱动」「为什么不用 audit-retention.sh 顶替」），
+上线检查清单加两行（日志上限 / 版本可追溯）。
+
+#### 3) AF15：真实 Doris 3.1.4 上的 DELETE 实测（部分闭环）
+
+环境：本机 Docker，`apache/doris:fe-3.1.4` + `apache/doris:be-3.1.4`（单 BE、`replication_num=1`），
+用 `mysql` 客户端执行**平台代码实际生成的 SQL 形态**（见 `JdbcDorisRowDeleter#buildDelete`）。
+
+| 形态 | 语句 | 实测结果 |
+|---|---|---|
+| 单键 `IN` | ``DELETE FROM `db`.`t` WHERE `id` IN (2, 4)`` | `2 rows affected`，剩余 `1,3,5` ✔ |
+| 组合键 `OR` 展开 | ``... WHERE (`k1` = 1 AND `k2` = 2) OR (`k1` = 2 AND `k2` = 1)`` | `2 rows affected`，剩余 `1:1, 2:2` ✔ |
+| 键不存在 | 同上，值取不存在的组合 | `0 rows affected`（不报错）✔ 平台的「删 0 行」会如实上报 |
+| 单块 500 键 | 平台默认 `chunk-size=500` | `500 rows affected` ✔ |
+| 单次 1000 键 | 平台 `repair.max-keys=1000` 上限 | `1000 rows affected` ✔（语句长度无问题） |
+
+**新发现的真缺陷（非 MoW 表统计不可信）**：目标表是 `UNIQUE KEY` 但
+`enable_unique_key_merge_on_write=false` 时，`DELETE` **确实删掉了行**（`SELECT` 已查不到），
+但客户端返回 **`Query OK, 0 rows affected`**。平台的 `deletedRows` 就是累加这个返回值
+（`JdbcDorisRowDeleter#deleteByKeys`），于是修复记录会写「删了 0 行」，而数据其实已经删了。
+建表体检（`SchemaCompatibility`）只校验「必须是 UNIQUE KEY」，**没有校验 merge-on-write**，
+所以这种表能通过体检、能正常同步，直到点「修复多余键」才在统计上骗人。
+~~已登记为 **B68**~~ → **同日下午已修复并关闭**（删除改为按表口径取真值，见 §7 与附录 A · B68）。
+
+口径：
+- **已验证**（真实 Doris 3.1.4）：上表五种形态的语法、影响行数、剩余数据；
+  MoW 表 `affected` 与实际删除数一致；非 MoW 表 `affected` 恒为 0。
+- **未验证**：删除与实时写入并发时的相互影响（AF15 原文的一半）；带 `sequenceColumn` 的表删除行为；
+  全平台两步确认流程在真实 Doris 上的端到端（API 层已有 16 例，但走的是 MockMvc + 假扫描器）。
+- **AE14（切换双跑）本轮未复验**：需要 Flink 集群 + 持续写入 + 逐键核对，属「起整套 loop 栈」量级，
+  不是快速验证；`compose.loop.yml` 已具备该环境（`loop-stack.sh up`），下次专门排一轮。
+
+#### 证据
+
+```
+后端：JAVA_HOME=<jdk21> mvn -f backend/pom.xml -B clean verify
+      → BUILD SUCCESS，Tests run: 575 / 52 / 35（server / engine / migrator，合计 662），0 失败
+      （新增 HealthApiTest#buildIdentityIsNeverAnUnresolvedPlaceholder，5 例全绿）
+前端：pnpm typecheck → exit 0；pnpm test → 26 文件 / 258 例通过；pnpm build → ✓
+契约：OpenApiContractTest 2 例通过（改后的 openapi 能解析、双向无漂移）
+compose：docker compose -f <三份> config --quiet → 全部通过；loop 有 7 个服务带 max-size: 50m
+仓库门禁：tests/ci/check-repo-completeness.sh → OK（517 个源码文件全部已跟踪）
+脚本语法：build-bundle / install / loop-stack / cross-net 两份 → bash -n 全部 OK
+Dockerfile：docker build --check × 3 → 无告警
+```
+
+**注入链路的端到端证据**（不是在配置里写了就算）：
+
+```
+$ mvn -pl dataark-server -am -DskipTests -Ddataark.build.version=9.9.9 \
+      -Ddataark.build.commit=abc1234 -Ddataark.build.time=2026-12-08T03:00:00Z package
+$ java -jar dataark-server.jar   # 端口 18099，临时 SQLite
+$ curl -s :18099/api/v1/health | …
+{"version":"9.9.9","commit":"abc1234","buildTime":"2026-12-08T03:00:00Z", …}
+启动日志：构建标识：application=dataark-server version=9.9.9 commit=abc1234 buildTime=2026-12-08T03:00:00Z
+$ bash tests/smoke/health-smoke.sh http://127.0.0.1:18099
+SMOKE OK: application=dataark-server version=9.9.9 commit=abc1234 profile=default …
+```
+
+`tests/smoke/health-smoke.sh` 同时加了两条断言：`commit` 必须存在、且不得是未替换的
+`@dataark.build.commit@`（过滤失效时立刻红）；冒烟输出里也带上了 `commit`。
+
+> 备注：`0.3.0` 这个版本号是本轮起的**代码线标识**；下一次出包用
+> `bash deploy/onsite/build-bundle.sh --tag <新标签>`，健康接口会显示该标签 + 本次提交，
+> 不必再改 pom。若坚持继续发 `0.2.10`，改 `--tag` 即可，pom 不用动。
+
 
 ### 2026-12-04 修复 CI 偶发失败：B09 轮询用例其实是「概率测试」
 
@@ -873,7 +1003,7 @@ docker compose --env-file .loop/compose.env -f deploy/compose/compose.loop.yml -
 > 规则：每条必须写清「现象/影响/建议做法/验收口径/建议阶段」，不允许只写一句「待优化」。
 > 当前修复阶段内的缺陷不记在这里（它们直接修 + 补测试 + 写进 ADR/PRD）。
 
-最后更新：2026-11-26（B34 的 L1 闭环：本机 5M 跑通，77,182 行/秒 / 145,298 键/秒 / 内存 1.7GB）
+最后更新：2026-12-08（B68 已关闭：删除行数改为按表口径取真值；AF15 已在真实 Doris 3.1.4 上实测）
 
 ### 优先级说明
 
@@ -1081,12 +1211,46 @@ docker compose --env-file .loop/compose.env -f deploy/compose/compose.loop.yml -
   - **三道硬闸**：核对/复核被截断 → 409；单次上限 1000 键（每批 500）；键必须是整数（B28 未关闭）；
   - **SQL 单入口**：`JdbcDorisRowDeleter#buildDelete` 内部完成标识符白名单 + 反引号 + 整数重生成，
     调用方无法绕过校验拼 SQL（这条是写测试时改出来的设计缺陷，见 ADR-0037 §7）。
-- **验收**：`ExtraKeyRepairApiTest` 14 例 + `JdbcDorisRowDeleterTest` 5 例（PRD §6.31 AF1–AF14）。
-- **未验证**：**AF15** 真实 Doris 3.1.4 上的 DELETE 语法/影响行数/与实时写入的相互影响——本机无集群，
-  **不得据此宣称"多余键已可安全自动修复"**。
+- **验收**：`ExtraKeyRepairApiTest` 16 例 + `JdbcDorisRowDeleterTest` 9 例（PRD §6.31 AF1–AF14）。
+- **AF15 更新（2026-12-08）**：真实 Doris 3.1.4 上已验证 DELETE 语法/影响行数/分块上限（500、1000 键），
+  并修掉非 MoW 表行数统计恒为 0 的问题（B68）。**仍未验证**的是删除与实时写入的并发交互、
+  以及带 `sequenceColumn` 的表——这两项在集群上闭环前，仍不宜对外宣称"可安全自动修复"。
 - **仍未做**：非整数主键（B28）；单次上限以上的批量；
   删除后自动再核对；失败自动重试（重试须重新复核并由人再确认）。
   **界面入口已由 B64 补上**（核对结果的「修复多余键（删除）」按钮）。
+
+#### ~~B68 非 MoW（或开轻量删除）时，修复删除的行数统计恒为 0~~【已关闭 2026-12-08，真实 Doris 3.1.4 实测 + 修复】
+
+- **现象**（真实 Doris 3.1.4，单 BE，`replication_num=1`）：下面两种表的 `DELETE` 会**真的删掉行**，
+  但 `Statement.executeUpdate` 返回 **0**：
+  1. `enable_unique_key_merge_on_write=false`（非 MoW）；
+  2. `enable_unique_key_merge_on_write=true` **且** `enable_mow_light_delete=true`（MoW + 轻量删除，后补测发现）。
+  默认的 MoW + `light_delete=false` 表返回正确的影响行数。
+- **影响**：`JdbcDorisRowDeleter#deleteByKeys` 用影响行数累加 `deletedRows`，于是修复记录与审计会写
+  「删了 0 行」而数据其实已删；运营会以为没删成功而重复确认。建表体检只校验「必须是 UNIQUE KEY」，
+  不校验 MoW / light delete，所以这类表能通过体检、也能正常同步，问题只在点「修复多余键」时以统计口径暴露。
+- **修复**（不是只加提示，是把数字变成真的）：
+  1. `DorisKeyModel` 增加 `mergeOnWrite` / `mowLightDelete`（`null` = 未知，**不退化成 false**），
+     由 `DorisDefinitionParser` 从 `SHOW CREATE TABLE` 的 PROPERTIES 解析——实测 3.1.4 会连默认值一起显式写出，
+     所以「读不到」只可能是老版本或非 OLAP 表；
+  2. `deleteAffectedRowsReliable()`：仅「明确 MoW 且未开 light delete」为真；
+     **未知按不可信处理**——删除走计数口径，宁可多查一次也不写假数字；
+  3. `JdbcDorisRowDeleter` 在每次修复开始时做**一次** `SHOW CREATE TABLE` 判口径
+     （不是每块一次）：不可信则「先 `SELECT COUNT(*)` 再 `DELETE`」，计数与删除共用同一个
+     `buildWhere(...)`，保证两条语句的筛选条件逐字一致；DDL 读取失败也走计数（不因读不到 DDL 而失败）；
+  4. 建表体检新增 WARN `SINK_DELETE_COUNT_UNRELIABLE`（非 MoW 或开了 light delete 时提示，**不阻断**同步）；
+  5. 前端 `DorisKeyModel` 类型补两个可选字段（`undefined` = 未知，与后端语义一致）。
+- **证据**（先红后绿 + 真实实例）：
+  - 真实 Doris 实测（临时用例，验证后删除：`TempRealDorisDeleteVerification`）：
+    非 MoW 表删 4 行 → 平台返回 **4**（修复前会返回 0），剩余 `1,6`；
+    light delete 表同样返回 4，剩余 `1,6`；MoW 普通表仍走影响行数（删 2 返 2）；
+    删除不存在的键返回 0 且不报错。日志逐块可见 `匹配 2 行 / Doris 自报 0 行`。
+  - 纯函数用例：`DorisDefinitionParserTest` 7 例（含真实 3.1.4 的 DDL 样例与「属性缺失=未知」）、
+    `JdbcDorisRowDeleterTest` 9 例（计数与删除 WHERE 逐字一致、空键拒绝、口径真值表）、
+    `SchemaCompatibilityTest` 13 例（非 MoW / light delete 各有告警、MoW 与未知不告警）。
+- **仍未做**：非整数主键（B28）仍不支持；删除与实时写入的并发交互仍未在真实环境验证（属 AF15 剩余部分）；
+  已有历史修复记录里的 `deletedRows=0` 不会自动纠正（那是当时的事实，不改写历史）。
+- **顺带**：`buildWhere` 增加了「键列为空 / 键值为空即拒绝」的硬保护——没有筛选条件的 DELETE 是不可想象的事故。
 
 ### 三、性能与工程化
 
