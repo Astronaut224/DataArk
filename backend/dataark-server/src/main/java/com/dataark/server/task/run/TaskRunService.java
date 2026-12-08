@@ -84,6 +84,8 @@ public class TaskRunService {
     private final RunMetricSampleRepository sampleRepository;
     private final MetricsCollectionHealth metricsHealth;
     private final RunCheckpointRepository checkpointRepository;
+    /** ADR-0057 / B69：记录「作业从 Flink 消失」这一事实，供恢复候选查询使用。 */
+    private final RunLostRepository lostRepository;
 
     public TaskRunService(
             RunRepository runRepository,
@@ -100,7 +102,8 @@ public class TaskRunService {
             SavepointService savepointService,
             RunMetricSampleRepository sampleRepository,
             MetricsCollectionHealth metricsHealth,
-            RunCheckpointRepository checkpointRepository) {
+            RunCheckpointRepository checkpointRepository,
+            RunLostRepository lostRepository) {
         this.runRepository = runRepository;
         this.taskService = taskService;
         this.datasourceRepository = datasourceRepository;
@@ -116,6 +119,7 @@ public class TaskRunService {
         this.sampleRepository = sampleRepository;
         this.metricsHealth = metricsHealth;
         this.checkpointRepository = checkpointRepository;
+        this.lostRepository = lostRepository;
     }
 
     // ------------------------------------------------------------------ 查询
@@ -1202,6 +1206,9 @@ public class TaskRunService {
                         "作业在 Flink 中已不存在（JobManager 可能被重建，需重新提交）",
                         current.startedAt(), Instant.now(), Instant.now());
                 runRepository.update(lost);
+                // B69：先记「丢之前是什么状态」再记审计——恢复候选只认 from_status=RUNNING，
+                // 这样"用户点了停止、作业随后消失"这类（STOPPING）不会被当成可恢复故障。
+                lostRepository.mark(lost.id(), lost.taskId(), current.status().name(), Instant.now());
                 auditLogRepository.recordFailure("TASK_RUN_LOST", "task_run", lost.id(),
                         "Flink 中找不到该 jobId（" + current.jobId() + "），已收敛为 FAILED，需重新提交");
                 return lost;
@@ -1284,6 +1291,8 @@ public class TaskRunService {
                 RunRecord failed = run.copy(null, RunStatus.FAILED, null, null, gone,
                         run.startedAt(), Instant.now(), Instant.now());
                 runRepository.update(failed);
+                // B69：这里是 STOPPING → 不恢复（用户本就想停），只把事实记下来便于排障时对准口径。
+                lostRepository.mark(run.id(), run.taskId(), run.status().name(), Instant.now());
                 auditLogRepository.recordFailure("TASK_RUN_LOST", "task_run", run.id(),
                         "jobId=" + run.jobId() + "，保存点失败且作业已不存在");
                 log.warn("停止时作业已不存在，收敛为 FAILED run={} jobId={}", run.id(), run.jobId());

@@ -78,10 +78,15 @@ class SchemaMigratorTest {
             assertThat(tableExists(connection, "engine_setting")).isTrue();
             // V0.3.1：checkpoint 状态快照表（独立表，不塞进 sync_task_run）
             assertThat(tableExists(connection, "sync_run_checkpoint")).isTrue();
+            // B69 / ADR-0057：作业从 Flink 消失的标记（恢复候选的依据）
+            assertThat(tableExists(connection, "sync_run_lost")).isTrue();
+            // B69-A2：恢复会话与明细
+            assertThat(tableExists(connection, "sync_recovery_job")).isTrue();
+            assertThat(tableExists(connection, "sync_recovery_item")).isTrue();
             // 新增迁移时必须同步更新这两行：数字与版本号就是"迁移集合"的指纹，
             // 忘记改会立刻在这里失败，避免"迁移没被打进包"这类静默问题。
-            assertThat(count(connection, "SELECT COUNT(1) FROM sync_schema_history")).isEqualTo(30);
-            assertThat(queryVersion(connection)).isEqualTo("030");
+            assertThat(count(connection, "SELECT COUNT(1) FROM sync_schema_history")).isEqualTo(32);
+            assertThat(queryVersion(connection)).isEqualTo("032");
         }
     }
 

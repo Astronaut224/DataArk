@@ -131,8 +131,8 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 
 | 范围 | 数量 | 说明 |
 |---|---|---|
-| 后端 | 671 | server 584 + engine 52 + migrator 35 |
-| 前端 | 258（26 个文件） | Vitest 组件与工具函数用例 |
+| 后端 | 694 | server 607 + engine 52 + migrator 35 |
+| 前端 | 267（27 个文件） | Vitest 组件与工具函数用例 |
 | 浏览器 E2E | 8 条断言 | 真实浏览器 + 真实后端 + 假引擎（不证明真实同步） |
 | 鉴权冒烟 | 30 项断言 | 真实进程 |
 | 真实 MySQL→Doris E2E | 83 项断言 | 需 Doris 环境 |
@@ -146,9 +146,9 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 
 | 检查 | 命令 | 结果 |
 |---|---|---|
-| 后端测试 + 打包 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS，`Tests run: 671, Failures: 0`（server 584 / engine 52 / migrator 35） |
+| 后端测试 + 打包 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS，`Tests run: 694, Failures: 0`（server 607 / engine 52 / migrator 35） |
 | 前端类型检查 | `cd frontend && pnpm typecheck` | 通过（无错误输出） |
-| 前端单元测试 | `cd frontend && pnpm test` | 26 个文件 / 258 个用例通过 |
+| 前端单元测试 | `cd frontend && pnpm test` | 27 个文件 / 267 个用例通过 |
 | 前端生产构建 | `cd frontend && pnpm build` | 通过 |
 | 浏览器 E2E | `bash tests/e2e-browser/run.sh` | 登录→启动→RUNNING→停止→STOPPED + 截图（需 Docker） |
 | 鉴权冒烟 | `bash tests/auth-smoke/run.sh` | 30 项断言 |
@@ -213,11 +213,117 @@ L2 未完成时，对外只能说"已按 L1 验证平台侧能力"，不得给�
 | 优先级 | 事项 | 说明 |
 |---|---|---|
 | P1 | B34-L2 产能承诺 | 上线后在低峰窗口用生产规格集群补测 |
+| **P1** | **B69 JM 重建后的作业恢复** | 方案 [ADR-0057](ADR/ADR-0057-jm-rebuild-job-recovery.md)：人工一键 + 三级恢复源 + 不做自愈。**A1+A2+A3 已交付**（标记、候选、会话、单线程提交、运维界面），仅 B1 实测未做 |
 | 约束 | B37 多实例支持 | 需先做共享会话 + 分布式调度锁，当前仅支持单实例 |
 | P2 | 未验证项补齐 | Z8 保存点跨文件系统、M12 真实 Kettle 样本、H12 真实单 slot 排队、AE14 切换双跑、AF15 真实 DELETE、AH10 E2E 进 CI |
 | P2 | 体验与工程化小项 | 见附录 A 台账（B13/B15/B17/B19/B26/B28/B30–B36/B38–B40 等） |
 
 ## 7. 变更记录
+
+### 2026-12-08 B69-A3：前端「作业恢复」面板（A1+A2+A3 收官，B1 未做）
+
+把接口能力变成运维能用的界面：`运维中心 → 作业恢复`（第 4 个页签）。
+
+| 文件 | 内容 |
+|---|---|
+| `views/OpsRecoveryView.vue` | 候选表（任务/丢失时间/版本差异/恢复源/说明）+ 会话区（状态摘要、进度、明细、操作） |
+| `components/RecoveryConfirmDialog.vue` | 「确认全量重扫」弹窗：代价说明 + **原因必填**（与 `ExtraKeyRepairDialog` 同一取舍，单独成组件） |
+| `api/recovery.ts`、`types/recovery.ts` | 6 个接口 + 状态/恢复源标签映射 |
+| `router/index.ts`、`components/OpsTabs.vue` | 路由 `/ops/recovery` 与页签（放在运维中心，不塞顶栏） |
+
+**界面守的三条**（都是防"误点造成更大问题"）：
+
+1. 创建按钮文案就是「创建恢复计划（不提交作业）」，并在二次确认里再强调一次；
+2. 启动/取消都二次确认且说明后果（启动=开始实时写；取消=已提交的不回滚）；
+3. `NEED_DECISION` 不给"顺手点一下"的机会——必须开弹窗、看到"重读整张表、期间数据滞后"、写原因。
+
+**证据**：`frontend/tests/ops-recovery.spec.ts` 9 例全过（核心断言是「创建只调 `createJob`、绝不调
+`startJob`」）；前端 **27 文件 / 267 例**通过，`pnpm typecheck`、`pnpm build` 通过；
+新页面被拆成独立懒加载 chunk（`OpsRecoveryView-*.js`），不拖慢首屏。
+
+**两个实测发现**（都不是从文档推的）：`data-test` 会被 Element Plus 透传到内部 `<textarea>`
+（选择器得写 `textarea[data-test=...]`，否则找不到）；`el-dialog` 不设 `append-to-body` 时
+**就地渲染**，而仓库里既有那个修复弹窗是 teleport 到 body 的——取元素的写法不能照抄。
+
+**仍未做**：B1（实测 `external_path` 是否非空）。也就是说「checkpoint 优先」这一级目前**没有被验证过
+真的可用**，界面会在有 checkpoint 时显示为恢复源，但能否真接上要等实测。
+
+### 2026-12-08 B69-A2：恢复会话 + 后台单线程提交（能一键恢复了）
+
+A1 只能"看得见"。这一轮把"点一次、系统逐个提交"补上，仍然坚持三条底线：
+创建不提交、无恢复源不提交、提交走既有入口（不搞特权通道）。
+
+| 改动 | 内容 |
+|---|---|
+| 迁移 V032 | `sync_recovery_job`（会话）+ `sync_recovery_item`（明细）；单会话约束用**常量表达式部分唯一索引** `((1)) WHERE status IN ('PENDING','RUNNING')`，库层面挡住并发创建 |
+| 服务 | `create()` 只落计划；`start()` 抢启动权后交给**单线程**执行器；`execute()` 逐条走 `runService.submit(taskId, path)`；`cancel()` 把未执行置 SKIPPED；`confirmFullRestart()` 对 `NEED_DECISION` 执行全量重扫（**reason 必填**） |
+| 两条安全闸门 | 执行前**重校版本**（计划后被编辑 → SKIPPED，不拿旧恢复源套新映射）；**补数守卫**（`hasPendingRecovery` → 409，决策 5） |
+| 重启收敛 | `RecoveryStartup` 把遗留 `RUNNING` 收成 `INTERRUPTED`；不收敛的话「单会话」约束会把人卡死 |
+| 接口/契约 | 6 个端点 + `API.md §10.13.1–10.13.3`；契约 6 条 recovery 路径全覆盖 |
+
+**证据**：新增 9 例（`RecoveryJobApiTest`）——「创建后 `engineClient.submit` 一次都没被调用」、
+按计划路径提交（`-s` 参数被 ArgumentCaptor 断言）、无恢复源停在 NEED_DECISION 且不提交、
+全量重扫必须带 reason 且不带 `-s`、第二个会话 409、取消后不提交、
+计划后版本变化 → SKIPPED、等待恢复时建补数 409、重启收敛后可再次启动。
+`mvn clean verify` → **694 例全绿**（server 607 / engine 52 / migrator 35）。
+
+**一处写用例时又踩到的口径问题**：接口配置了 Jackson `non_null`，`runAfter` 为 null 时
+**字段直接不出现**，不是 `null`。断言改成"字段不存在"才对——这类"看起来是 null 其实是缺字段"
+的判断错误，在真实调用方（尤其是强类型客户端）身上同样会出现，值得记一笔。
+
+**现在的边界**：接口层面已可完成「创建 → 启动 → 看进度 → 按需确认全量重扫」，
+但**没有界面**（A3），所以按 ADR 说的"人工一键"目前是"人工一次 curl / 一次接口调用"。
+B1 未做：`external_path` 是否真非空仍无实测，若为空则实际只有「保存点优先」这一级。
+
+### 2026-12-08 B69-A1：把「作业被 Flink 弄丢」落成结构化事实 + 候选查询接口
+
+按 ADR-0057 开工的第一块。目标很窄：**先能看清有哪些、各自能怎么恢复**，一行作业都不提交。
+
+| 改动 | 内容 |
+|---|---|
+| 迁移 V031 | 新表 `sync_run_lost(run_id PK, task_id, from_status, lost_at)`；独立表而非给 `sync_task_run` 加列，理由与 V023/V026 一致（不动 RunRecord 的 13 处构造点） |
+| 标记 | 两处 LOST 产生点都写：巡检 404 → `RUNNING`；停止时作业已不存在 → `STOPPING`。`INSERT OR IGNORE` 幂等，重复巡检不覆盖首次时刻 |
+| 查询 | `RunLostRepository#findRecoverable()` 一条 SQL 取全字段；五个过滤条件分别挡住「主动停止」「切换中」「旧丢失重复出现」「已有活跃 run」 |
+| 恢复源 | 纯函数 `chooseSource()`：checkpoint → 同版本保存点 → NONE；NONE 时 `NEED_DECISION`，**平台不替人决定全量重扫** |
+| 接口 | `GET /api/v1/recovery/candidates`（只读）；契约 + `API.md §10.13` 同步 |
+
+**两处被测试/门禁抓到的真问题**（都是"改对了才敢发"的收获）：
+
+1. 保存点匹配初版用的是**丢失 run 的 `task_version`**，而恢复实际按 `current_version` 提交。
+   任务在丢失后被编辑过时，会拿到旧版本保存点按新映射恢复——被 `usesSavepointOnlyForSameVersion` 断言抓到，
+   已改为对齐 `sync_task.current_version`。
+2. 迁移指纹用例（`SchemaMigratorTest` 断言「数量 30 / 版本 030」）在全量 verify 里红了——
+   这正是它存在的意义（防「迁移没打进包」），已同步为 31 / 031 并补了 `sync_run_lost` 的存在性断言。
+
+**证据**：新增 14 例（`RecoverySourceChoiceTest` 6 + `RecoveryCandidateApiTest` 8）；
+`mvn clean verify` → 685 例全绿（server 598 / engine 52 / migrator 35）；
+契约测试做了负向验证（临时删 path → 精确报错，恢复后转绿）。
+
+**未做**：A2（恢复会话 + 后台单线程提交 + 审计）、A3（前端面板）、B1（实测 `external_path` 是否非空）。
+所以现在的能力是「**看得见，但还不能一键恢复**」——不要把它说成"已支持批量恢复"。
+
+### 2026-12-08 定方案：JM 重建后的作业恢复（ADR-0057 + 台账 B69，未实施）
+
+JM 重建后作业不回、只能逐个手工重提，这一轮只**定方案、不写代码**。三条业务决策已确认：
+
+| 决策 | 结论 | 理由 |
+|---|---|---|
+| 自动化程度 | **人工一键**，不做自动自愈 | 源库权限回收、目标表被删这类不可自愈的失败，在自动模式下会变成每 30 秒一轮的重启风暴，把根因埋掉 |
+| 无 checkpoint / 保存点 | **只报告，等人决定** | 全量重扫是几小时级、且期间数据滞后的决定，不该由系统替人做；界面必须同时摆出两条路的代价 |
+| Flink HA | **本轮不上** | 单机 Docker 多一个 ZK 组件不划算；且 HA 覆盖不了「JM 被重建 + 卷被清」「HA 未配好」「作业被外部取消」 |
+
+方案要点（详见 ADR）：三级恢复源 `external_path` → 同版本保存点 → 只报告；候选判定落库
+（`sync_run_lost.from_status`，不靠文案）；排除主动停止与切换中的 run；恢复走既有 `launchInternal`
+（准入/排队/审计一个都不跳过）；恢复期间禁建补数。
+
+写方案前核过的既有事实（决定可行性，也避免重复造轮子）：提交路径**已支持** `-s` 保存点；
+`sync_task_savepoint` 有登记表；**`sync_run_checkpoint.external_path` 已经在落库**；准入/排队/唯一活跃 run 都现成。
+也就是说缺的只是「入口 + 恢复源策略 + 批量执行与幂等」。
+
+**未验证（实施前必须补）**：`external_path` 在未开 externalized retention 时是否为空；
+`-t remote` 下 checkpoint 路径由 JM 解析（推断）；上亿行表全量重扫的真实代价。
+
+预计 4 天：A1 标记+候选 → A2 会话/执行/审计/接口 → A3 前端 → B1 实测 checkpoint → B2 三级降级。
 
 ### 2026-12-08 修复 B68：非 MoW / 轻量删除的表，删除行数不再写 0
 
@@ -1003,7 +1109,7 @@ docker compose --env-file .loop/compose.env -f deploy/compose/compose.loop.yml -
 > 规则：每条必须写清「现象/影响/建议做法/验收口径/建议阶段」，不允许只写一句「待优化」。
 > 当前修复阶段内的缺陷不记在这里（它们直接修 + 补测试 + 写进 ADR/PRD）。
 
-最后更新：2026-12-08（B68 已关闭：删除行数改为按表口径取真值；AF15 已在真实 Doris 3.1.4 上实测）
+最后更新：2026-12-08（B69-A3 已交付：作业恢复面板上线，A1+A2+A3 收官；B68 已关闭）
 
 ### 优先级说明
 
@@ -1137,6 +1243,87 @@ docker compose --env-file .loop/compose.env -f deploy/compose/compose.loop.yml -
 - **仍未做**：精确「追平判定」（settle 是下界，需引擎侧位点/指标）；
   同表被**两个不同任务**写的互斥（B04 原文另一条建议，属独立问题）；
   切换成功后无自动回滚。**界面入口已由 B64 补上**（运行弹窗内的切换区块）。
+
+#### B69 JM 重建后只能逐个手工重提，没有批量恢复入口【P1，2026-12-08 定方案；**A1+A2+A3 已交付**，B1 未做】
+
+- **现象**：本项目没有启用 Flink HA。JobManager 一旦重建（容器 `up -d` 重建、OOM、节点重启、
+  改配置后重新拉起），作业元数据随 JM 内存消失，**作业不会自己回来**。平台能把 run 收敛为
+  `FAILED` 并写 `TASK_RUN_LOST` 审计，消息也说了「需重新提交」——但只能一个个人点「启动」，
+  而且每次都要人自己判断「用哪个保存点」「这张表刚才有没有在跑」。现场几十个任务时，
+  这既慢又容易判断错（重复全量、或从过期保存点恢复到错误位点）。
+- **影响**：JM 重建是「一次故障 → 几十次人工操作」的放大。恢复得慢，表就滞后得久；
+  判断错恢复源，会引入新的不一致。属可运维性缺口，不影响单任务正确性。
+- **方案**：见 [ADR-0057](ADR/ADR-0057-jm-rebuild-job-recovery.md)。要点（已由业务确认）：
+  1. **人工一键**，不做自动自愈——不可自愈的失败（权限、表被删）在自动模式下会变成重启风暴；
+  2. **三级恢复源**：`checkpoint.external_path` → 同 `task_version` 的保存点 → **只报告、等人决定**；
+     无恢复源时**不替人做全量重扫的决定**，界面必须把「重扫代价」摆出来；
+  3. 候选判定**落库**（`sync_run_lost.from_status`），不靠 message 文案；
+     排除用户主动停止（`from_status='STOPPING'`）与带 `switchover_id` 的 run；
+  4. 恢复走既有 `launchInternal`：准入、`QUEUED` 排队、审计一个都不跳过；后台单线程顺序推进；
+  5. 恢复期间禁止对该任务建补数（现有守卫只在「实时正在跑」时生效，空窗期是漏洞）；
+  6. **本轮不做 Flink HA**（单机 Docker 加 ZK 不划算，且 HA 覆盖不了「JM 被重建 + 卷被清」「HA 未配好」）。
+  重新评估条件：JM 重建每月 ≥1 次 / 现场升级为多机共享存储 / 恢复耗时超出可接受窗口。
+- **验收口径**：AF1–AF12（见 ADR-0057「验收口径」）。核心几条：主动停止的任务不进候选；
+  无恢复源的任务一行都不提交；10 个任务一键恢复时容量不足的正确排队；平台中途重启后可续且不重复提交。
+- **建议阶段**：下一次「运行治理」迭代。实施顺序 A1（加标记 + 候选查询）→ A2（会话 + 单线程执行 + 审计 + 接口）
+  → A3（前端面板）→ B1（实测 `external_path` 是否非空，决定「checkpoint 优先」这一级是否真的可用）
+  → B2（三级降级 + 平台补挂 checkpoints 只读卷）。估时合计约 4 天。
+- **A1 已交付（2026-12-08）**：
+  - 迁移 `V031__run_lost.sql`：`sync_run_lost(run_id, task_id, from_status, lost_at)`，
+    独立表 + `INSERT OR IGNORE`（幂等，重复巡检不覆盖首次丢失时刻）。**不动 `RunRecord` 的 13 处构造点**。
+  - 两处 LOST 产生点都写标记：巡检 404（`from_status=RUNNING`）、停止时作业已不存在（`STOPPING`）。
+  - `RunLostRepository#findRecoverable()`：**一条 SQL** 取全判定所需字段（JOIN 保存点与 checkpoint，
+    不做 N+1）。五个过滤条件：`from_status='RUNNING'`、run 为 `FAILED`、无 `switchover_id`、
+    是任务最近一次 run（`MAX(rowid)`，与 ADR-0049 的教训一致）、任务无活跃/排队 run。
+  - 恢复源判定为**纯函数** `RecoveryService.chooseSource()`：checkpoint → 保存点 → NONE。
+  - 接口 `GET /api/v1/recovery/candidates`（只读，**不提交任何作业**），返回
+    `source` / `sourcePath` / `recommendedAction` / `versionChanged` / `notes`。
+  - 证据：新增 14 例（`RecoverySourceChoiceTest` 6 + `RecoveryCandidateApiTest` 8）；
+    `mvn clean verify` → 685 例全绿；`OpenApiContractTest` 2 例通过，并做了**负向验证**
+    （临时删掉契约里的 path → 精确报出「控制器有、契约没有」，恢复后转绿）。
+  - **写用例时抓到一处设计错误**：初版保存点匹配用的是「丢失 run 的 `task_version`」，
+    而恢复实际按 `current_version` 提交——任务在丢失后被编辑过时，会拿到旧版本保存点按新映射恢复。
+    已改为对齐 `sync_task.current_version`，用例断言固定在 `usesSavepointOnlyForSameVersion`。
+  - 顺带：`SchemaMigratorTest` 的迁移指纹（数量 30→31、版本 `030`→`031`）被全量 verify 抓到，
+    已按该用例的设计意图更新（它的作用就是防止「迁移没打进包」）。
+- **A2 已交付（2026-12-08）**：恢复会话 + 后台单线程提交。
+  - 迁移 `V032__recovery_job.sql`：`sync_recovery_job` / `sync_recovery_item`。
+    「同一时刻只有一个未结束会话」用**常量表达式部分唯一索引**在库层面保证
+    （`((1)) WHERE status IN ('PENDING','RUNNING')`，实测 SQLite 3.45 可用），
+    并发创建时第二条直接失败，而不是两个都以为自己赢了。
+  - 接口：`POST /recovery/jobs`（只计划，**不提交**）、`POST /{id}/start`（后台单线程）、
+    `POST /{id}/cancel`、`POST /{id}/items/{itemId}/confirm`（全量重扫，**必须写 reason**）、
+    `GET /jobs`、`GET /jobs/{id}`。
+  - 执行：逐条走 `runService.submit(taskId, sourcePath)`——准入/排队/审计一个都不跳过；
+    每条前重读会话状态（取消后不再提交下一个）；`QUEUED` 记为排队不记失败；
+    `ApiException 409`（已有活跃 run 等）记 `SKIPPED` 而非失败。
+  - 两条额外的安全闸门：**执行前重校版本**（计划后任务被编辑 → `SKIPPED` 并说明，
+    不拿旧恢复源套新映射）；**补数守卫**（`hasPendingRecovery` → 409，决策 5）。
+  - 平台重启：`RecoveryStartup` 把遗留 `RUNNING` 收成 `INTERRUPTED`，明细保留、可再次 start。
+  - 证据：新增 9 例（`RecoveryJobApiTest`）；`mvn clean verify` → 694 例全绿；
+    契约 6 条 recovery 路径全部覆盖，`OpenApiContractTest` 通过。
+  - **一处需要说清的取舍**：`create()` 快照的是**当时全部候选**（一次会话处理所有）。
+    这是运维视角（"这次 JM 重建影响了谁，就一起恢复"）；代价是没有"只挑几个"的入口，
+    想排除某个任务只能在启动前取消整个会话。若现场出现"部分任务想延后恢复"，A3 再加勾选。
+- **A3 已交付（2026-12-08）**：前端面板 `运维中心 → 作业恢复`（`OpsRecoveryView.vue` +
+  `RecoveryConfirmDialog.vue` + `api/recovery.ts` + `types/recovery.ts`，路由 `/ops/recovery`）。
+  - 界面守的是「不误导」：创建按钮文案写明**不提交作业**；启动/取消都要二次确认（说明后果）；
+    `NEED_DECISION` 行只给「确认全量重扫」且弹窗内**原因必填**（写进审计）；
+    `排队中` 与 `已提交` 分开显示（前者还要等容量）；终态会话不再显示可点的启动/取消。
+  - 只有会话处于 `PENDING`/`RUNNING` 时才 3 秒轮询，跑完自动停（复用平台唯一的
+    `useAutoRefresh`，带退避、标签页隐藏暂停、单飞）。
+  - 证据：新增 9 例（`frontend/tests/ops-recovery.spec.ts`）——创建只调 `createJob` 绝不调
+    `startJob`、二次确认取消则零请求、已有未结束会话时禁止再建、启动/取消成功与失败提示、
+    终态不可启动、原因必填、`confirmFullRestart` 收到 `(jobId, itemId, reason)`；
+    前端全量 **27 文件 / 267 例**通过，`pnpm typecheck` / `pnpm build` 通过（新页面为独立懒加载 chunk）。
+  - 过程中两个实测结论（不是推断）：①Element Plus 的 `data-test` 会**透传到内部 `<textarea>`**，
+    选择器写成 `textarea[data-test=...]`；②`el-dialog` 未设 `append-to-body` 时**就地渲染**，
+    与 `extra-key-repair.spec.ts` 里那个 teleport 到 body 的弹窗不同，取元素要两处都找。
+- **B1 未做**：`external_path` 是否真非空仍未实测。
+- **未验证**（B1 必补，不得写进对外文档）：`external_path` 在未开启 externalized retention 时是否为空
+  （若为空，「checkpoint 优先」这一级实际不可用，方案退化为「保存点优先」）；
+  `-t remote` 下 checkpoint 路径由 JobManager 解析（推断成立，需实测）；
+  上亿行表全量重扫的真实代价（界面上的代价提示目前只能定性）。
 
 ### 二、数据正确性
 
@@ -1502,6 +1689,7 @@ docker compose --env-file .loop/compose.env -f deploy/compose/compose.loop.yml -
 | 升级切换 | ~~B04~~（已关闭：后端+契约+B64 界面入口；真实双跑未验证） |
 | 数据修复 | ~~B29~~（已关闭：两步确认+执行前复核+快照+审计+B64 界面入口；真实 DELETE 未验证、仅整数主键） |
 | 未闭环 | B34 的 **L2**（产能承诺；L1 已于 2026-11-26 闭环） |
+| 部分实现 | **B69** JM 重建后的作业恢复（ADR-0057）：A1 标记/候选 + A2 会话/单线程提交 + A3 运维界面已交付；仅 B1（`external_path` 实测）未做 |
 | 未闭环 P2 | B17、B19、B26、B28、B30–B33、B35、B36、B38–B40 |
 
 > **B23 关闭说明（2026-11-24）**：`tests/e2e/run.sh` 一键跑完「起隔离 MySQL → 造数 → 建 Doris 库表 →

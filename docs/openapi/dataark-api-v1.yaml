@@ -59,6 +59,8 @@ tags:
     description: Kettle 迁移（KJB/KTR/ZIP 只读解析、迁移报告、TaskSpec 草稿）
   - name: audit
     description: 审计日志查询（只读，仅 ADMIN，B11）
+  - name: recovery
+    description: JM 重建后的作业恢复（ADR-0057 / B69；**只读候选**，提交需人工确认后另行发起）
 
 # 除 health 与 auth/login 外，所有接口都要求登录
 security:
@@ -2264,6 +2266,187 @@ paths:
                 $ref: '#/components/schemas/CheckpointEnvelope'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /v1/recovery/candidates:
+    get:
+      tags: [recovery]
+      operationId: listRecoveryCandidates
+      summary: 可恢复的作业候选（JM 重建后手工恢复的入口，只读）
+      description: |
+        只返回**作业自己丢了**的候选（`lostFromStatus=RUNNING`）。以下不进候选：
+        用户主动停止后作业才消失的（`STOPPING`）、切换中的 run（`switchoverId` 非空）、
+        已有更新 run 的旧丢失、以及任务当前有活跃/排队 run 的。
+
+        恢复源按 `CHECKPOINT` → `SAVEPOINT` → `NONE` 判定，保存点必须与**当前版本**一致才有用。
+        `source=NONE` 时 `recommendedAction=NEED_DECISION`：平台**不会**替人决定全量重扫
+        （代价是重读整张表、期间数据滞后），必须由人确认。
+
+        本接口不提交任何作业（ADR-0057 决策 1、2）。
+      responses:
+        '200':
+          description: 成功（无候选时返回空数组，不返回假数据）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryCandidateListEnvelope'
+
+  /v1/recovery/jobs:
+    post:
+      tags: [recovery]
+      operationId: createRecoveryJob
+      summary: 创建恢复会话（只做计划，**不提交任何作业**）
+      description: |
+        把当前候选快照成会话明细，状态 `PENDING`；必须再调 `start` 才会逐条提交。
+
+        同一时刻只允许一个未结束会话（`PENDING`/`RUNNING`）：已有则返回 409 并给出会话 id，
+        避免两个会话抢同一批任务、进度互相覆盖。没有候选时也返回 409（没有可做的事）。
+      responses:
+        '201':
+          description: 已创建（未提交任何作业）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryJobEnvelope'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    get:
+      tags: [recovery]
+      operationId: listRecoveryJobs
+      summary: 最近的恢复会话（新的在前）
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: 条数，默认 10，最大 50
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryJobListEnvelope'
+
+  /v1/recovery/jobs/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [recovery]
+      operationId: getRecoveryJob
+      summary: 恢复会话详情（含每条明细的恢复源与结果）
+      description: |
+        `succeeded` 表示**已提交**（含排队）的条数，不代表作业已经在跑；
+        要确认是否真的跑起来，用明细里的 `runAfter` 去查运行状态。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryJobEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/recovery/jobs/{id}/start:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [recovery]
+      operationId: startRecoveryJob
+      summary: 启动会话（后台单线程逐条提交，接口立即返回）
+      description: |
+        只有 `PENDING` / `INTERRUPTED` 可启动；并发点两次时只有一个能改成 `RUNNING`，另一个 409。
+
+        每条都走既有的提交路径（容量准入、排队、审计），**不是特权通道**：
+        容量不足会进 `QUEUED`（不算失败），任务已有活跃 run 会 `SKIPPED`（不双提交）。
+        进度用 `GET /jobs/{id}` 轮询。
+      responses:
+        '200':
+          description: 已切到 RUNNING 并派发（进度看详情）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryJobEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/recovery/jobs/{id}/cancel:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [recovery]
+      operationId: cancelRecoveryJob
+      summary: 取消会话（未执行的条目不再提交；已提交的不回滚）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryJobEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/recovery/jobs/{id}/items/{itemId}/confirm:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: itemId
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+    post:
+      tags: [recovery]
+      operationId: confirmRecoveryFullRestart
+      summary: 确认全量重扫（只对 NEED_DECISION 的明细有效）
+      description: |
+        没有恢复源时平台不替人决定（ADR-0057 决策 2），必须人看完代价后显式确认。
+
+        `reason` 必填：审计要回答「为什么选择全量重扫」。提交时不带 `-s`，
+        即重读整张表；期间该表数据滞后。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoveryConfirmRequest'
+      responses:
+        '200':
+          description: 已提交全量重扫
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryJobEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
 components:
   securitySchemes:
@@ -5019,3 +5202,189 @@ components:
           $ref: '#/components/schemas/OverviewSummary'
         traceId:
           type: string
+
+    # ---------------------------------------------------------------- 作业恢复（B69）
+    RecoveryCandidateListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecoveryCandidate'
+        traceId:
+          type: string
+
+    RecoveryCandidate:
+      type: object
+      required: [taskId, taskName, lostRunId, lostAt, lostFromStatus, lostTaskVersion,
+                 currentVersion, versionChanged, source, recommendedAction, notes]
+      properties:
+        taskId:
+          type: string
+        taskName:
+          type: string
+        lostRunId:
+          type: string
+          description: 被判为 LOST 的那条 run
+        lostAt:
+          type: string
+          format: date-time
+        lostFromStatus:
+          type: string
+          enum: [RUNNING]
+          description: 丢失前的状态；候选里恒为 RUNNING（STOPPING 不进候选）
+        lostTaskVersion:
+          type: integer
+          description: 丢失时运行的版本
+        currentVersion:
+          type: integer
+          description: 任务当前版本；恢复会按当前版本提交
+        versionChanged:
+          type: boolean
+          description: 两者不一致时为 true，界面必须显式提示，不能静默按新版本提交
+        source:
+          type: string
+          enum: [CHECKPOINT, SAVEPOINT, NONE]
+          description: 恢复源；NONE 表示只能全量重扫
+        sourcePath:
+          type: string
+          nullable: true
+          description: 恢复源路径；NONE 时为 null
+        recommendedAction:
+          type: string
+          enum: [RESUME_FROM_SOURCE, NEED_DECISION]
+          description: NEED_DECISION 表示需要人确认（通常是无恢复源，只能全量重扫）
+        notes:
+          type: array
+          items:
+            type: string
+          description: 需要人看见的说明（版本差异、全量重扫代价、checkpoint 由集群解析等）
+
+    RecoveryJobEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/RecoveryJob'
+        traceId:
+          type: string
+
+    RecoveryJobListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecoveryJob'
+        traceId:
+          type: string
+
+    RecoveryJob:
+      type: object
+      required: [id, status, strategy, total, succeeded, failed, skipped, createdAt, items]
+      properties:
+        id:
+          type: string
+          example: rec_3f2a1b9c8d7e6f50
+        status:
+          type: string
+          enum: [PENDING, RUNNING, COMPLETED, CANCELED, INTERRUPTED]
+          description: |
+            PENDING=已计划未提交；RUNNING=后台执行中；COMPLETED=跑完（可能仍有 NEED_DECISION）；
+            CANCELED=人取消；INTERRUPTED=平台重启打断，可再次 start 继续
+        strategy:
+          type: string
+          example: CHECKPOINT_FIRST
+          description: 恢复源优先级顺序（checkpoint → 同版本保存点 → 无）
+        total:
+          type: integer
+          description: 明细条数
+        succeeded:
+          type: integer
+          description: 已提交（含排队）的条数；**不代表作业已在运行**
+        failed:
+          type: integer
+          description: 提交失败的条数
+        skipped:
+          type: integer
+          description: 跳过 + 需人工决定的条数（细节看明细的 message）
+        actor:
+          type: string
+          description: 创建会话的人；后台明细的审计记 system，据此可追到发起人
+        message:
+          type: string
+          description: 总体结论 / 中断原因
+        createdAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+        endedAt:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecoveryItem'
+
+    RecoveryItem:
+      type: object
+      required: [id, taskId, taskName, source, taskVersion, status]
+      properties:
+        id:
+          type: integer
+          format: int64
+        taskId:
+          type: string
+        taskName:
+          type: string
+          description: 任务名快照（任务后来改名/删除仍能对上）
+        lostRunId:
+          type: string
+        source:
+          type: string
+          enum: [CHECKPOINT, SAVEPOINT, NONE, FULL_RESTART]
+          description: FULL_RESTART 只会在人确认「全量重扫」之后出现
+        sourcePath:
+          type: string
+          nullable: true
+          description: 恢复源路径；NONE / FULL_RESTART 时不出现
+        taskVersion:
+          type: integer
+          description: 计划时的任务版本；执行前会与当时的 current_version 比对
+        status:
+          type: string
+          enum: [PENDING, SUBMITTED, QUEUED, SKIPPED, FAILED, NEED_DECISION]
+        runAfter:
+          type: string
+          nullable: true
+          description: 恢复提交后产生的 run；未提交时不出现
+        message:
+          type: string
+
+    RecoveryConfirmRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          description: 必须填写：审计要回答「为什么选择全量重扫」
+          example: 表数据已全乱，接受重读整张表

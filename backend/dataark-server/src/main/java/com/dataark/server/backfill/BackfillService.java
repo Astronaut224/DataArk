@@ -21,6 +21,7 @@ import com.dataark.server.reconcile.ReconcileJobRecord;
 import com.dataark.server.reconcile.ReconcileKind;
 import com.dataark.server.reconcile.ReconcileRepository;
 import com.dataark.server.reconcile.ReconcileStatus;
+import com.dataark.server.recovery.RecoveryRepository;
 import com.dataark.server.task.WriteConcurrency;
 import com.dataark.server.task.run.RunRecord;
 import com.dataark.server.task.run.RunRepository;
@@ -91,6 +92,8 @@ public class BackfillService {
     private final RunRepository runRepository;
     private final ObjectMapper objectMapper;
     private final ReconcileRepository reconcileRepository;
+    /** B69 决策 5：恢复会话的「待恢复」窗口也要挡住补数。 */
+    private final RecoveryRepository recoveryRepository;
 
     public BackfillService(
             BackfillRepository repository,
@@ -103,7 +106,8 @@ public class BackfillService {
             AuditLogRepository auditLogRepository,
             RunRepository runRepository,
             ObjectMapper objectMapper,
-            ReconcileRepository reconcileRepository) {
+            ReconcileRepository reconcileRepository,
+            RecoveryRepository recoveryRepository) {
         this.repository = repository;
         this.taskService = taskService;
         this.datasourceRepository = datasourceRepository;
@@ -115,6 +119,7 @@ public class BackfillService {
         this.runRepository = runRepository;
         this.objectMapper = objectMapper;
         this.reconcileRepository = reconcileRepository;
+        this.recoveryRepository = recoveryRepository;
     }
 
     // ------------------------------------------------------------------ 创建
@@ -677,6 +682,15 @@ public class BackfillService {
      * 配了 sequence 列则允许并发（Doris 按序列比较，收敛到较新版本），并记一条审计。
      */
     private void guardAgainstRealtimeWrite(TaskRecord task, TaskSpecDocument document) {
+        // B69 决策 5：任务正在「等待恢复」时不允许建补数。
+        // 这段窗口是既有守卫的盲区——作业已被判 LOST（没有活跃 run），恢复还没提交，
+        // 此时建补数会与随后的"全量重扫"同时写同一张 Doris 表。
+        // 一旦恢复真的提交出去（哪怕只是 QUEUED），下面的活跃 run 判断就接管了。
+        if (recoveryRepository.hasPendingRecovery(task.id())) {
+            throw ApiException.conflict(
+                    "该任务正在等待作业恢复（ADR-0057）：恢复会重新提交实时同步，"
+                            + "此时建补数可能与全量重扫同时写同一张表；请先在「作业恢复」里处理完，或取消该恢复会话");
+        }
         RunRecord activeRun = runRepository.findActive(task.id()).orElse(null);
         if (activeRun == null) {
             return;

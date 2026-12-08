@@ -923,6 +923,82 @@ curl -s -X POST -H "Authorization: Bearer $T" $API/repairs/$REP/confirm \
 > `deletedRows` 如实记录）；无自动回滚与自动重试。界面入口在核对结果页的「修复多余键（删除）」，
 > 打开时会自动载入该任务已有的待确认计划（超时后不必重新生成）。
 
+### 10.13 作业恢复候选（B69，ADR-0057）
+
+JM（JobManager）重建后作业不会自己回来，平台会把受影响的 run 收敛为 `FAILED` 并写一条
+`TASK_RUN_LOST` 审计。本接口给出**可供人工恢复的候选**，是第一块能力（只读）。
+
+```bash
+curl -s -H "Authorization: Bearer $T" $API/recovery/candidates \
+  | jq '.data[] | {taskName, lostRunId, source, sourcePath, recommendedAction}'
+```
+
+响应要点：
+
+| 字段 | 含义 |
+|---|---|
+| `lostFromStatus` | 丢失前的状态；候选里**恒为** `RUNNING` |
+| `source` | 恢复源：`CHECKPOINT` / `SAVEPOINT` / `NONE` |
+| `recommendedAction` | `RESUME_FROM_SOURCE`（可从状态接上）/ `NEED_DECISION`（只能全量重扫，需人确认） |
+| `versionChanged` | 丢失后任务被编辑过；恢复会按**当前版本**提交，界面必须提示 |
+| `notes` | 需要人看见的说明（版本差异、全量重扫代价、checkpoint 由集群解析） |
+
+判定规则（每条都对应一个误报场景，不是随手加的过滤）：
+
+1. 只收 `from_status='RUNNING'` 的丢失——**用户点了停止、作业随后消失**（`STOPPING`）不进候选，
+   否则等于平台对抗操作者；
+2. 带 `switchoverId` 的 run 不进候选（交给切换状态机收尾）；
+3. 该 run 必须是任务**最近一次**运行——恢复成功后新 run 会顶掉它，不会重复出现；
+4. 任务当前有活跃/排队 run 时不出现（运维可能已经手工点过一次）；
+5. 保存点必须与**当前版本**一致才采用；版本不一致等同「没有恢复源」。
+
+> **界面入口**：`运维中心 → 作业恢复`（A3，`/ops/recovery`）——候选表、创建计划、启动、进度、
+> 确认全量重扫都在这个页面；下面的接口说明是同一套能力的程序化入口。
+> **已实现并验证**：候选判定、标记落库（幂等）、恢复源优先级、版本差异提示、
+> 会话创建/启动/取消/确认全量重扫（后台单线程提交）、前端面板。
+> **未验证**：`external_path` 是否真非空（B1）——若为空，「checkpoint 优先级」实际不可用。
+
+#### 10.13.1 两步式：先计划，再执行
+
+```bash
+# 1) 创建会话：只落计划，**一行作业都不提交**
+curl -s -X POST -H "Authorization: Bearer $T" $API/recovery/jobs | jq '.data|{id,status,total}'
+# 2) 启动：后台单线程逐条提交，接口立即返回
+curl -s -X POST -H "Authorization: Bearer $T" $API/recovery/jobs/$REC/start | jq '.data.status'
+# 3) 看进度
+curl -s -H "Authorization: Bearer $T" $API/recovery/jobs/$REC \
+  | jq '.data|{status,succeeded,failed,skipped,items:[.items[]|{taskName,source,status,runAfter}]}'
+```
+
+为什么分两步：一键恢复是运维动作，**误点一次不该等于把几十个作业同时拉起来**。
+与 B29「计划 → 确认 → 执行」同一取舍。
+
+| 接口 | 语义 |
+|---|---|
+| `POST /recovery/jobs` | 创建会话（`PENDING`）。同一时刻只允许一个未结束会话，已有则 409 |
+| `POST /recovery/jobs/{id}/start` | 启动（`PENDING`/`INTERRUPTED` → `RUNNING`），并发点两次只有一次成功 |
+| `POST /recovery/jobs/{id}/cancel` | 取消：未执行的置 `SKIPPED`，已提交的不回滚 |
+| `POST /recovery/jobs/{id}/items/{itemId}/confirm` | 对 `NEED_DECISION` 确认全量重扫，**必须写 reason** |
+
+#### 10.13.2 明细状态怎么读
+
+| 状态 | 含义 | 要不要管 |
+|---|---|---|
+| `SUBMITTED` | 已提交并落到 RUNNING | 不用 |
+| `QUEUED` | 已提交但容量不足进队列，`drainQueue` 会推进 | 不用，但要知道还要等 |
+| `SKIPPED` | 没提交：任务已删、版本在计划后变了、已有活跃 run | 看 `message`，必要时重新建会话 |
+| `FAILED` | 提交失败（引擎报错等） | 要看 `message` |
+| `NEED_DECISION` | 没有恢复源，等人确认全量重扫 | **必须人处理**，平台不会自己提交 |
+
+`NEED_DECISION` 的处理：确认前先想清楚代价——全量重扫会**重读整张表**，期间该表数据滞后。
+确认时 `reason` 必填，会写进审计（`RECOVERY_FULL_RESTART`）。
+
+#### 10.13.3 与补数的互斥（B69 决策 5）
+
+任务处于「等待恢复」时，建补数返回 409。原因：作业已被判 LOST（没有活跃 run）、恢复还没提交，
+这段空窗期里建补数会与随后的全量重扫同时写同一张 Doris 表。一旦恢复提交出去（哪怕只是 `QUEUED`），
+既有的「实时运行中禁止补数」守卫就接管了。
+
 ### 11.0 分片核对（B21，ADR-0023）
 
 单次核对的硬上限是 `maxKeys`（上限 50 万）。大表用 `shards` 分片，容量 = `shards × maxKeys`：

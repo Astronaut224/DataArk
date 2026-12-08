@@ -20,6 +20,8 @@ const isAdmin = computed(() => auth.currentUser.value?.role === 'ADMIN')
 const tabs = computed(() => [
   { name: 'ops-environment', label: '运行环境' },
   { name: 'ops-logs', label: '运行日志' },
+  // B69：JM 重建后作业不会自己回来，这个页签是那个场景的入口
+  { name: 'ops-recovery', label: '作业恢复' },
   ...(isAdmin.value ? [{ name: 'ops-audit', label: '审计日志' }] : []),
 ])
 

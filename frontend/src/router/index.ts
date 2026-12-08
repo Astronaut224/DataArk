@@ -86,6 +86,13 @@ const router = createRouter({
       meta: { title: '运行日志' },
     },
     {
+      // B69 / ADR-0057：JM 重建后的作业恢复（两步式：计划 → 启动）
+      path: '/ops/recovery',
+      name: 'ops-recovery',
+      component: () => import('@/views/OpsRecoveryView.vue'),
+      meta: { title: '作业恢复' },
+    },
+    {
       path: '/ops/audit',
       name: 'ops-audit',
       component: () => import('@/views/AuditLogView.vue'),
