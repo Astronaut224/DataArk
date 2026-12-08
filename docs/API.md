@@ -992,6 +992,8 @@ curl -s -H "Authorization: Bearer $T" $API/recovery/jobs/$REC \
 
 `NEED_DECISION` 的处理：确认前先想清楚代价——全量重扫会**重读整张表**，期间该表数据滞后。
 确认时 `reason` 必填，会写进审计（`RECOVERY_FULL_RESTART`）。
+确认后该条明细的 `source` 会变成 `FULL_RESTART`——历史里能看出"这一行确实做过全量重扫"，
+而不是停在 `NONE` 让人以为是"没源也没动"。
 
 #### 10.13.4 恢复源失效时会自动降级（B2）
 

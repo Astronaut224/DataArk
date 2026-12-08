@@ -172,7 +172,8 @@ class RecoveryJobApiTest {
                         .content(objectMapper.writeValueAsString(Map.of("reason", "表数据已全乱，接受全量重扫"))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[0].status").value("SUBMITTED"))
-                .andExpect(jsonPath("$.data.items[0].source").value("NONE"));
+                // 来源必须改成 FULL_RESTART：否则历史里看是"用 NONE 提交的"，说不清到底做了什么
+                .andExpect(jsonPath("$.data.items[0].source").value("FULL_RESTART"));
 
         // 全量重扫 = 不带 -s
         ArgumentCaptor<String> savepoint = ArgumentCaptor.forClass(String.class);

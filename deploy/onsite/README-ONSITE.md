@@ -380,6 +380,7 @@ docker run --rm -v <项目>_dataark-data:/d -v /backup:/b alpine \
 | 提交任务报 409「引擎未配置」 | `.env` 缺引擎配置，或当初用了 `--no-cdc` 安装 |
 | 作业 RUNNING 但数据不动 | 源库 `binlog_format` 不是 ROW；账号缺 REPLICATION 权限 |
 | **checkpoint 一直是 0** | ①`grep CLIENT_OPTIONS .env` 要含 `-Dexecution.checkpointing.interval=30s`；②目录属主须是 `flink`：`docker exec <项目>-flink-jobmanager-1 ls -ld /data/dataark/checkpoints` |
+| **从 checkpoint 恢复报 `Cannot find checkpoint or savepoint file/directory`** | ①平台容器没挂 `dataark-checkpoints` 卷（0.3.0 起的 compose 已挂，自己改过 compose 的需补回）；②该 checkpoint 已被新 checkpoint 顶掉（`state.checkpoints.num-retained` 默认 1，本仓 compose 已设 3）；③作业是被取消的且没开 retention。详见 RUNBOOK §10.12 |
 | **slot 空闲却报内存不足** | 见第六节「内存余量下限」，调到 256 |
 | 提交后一直排队不报错 | 「运维中心 → 准入策略 → 平台 slot 上限」填了数字且已占满，留空=不限 |
 | 端口被占用 | 见第七节，改 `.env` 后 `bash install.sh` |

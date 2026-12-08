@@ -258,6 +258,14 @@ public class RecoveryService {
         // B2：先判恢复源是否还在。平台现在挂了 savepoints/checkpoints 两个卷，
         // `file://` 路径可以真的查（目录 + _metadata），不必等 Flink 提交失败才发现。
         // 只有 file:// 能查；分布式路径 checked=false，照旧交给 Flink 判断。
+        //
+        // 防御：来源不是 NONE 却没有路径，说明计划本身有问题（不该发生）。
+        // 这时**绝不能**当成"没路径=全量重扫"提交出去——那正好是决策 2 禁止的行为。
+        if (item.sourcePath() == null || item.sourcePath().isBlank()) {
+            return new Outcome(RecoveryItemStatus.NEED_DECISION, null,
+                    "计划里没有恢复源路径（数据异常）：请重新生成恢复会话；"
+                            + "若确认要全量重扫，请走「确认全量重扫」并填写原因", null);
+        }
         String staleReason = staleStatePathReason(item.sourcePath());
         if (staleReason != null) {
             return degrade(item, staleReason);
@@ -401,7 +409,7 @@ public class RecoveryService {
                 ? RecoveryItemStatus.FAILED
                 : RecoveryItemStatus.SUBMITTED;
         repository.settleItem(itemId, status, run.id(), "已确认全量重扫：" + reason + "；run=" + run.id(),
-                Instant.now());
+                Instant.now(), RecoveryItemSource.FULL_RESTART);
         auditLogRepository.record("RECOVERY_FULL_RESTART", "task", item.taskId(),
                 "job=" + jobId + ",item=" + itemId + ",reason=" + reason + ",run=" + run.id());
         finishWithCounts(jobId, true);
