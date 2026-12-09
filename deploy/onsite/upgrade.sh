@@ -31,6 +31,8 @@ cd "$HERE"
 
 STATE_FILE="$HERE/.upgrade-state"
 ENV_BACKUP="$HERE/.env.upgrade-backup"
+# 升级会把本目录的 compose.yml 换成新包里的那份（see ③），旧文件留这个备份供回滚
+COMPOSE_BACKUP="$HERE/compose.yml.upgrade-backup"
 NEW_IMAGES_DIR=""
 DRY_RUN=0
 FORCE=0
@@ -297,6 +299,12 @@ do_rollback() {
   [ -f "$ENV_BACKUP" ] || die "找不到 $ENV_BACKUP，无法回滚（可能没执行过升级）"
   log "回滚到升级前的 .env"
   cp "$ENV_BACKUP" .env
+  # 编排也要一起回滚：升级时换成了新包的 compose.yml，只还原 .env 会出现
+  # "旧镜像 + 新编排"（例如新编排给平台挂了 checkpoints 卷），不算真正回滚
+  if [ -f "$HERE/compose.yml.upgrade-backup" ]; then
+    cp "$HERE/compose.yml.upgrade-backup" compose.yml
+    log "已恢复升级前的 compose.yml"
+  fi
   local proj; proj="$(env_get DATAARK_COMPOSE_PROJECT)"; proj="${proj:-dataark}"
   local has_cdc; has_cdc="$(env_get DATAARK_SERVER_IMAGE)"
   local prof=(); case "$has_cdc" in *-cdc) prof=(--profile cdc) ;; esac
@@ -320,11 +328,14 @@ fi
 NEW_TAR=""
 NEW_MANIFEST=""
 if [ -d "$NEW_IMAGES_DIR" ]; then
+  NEW_DIR="$NEW_IMAGES_DIR"
   NEW_TAR="$NEW_IMAGES_DIR/images.tar"
   NEW_MANIFEST="$NEW_IMAGES_DIR/MANIFEST.txt"
 elif [ -f "$NEW_IMAGES_DIR" ]; then
+  # 直接指向 images.tar 时，compose.yml / MANIFEST 都在它所在目录
+  NEW_DIR="$(dirname "$NEW_IMAGES_DIR")"
   NEW_TAR="$NEW_IMAGES_DIR"
-  NEW_MANIFEST="$(dirname "$NEW_IMAGES_DIR")/MANIFEST.txt"
+  NEW_MANIFEST="$NEW_DIR/MANIFEST.txt"
 else
   die "路径不存在：$NEW_IMAGES_DIR"
 fi
@@ -368,6 +379,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
     log "  $i. 优雅停止 $job（任务 $task），记录保存点"
   done <<< "$RUNS"
   log "  $((i + 1)). 导入新镜像（$NEW_TAG）"
+  if [ -f "$NEW_DIR/compose.yml" ] && ! cmp -s "$NEW_DIR/compose.yml" compose.yml; then
+    log "  $((i + 1)). 替换 compose.yml（旧文件备份为 compose.yml.upgrade-backup，回滚时一并还回）"
+  fi
   log "  $((i + 2)). 重建容器并等待健康"
   j=$((i + 2))
   while IFS=$'\t' read -r task run job st; do
@@ -385,6 +399,10 @@ if [ ! -f "$ENV_BACKUP" ]; then
   cp .env "$ENV_BACKUP"
   log "已备份 .env → $(basename "$ENV_BACKUP")"
 fi
+
+# compose.yml 的替换放在"换镜像前一刻"，不放在这里：
+# 若升级在"停作业"阶段中止（取不到保存点就会中止），此刻编排已经换掉，
+# 会留下"新编排 + 旧容器"的不一致（下次有人手工 compose up 就会按新编排重建）。
 
 # 上次没跑完（例如换镜像时磁盘满）：沿用已记录的保存点，别重新开始
 if [ -s "$STATE_FILE" ] && [ -n "$(state_pending)" ]; then
@@ -430,6 +448,26 @@ log "② 导入新镜像"
 docker load -i "$NEW_TAR" | sed 's/^/    /'
 
 log "③ 更新配置到 $NEW_TAG 并重建容器"
+# compose.yml 必须跟着换（2026-12-09 修）。本脚本一直用**本目录**的 compose.yml
+# （`-f "$HERE/compose.yml"`），只改 .env 里的 tag；于是新版本对编排的改动
+# （0.3.0：平台补挂 dataark-checkpoints 只读卷、Flink 加 externalized-checkpoint-retention
+# 与 num-retained）在"就地升级"时**根本不会生效**——升完版本功能还是老样子，而且不报错。
+# 旧文件留 compose.yml.upgrade-backup，回滚时一并还原。
+NEW_COMPOSE="$NEW_DIR/compose.yml"
+if [ -f "$NEW_COMPOSE" ]; then
+  if cmp -s "$NEW_COMPOSE" compose.yml; then
+    log "  compose.yml 与新包一致，无需替换"
+  else
+    [ -f "$COMPOSE_BACKUP" ] || cp compose.yml "$COMPOSE_BACKUP"
+    cp "$NEW_COMPOSE" compose.yml
+    log "  已更新 compose.yml（旧文件备份为 $(basename "$COMPOSE_BACKUP")）"
+    if command -v diff >/dev/null 2>&1; then
+      diff -u "$COMPOSE_BACKUP" compose.yml 2>/dev/null | sed -n '3,$p' | sed 's/^/    /' | head -40 || true
+    fi
+  fi
+else
+  warn "新包目录里没有 compose.yml，沿用现有编排（若新版本改过编排，请手工核对）"
+fi
 set_env DATAARK_TAG "$NEW_TAG"
 CUR_IMG="$(env_get DATAARK_SERVER_IMAGE)"
 case "$CUR_IMG" in
