@@ -447,6 +447,25 @@ fi
 log "② 导入新镜像"
 docker load -i "$NEW_TAR" | sed 's/^/    /'
 
+# 元数据库备份（2026-12-09 加）。
+# 升级会在启动时自动应用新迁移（0.3.0 是 V031/V032），而这一步此前完全没有 DB 备份：
+# 迁移一旦出问题，最值钱的那份状态（数据源/任务/版本/审计）只能靠运气。
+# 先停平台容器再打包，是为了拿到**一致**的 SQLite 快照——直接 tar 一个正在写的库，
+# 可能拷到写了一半的页（WAL 尤其）。此时作业已在 ① 停好，平台短暂不可用是安全的。
+OLD_IMG="$(env_get DATAARK_SERVER_IMAGE)"; OLD_IMG="${OLD_IMG:-dataark/dataark-server:0.2.9-cdc}"
+DB_BACKUP="dataark-meta-pre-$(printf '%s' "$NEW_TAG" | tr -c '0-9A-Za-z._-' '_')-$(date +%Y%m%d-%H%M%S).tar.gz"
+log "   备份元数据库 → $(basename "$DB_BACKUP")"
+compose_proj "$PROJ" stop dataark-server >/dev/null 2>&1 || true
+hostdir() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
+if docker run --rm \
+     -v "${PROJ}_dataark-data:/d" -v "$(hostdir "$HERE"):/b" \
+     --entrypoint sh "$OLD_IMG" -c 'tar czf "/b/$1" -C /d .' _ "$DB_BACKUP" >/tmp/dataark-db-backup.log 2>&1; then
+  log "   已备份：$DB_BACKUP（$(du -h "$HERE/$DB_BACKUP" 2>/dev/null | cut -f1)）"
+else
+  warn "元数据库备份失败（原因见下），继续升级，但迁移不可逆——建议先手工备份再重跑："
+  sed 's/^/      /' /tmp/dataark-db-backup.log | tail -5 >&2
+fi
+
 log "③ 更新配置到 $NEW_TAG 并重建容器"
 # compose.yml 必须跟着换（2026-12-09 修）。本脚本一直用**本目录**的 compose.yml
 # （`-f "$HERE/compose.yml"`），只改 .env 里的 tag；于是新版本对编排的改动
