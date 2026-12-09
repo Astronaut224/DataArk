@@ -234,6 +234,34 @@ L2 未完成时，对外只能说"已按 L1 验证平台侧能力"，不得给�
 
 ## 7. 变更记录
 
+### 2026-12-09 打包 0.3.0 时发现的两处升级缺陷（已修）
+
+准备 0.3.0 交付包时走查升级路径，发现两个会让"升级完却没升级"的问题——都不报错，
+属于现场最难查的那类。
+
+**1. `upgrade.sh` 不替换 `compose.yml`。** 它一直用**当前目录**的编排（`-f "$HERE/compose.yml"`），
+只把 `.env` 的 tag 改成新版本。而 0.3.0 的两处关键改动都在编排里：平台补挂
+`dataark-checkpoints:ro`（B1 实测证明不挂则从 checkpoint 恢复必然失败）、Flink 的
+`externalized-checkpoint-retention` 与 `state.checkpoints.num-retained: 3`。
+照原流程升级，B69 的 checkpoint 恢复在现场**依然不可用**，且没人会怀疑到升级脚本。
+→ 现在换镜像前一刻替换并打印 diff，旧文件留 `compose.yml.upgrade-backup`，`--rollback` 一并还原；
+替换动作放在"导入新镜像之后"，避免在"停作业"中止时留下"新编排 + 旧容器"。
+
+**2. 升级不备份元数据库。** 升级会在启动时自动应用迁移（0.3.0 是 V031/V032），
+而脚本此前只备份 `.env`。迁移不可逆，出问题就只有运气。
+→ 现在 ② 之后先 `compose stop dataark-server` 再 tar 整个 `dataark-data` 卷
+（停容器是为了拿到一致的 SQLite 快照，直接 tar 带 WAL 的活库可能拷到写了一半的页），
+备份落在包目录 `dataark-meta-pre-<版本>-<时间戳>.tar.gz`；失败不中止但会打印容器真实报错。
+
+**顺带修掉的文档坑**：README/DEPLOY 里那条"元数据库备份"命令用 `alpine` 镜像——现场离线，
+包里根本没有 alpine，会卡在 `docker pull`。已改成用平台自己的镜像，并写明"先停容器"的理由。
+
+**打包证据**：`build-bundle.sh --tag 0.3.0` → `dist-bundle/dataark-offline-0.3.0-amd64.tar`，
+864 MB，含 server/web/server-cdc 三个镜像（amd64 架构自检通过），MANIFEST 记录版本与提交。
+**注意**：第一次打包时工作区在构建过程中被改动，MANIFEST 的 commit 与包内脚本实际内容不一致
+（d628d3c vs c473fb9）——这正是"看着像发版包、其实夹着本地改动"的陷阱，已作废重打，
+最终包的 MANIFEST 提交与 `git rev-parse HEAD` 一致。
+
 ### 2026-12-09 进度盘点：B69 闭环，路线图重排（发版验证提到最前）
 
 按现状重读一遍文档与仓库，修掉三处过期表述，并把路线图按**现在真正缺的东西**重排。

@@ -336,16 +336,49 @@ bash upgrade.sh --images /opt/dataark-offline-0.2.1-amd64 --dry-run
 bash upgrade.sh --images /opt/dataark-offline-0.2.1-amd64
 ```
 
-它做的事：优雅停止作业取保存点 → 换镜像重建 → 等平台就绪 → 从保存点恢复作业。
+它做的事：优雅停止作业取保存点 → 换镜像 → **停机备份元数据库** → 替换 compose.yml →
+重建容器 → 等平台就绪 → 从保存点恢复作业。
 **数据不丢**，作业不会从零重跑。
+
+- 升级会**一并替换 compose.yml**（旧文件留 `compose.yml.upgrade-backup`，并打印 diff）——
+  否则新版本对编排的改动（挂载、Flink 参数）会悄悄不生效；
+- 元数据库备份落在当前目录 `dataark-meta-pre-<新版本>-<时间戳>.tar.gz`：
+  升级会在启动时自动执行数据库迁移，**迁移不可逆**，这份备份是最后的退路。
 
 | 情况 | 命令 |
 |---|---|
-| 升级后有问题，要回滚 | `bash upgrade.sh --rollback` |
+| 升级后有问题，要回滚 | `bash upgrade.sh --rollback`（`.env` 与 `compose.yml` 都还原） |
 | 确认可以丢进度，强行升级 | `bash upgrade.sh --images ... --force` |
 | 没有 upgrade.sh 时的兜底 | 解新包 → 把旧 `.env` 拷过来 → `bash install.sh`（作业会被中断） |
 
 > ⚠️ 升级会重建容器，期间**不要**在平台上提交新任务。
+
+### 升级到 0.3.0 要额外确认的三件事
+
+0.3.0 改了编排，这三条**不生效也不会报错**，只会"功能看着有、实际不工作"，请逐条核对：
+
+```bash
+PROJ=$(grep -E '^DATAARK_COMPOSE_PROJECT=' .env | cut -d= -f2); PROJ=${PROJ:-dataark}
+SRV=$(docker ps --format '{{.Names}}' | grep -m1 'dataark-server')
+JM=$(docker ps --format '{{.Names}}' | grep -m1 'flink-jobmanager')
+
+# ① 平台有没有挂上 checkpoint 卷（不挂 → 作业恢复里"从 checkpoint 恢复"必然失败）
+docker inspect --format '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' "$SRV" | grep checkpoints
+#   期望：/data/dataark/checkpoints
+
+# ② Flink 有没有带上保留策略（没开 → 作业一被取消，checkpoint 文件就被删）
+docker exec "$JM" grep -E 'externalized-checkpoint-retention|num-retained' /opt/flink/conf/flink-conf.yaml
+#   期望：RETAIN_ON_CANCELLATION 与 3
+
+# ③ 版本与提交对不对得上
+curl -s http://127.0.0.1:8081/api/v1/health | grep -E '"version"|"commit"'
+#   期望：version=0.3.0，commit 与 MANIFEST.txt 的「代码提交」一致
+```
+
+0.3.0 新增的界面：**运维中心 → 作业恢复**（第 4 个页签）。JM 重建后作业丢了，
+在这里「创建恢复计划（不提交作业）」→「启动恢复」。详细步骤见包内
+`DEPLOY-ONSITE.md` 与 `RUNBOOK` §10.12；排障看 README「十一、排障速查」里
+`Cannot find checkpoint or savepoint file/directory` 那一行。
 
 ---
 
@@ -358,10 +391,18 @@ bash upgrade.sh --images /opt/dataark-offline-0.2.1-amd64
 | 保存点 | 卷 `<项目>_dataark-savepoints` | 从断点续跑用 |
 
 ```bash
-# 元数据库备份（不停服务）
-docker run --rm -v <项目>_dataark-data:/d -v /backup:/b alpine \
-  sh -c 'tar czf /b/dataark-meta-$(date +%F).tar.gz -C /d .'
+# 元数据库备份（先停平台容器，拿到一致的 SQLite 快照；约 2 秒不可用）
+PROJ=$(grep -E '^DATAARK_COMPOSE_PROJECT=' .env | cut -d= -f2); PROJ=${PROJ:-dataark}
+docker stop ${PROJ}-dataark-server-1
+docker run --rm -v ${PROJ}_dataark-data:/d -v "$PWD":/b \
+  --entrypoint sh ${PROJ}/dataark-server:$(grep -E '^DATAARK_TAG=' .env | cut -d= -f2) \
+  -c 'tar czf /b/dataark-meta-$(date +%F).tar.gz -C /d .'
+docker start ${PROJ}-dataark-server-1
 ```
+
+> 为什么用平台镜像而不是 `alpine`：现场是**离线**的，包里没有 alpine 镜像，
+> 用它会卡在 `docker pull`。为什么先停容器：直接 tar 一个正在写的 SQLite（带 WAL）
+> 可能拷到写了一半的页，恢复时打开失败。
 
 项目名：`grep DATAARK_COMPOSE_PROJECT .env`，默认 `dataark`。
 

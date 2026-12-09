@@ -564,13 +564,19 @@ bash upgrade.sh --images /opt/dataark-offline-0.2.1-amd64
 ```
 ① 优雅停止每个运行中的作业，取回保存点
 ② 导入新镜像
-③ 重建容器
+②.5 停机备份元数据库（dataark-meta-pre-<新版本>-<时间戳>.tar.gz）
+③ 替换 compose.yml（旧文件留 compose.yml.upgrade-backup）、更新 .env、重建容器
 ④ 等平台就绪
 ⑤ 从保存点逐个恢复作业
 ```
 
 **为什么必须先停作业再换容器**：直接重建的话，正在跑的作业会被 Flink 判为 FAILED，
 只能靠猜一个 checkpoint 去恢复；优雅停止会写出**完整保存点**并告诉我们路径。
+
+**为什么升级要换 compose.yml**（2026-12-09 修）：脚本一直用**当前目录**的编排文件，
+早期版本只改 `.env` 里的镜像 tag 就重建。于是新版本里对编排的改动会在"就地升级"时
+**悄悄不生效**——0.3.0 正是这种版本（平台要补挂 checkpoint 卷、Flink 要加保留策略）。
+现在升级会一并替换并打印 diff；回滚时连编排一起还原。
 
 > ⚠️ **升级前必看** `--dry-run` 输出里的「运行中作业: N 个」。
 > 如果那里是 `0 个`，但平台上明明有任务在跑，说明脚本读不到作业列表——
@@ -585,11 +591,37 @@ bash upgrade.sh --images /opt/dataark-offline-0.2.1-amd64
 
 | 场景 | 行为 |
 |---|---|
-| 作业取不到保存点 | **中止升级**，平台完全不改动（版本、`.env`、容器都不变） |
+| 作业取不到保存点 | **中止升级**，平台完全不改动（版本、`.env`、`compose.yml`、容器都不变） |
 | 确认可以接受丢进度 | 加 `--force` 继续（需人工判断从哪个 checkpoint 重跑） |
 | 升级中途失败（磁盘满等） | 进度记在 `.upgrade-state`，修好后**重跑会沿用已拿到的保存点**，不会重新开始 |
-| 升级后发现问题 | `bash upgrade.sh --rollback` 回到升级前的版本（`.env` 自动备份） |
+| 升级后发现问题 | `bash upgrade.sh --rollback` 回到升级前的版本（`.env` 与 `compose.yml` 都会还原） |
 | 同一版本重打 | 会提示"新旧版本号相同"，确认后照常执行 |
+| 元数据库备份失败 | 不中止，但会打印真实报错；**迁移不可逆**，建议手工备份后重跑 |
+
+### 升级到 0.3.0 的额外核对
+
+0.3.0 改了编排，升级后请**额外确认这三条真的生效**（不生效不会报错，只会"功能看着有、实际不工作"）：
+
+```bash
+# 先在旧包目录（有 .env 的地方）确认项目名，默认 dataark
+PROJ=$(grep -E '^DATAARK_COMPOSE_PROJECT=' .env | cut -d= -f2); PROJ=${PROJ:-dataark}
+SRV=$(docker ps --format '{{.Names}}' | grep -m1 'dataark-server')
+JM=$(docker ps --format '{{.Names}}' | grep -m1 'flink-jobmanager')
+
+# ① 平台是否挂上了 checkpoint 卷（0.3.0 新增；不挂则"从 checkpoint 恢复"必然失败）
+docker inspect --format '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' "$SRV" | grep checkpoints
+#   期望看到：/data/dataark/checkpoints
+
+# ② Flink 是否带上了保留策略（否则作业一被取消，checkpoint 文件就被删）
+docker exec "$JM" grep -E 'externalized-checkpoint-retention|num-retained' \
+  /opt/flink/conf/flink-conf.yaml
+#   期望看到：RETAIN_ON_CANCELLATION 与 3
+
+# ③ 版本与提交是否对得上（0.3.0 起健康接口回显）
+curl -s "http://127.0.0.1:$(grep -E '^DATAARK_COMPOSE_SERVER_PORT=' .env | cut -d= -f2 || echo 8081)/api/v1/health" \
+  | grep -E '"version"|"commit"'
+#   期望：version=0.3.0，commit 与 MANIFEST.txt 的「代码提交」一致
+```
 
 ## 5.2 手工升级（没有 upgrade.sh 时的兜底）
 
