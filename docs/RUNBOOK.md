@@ -1617,6 +1617,57 @@ done
 要集中采集时改成 `syslog` / `journald` / `fluentd` 驱动，但**任何驱动都要有上限**；
 宿主机层面的 docker 日志清理（`deploy/scripts/audit-retention.sh` 只管审计表，不管容器日志）不要混为一谈。
 
+##### 到达上限时会发生什么
+
+`json-file` 驱动按 `max-size` 轮转，**不是**"到 50MB 就停止写"：
+
+1. 正在写的 `…-json.log` 写满 50MB → 改名成 `…-json.log.1`，同时新建一个空的 `…-json.log` 继续写；
+2. `max-file: 5` 限制的是**总文件数（含正在写的那个）**，即 1 个当前 + 4 个历史；
+3. 再轮转一次时，**最旧的那个（数字最大的 `.4`）被直接删除**。
+
+所以单容器日志总量封顶 **50MB × 5 = 250MB**（本仓 `compose.images.yml` 里 4 个服务、
+`compose.dev.yml` 2 个、`compose.loop.yml` 7 个都是这套值）。超出部分**永久丢失**，
+不会自动转存——这正是"加限制"的代价，用磁盘确定上界换日志无限增长。
+
+##### 轮转后日志怎么看
+
+`docker logs` 的**可见范围与 `--tail` 取值有关**：moby 源码里只有 tail 路径会打开轮转文件
+（`loggerutils/logfile.go` 的 `tailFiles`/`openRotatedFiles`），其余情况只读当前文件。
+**这一条本机未实测**（写这段时 Docker Desktop 未运行），所以排障时以"直接读文件"为准，
+不要假设 `docker logs` 一定能覆盖轮转前的日志。
+
+```bash
+# 1) 当前视野：只在这个范围里能按时间过滤
+docker logs --since 2h dataark-server | tail -100
+docker logs --since "2026-12-09T08:00:00" --until "2026-12-09T09:00:00" dataark-server
+
+# 2) 确定能拿到历史的做法：直接读宿主机上的文件（需要 root；Docker Desktop 在它的 VM 里）
+docker inspect --format '{{.LogPath}}' dataark-server
+#   → /var/lib/docker/containers/<id>/<id>-json.log          ← 当前在写
+#     同目录下还有 …-json.log.1、…-json.log.2 … 这些轮转文件（编号随轮转递增，最旧的先被删）
+#     不确定哪份更旧时，读文件里第一行/最后一行的 "time" 字段判断（见下面纪律 2）
+
+# 3) 这些文件是「每行一个 JSON」，不是纯文本；要可读文本得解出 log 字段
+sudo cat /var/lib/docker/containers/<id>/<id>-json.log.1 | jq -r '.log' | grep '构建标识'
+# 没有 jq 时用 python 兜底
+sudo python3 -c "import json,sys;[print(json.loads(l)['log'],end='') for l in sys.stdin]" \
+  < /var/lib/docker/containers/<id>/<id>-json.log.1
+```
+
+> 官方文档提醒：`json-file` 的这些文件是**给 daemon 独占访问**的，用外部工具读属于"能用但不推荐"，
+> 只读、别改写；要长期可靠地检索历史，应该改成集中采集（见上一段）。
+
+**两条操作纪律**：
+
+1. **出问题先导出**：`docker logs --since ... > 现场-$(date +%H%M).log`。
+   轮转随时可能发生，最旧的一份会被静默删掉，别等排完障再回头找。
+2. **跨轮转时间点排查别只靠 `--since/--tail`**：先按上面第 2 步确认 `.N` 文件的时间范围
+   （文件里的 `time` 字段），再决定读哪个，否则容易误判成"那段时间没有日志"。
+
+> 与本平台的关系：容器日志只是**运维日志**。业务侧的"谁在什么时候做了什么"在
+> `sync_audit_log` 表里（`运维中心 → 审计日志`，按 `audit-retention.sh` 的保留策略管理），
+> 不受容器日志轮转影响。排数据问题看审计，排进程问题才看容器日志。
+
 #### 10.11.2 版本/提交必须能从运行实例读出来
 
 `GET /api/v1/health` 自 0.3.0 起返回三个构建标识：
