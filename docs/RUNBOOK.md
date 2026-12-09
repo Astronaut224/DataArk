@@ -1750,6 +1750,41 @@ docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revisi
 同版本保存点；保存点也没有就记成**需人工决定**（不会静默改成全量重扫）。所以明细里出现
 「恢复源已失效」的 `NEED_DECISION` 时，说明平台已经试过能试的，剩下的只有全量重扫或修好状态文件。
 
+### 10.13 升级后某些菜单点不开（前端 chunk 404）
+
+**症状**：升级到新版本后，点某个入口（如「运维中心」）页面不跳转，浏览器控制台报：
+
+```
+TypeError: Failed to fetch dynamically imported module:
+  http://<host>/assets/OpsEnvironmentView-<旧hash>.js
+```
+
+**原因**：浏览器手里是**升级前**的 `index.html`。SPA 的路由是按需加载（懒加载），
+`index.html` 里记着上一版构建的 chunk 文件名（带 hash）；新镜像里那些文件已经不存在了，
+于是动态 import 失败。注意 `<旧hash>` 可以去旧镜像里核对：
+
+```bash
+docker run --rm --entrypoint sh dataark/dataark-web:<旧版本> \
+  -c 'ls /usr/share/nginx/html/assets/ | grep -i opsenvironment'
+```
+
+**处理**：
+
+1. **立刻**：让用户 `Ctrl+F5` 硬刷新（或清该站点缓存）。这是一次性的，刷新后即恢复。
+2. **根因**：0.3.0 之前的 web 镜像没给 `index.html` 设缓存头，nginx 不返回 `Cache-Control`，
+   浏览器按启发式规则即使用缓存、不回来问。0.3.0 起已修（`Cache-Control: no-store`），
+   并让 `/assets/` 缺失时返回**真 404** 而不是回落成 `index.html`（回落会让报错看起来像代码 bug）。
+
+**验证修复已生效**：
+
+```bash
+curl -sI http://<host>/index.html | grep -i cache-control     # 期望：no-store, must-revalidate
+curl -sI http://<host>/assets/不存在的文件.js | head -1        # 期望：404 Not Found（不是 200）
+```
+
+**注意**：即使装上了带修复的镜像，**升级前就缓存过旧页面的浏览器仍要硬刷新一次**——
+`no-store` 管的是"以后不再缓存"，已经存下的旧副本要浏览器主动丢弃。
+
 ## 11. 发布产物
 
 | 产物 | 路径 | 说明 |

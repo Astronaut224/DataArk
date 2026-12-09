@@ -415,6 +415,7 @@ docker start ${PROJ}-dataark-server-1
 | 现象 | 常见原因 / 处理 |
 |---|---|
 | 页面打不开 | web 容器没起（`bash install.sh --status`）；或防火墙没放行 |
+| **升级后某些菜单点不开，控制台报 `Failed to fetch dynamically imported module: .../XxxView-<hash>.js`** | 浏览器还拿着升级前的 `index.html`（它引用的是旧版本带 hash 的 chunk，新镜像里已经没有这些文件）。**先 Ctrl+F5 硬刷新**；仍不行就清该站点缓存。0.3.0 起的 web 镜像已给 `index.html` 加 `no-store`，新用户不会再踩；但**升级前就已经缓存了旧页面的浏览器**仍需硬刷新一次 |
 | 页面能开、登录 502 | 后端没就绪，等 30 秒；持续则看 `docker logs <项目>-dataark-server-1` |
 | 保存数据源报 `MASTER_KEY_MISSING` | `.env` 里主密钥为空，重新生成或从备份恢复 |
 | 测试连接超时 | 跨网延迟，调大 `DATAARK_PROBE_CONNECT_TIMEOUT_MS` 后 `bash install.sh` |

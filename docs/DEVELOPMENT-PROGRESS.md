@@ -234,6 +234,39 @@ L2 未完成时，对外只能说"已按 L1 验证平台侧能力"，不得给�
 
 ## 7. 变更记录
 
+### 2026-12-09 修：升级后点菜单报 "Failed to fetch dynamically imported module"（0.3.0 现场问题）
+
+**现场现象**：0.3.0 装上后点「运维中心」不跳转，控制台报
+`Failed to fetch dynamically imported module: .../OpsEnvironmentView-3LjiGdNh.js`。
+
+**取证**：该 hash 是 **0.2.9 镜像**里的 chunk 名（`docker run ... dataark-web:0.2.9` 可复现），
+而 0.3.0 镜像里是 `OpsEnvironmentView-DoauS8f-.js`。所以浏览器执行的是**升级前的 index.html**，
+它引用的旧 chunk 在新镜像里已不存在。
+
+**两个叠加的缺陷**（都在 web 镜像的 nginx 配置里）：
+
+1. **`index.html` 没有缓存控制**：只有 `/assets/` 设了长缓存，`/` 什么都没设。
+   没有 `Cache-Control` 时浏览器按启发式规则直接复用缓存、不回来问，
+   升级后就一直拿旧页面；而它引用的 chunk 已经没了。
+2. **缺失的静态文件被 SPA 回落成 `index.html`**：`try_files $uri $uri/ /index.html` 让
+   `/assets/xxx.js` 返回 200 + HTML，浏览器报的是 MIME 不符（"Failed to fetch ..."），
+   看起来像前端 bug，实际是"这个 chunk 在本次构建里不存在"——排障方向会被带偏。
+
+**修复**（`deploy/docker/web/nginx.conf`）：
+- `location = /index.html` → `Cache-Control: no-store, must-revalidate`
+- `location /assets/` → `try_files $uri =404`（缺失就真 404）
+- 顺带去掉 `/assets/` 里重复的 `expires`（会和 `add_header` 一起发出两个 Cache-Control）
+- 注释里写明 nginx 的坑：**子 location 只要写了 `add_header`，父级 server 块的就不再继承**，
+  所以三条安全头在每个 location 都重复了一遍
+
+**实测**（用新镜像 + 占位 `dataark-server` 起容器，curl 验证）：
+`/index.html` → `no-store, must-revalidate`；存在的 chunk → `public, max-age=2592000, immutable`
+且只有一个 Cache-Control；**旧 chunk → 404（不再是 200+HTML）**；
+深链接 `/ops/recovery` → 200 + `text/html` + `no-store`（刷新/直连仍可用）。
+
+**注意**：即使换上带修复的镜像，**升级前已缓存旧页面的浏览器仍需硬刷新一次**——
+`no-store` 只管以后。已写进 README-ONSITE 排障表与 RUNBOOK §10.13。
+
 ### 2026-12-09 打包 0.3.0 时发现的两处升级缺陷（已修）
 
 准备 0.3.0 交付包时走查升级路径，发现两个会让"升级完却没升级"的问题——都不报错，
