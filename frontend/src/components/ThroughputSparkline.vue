@@ -138,34 +138,54 @@ function title(c: { bucket: string; rows: number }): string {
   overflow: visible;
 }
 
-/* 面积用主色低透明度：既有体积感，又不抢折线的视觉重量 */
+/*
+ * 面积用图表专用的浅琥珀填充（--da-chart-fill 在暗色主题里是 16% 透明度的亮琥珀）：
+ * 之前用的是 --el-color-primary-light-8，浅色下偏粉、暗色下几乎看不见，
+ * 一张图在两种主题里长得像两个人画的。
+ */
 .spark-area {
-  fill: var(--el-color-primary-light-8);
+  fill: var(--da-chart-fill);
   stroke: none;
 }
 
 .spark-line {
   fill: none;
-  stroke: var(--el-color-primary);
-  stroke-width: 1.5;
+  stroke: var(--da-chart-line);
+  /* 1.6px：面积填充变浅之后 1.5px 在 2x 屏上会被单元格底纹吃掉一点显细 */
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
   /* 关键：preserveAspectRatio=none 会把描边也横向拉伸，这里显式声明非缩放描边 */
   vector-effect: non-scaling-stroke;
 }
 
+/*
+ * 圆点加一圈「纸色」描边：数据点密的时候相邻圆点会糊成一条粗线，
+ * 用底色隔开比加大半径更克制（半径参与几何，截图对比会变）。
+ */
 .spark-dot {
-  fill: var(--el-color-primary);
-  vector-effect: non-scaling-stroke;
-}
-
-.spark-axis {
-  stroke: var(--da-border);
+  fill: var(--da-chart-line);
+  stroke: var(--da-surface);
   stroke-width: 1;
   vector-effect: non-scaling-stroke;
 }
 
+/* 基线用最浅的网格色：它是参照物，不该和折线抢注意力 */
+.spark-axis {
+  stroke: var(--da-chart-grid);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+/*
+ * 轴标签用等宽数字：时间刻度（09:00 / 14:00）等宽后纵向对齐，
+ * 之前 10px 的默认无衬线字体在拉伸过的 viewBox 里宽度不稳，看着像随手贴的。
+ */
 .spark-label {
-  fill: var(--da-text-muted);
-  font-size: 10px;
+  fill: var(--da-chart-axis);
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-2xs);
+  letter-spacing: 0.02em;
 }
 
 .spark-hint,

@@ -429,18 +429,23 @@ function formatTime(value?: string): string {
     <el-tabs v-model="activeTab" class="run-tabs">
       <el-tab-pane name="runs" :label="runsTabLabel">
         <div class="runs-pane">
+          <!--
+            容量条：一行读数，用发丝线框起来并等距排布。
+            原来是一块圆角浅灰底 + 8px 间距，数字和标签混在一起，
+            运维扫一眼抓不到"可用 slot 是多少"这个唯一关键值。
+          -->
           <div v-if="capacity" class="capacity">
             <span class="capacity-item">
-              集群 slot：<b>{{ capacity.slotsAvailable }}</b> 可用 / {{ capacity.slotsTotal }} 总
+              集群 slot：<b class="num">{{ capacity.slotsAvailable }}</b> 可用 / <span class="num">{{ capacity.slotsTotal }}</span> 总
             </span>
             <span v-if="capacity.slotBudget > 0" class="capacity-item">
-              平台配额 {{ capacity.slotBudget }}，已用 {{ capacity.slotsInUse }}
+              平台配额 <span class="num">{{ capacity.slotBudget }}</span>，已用 <span class="num">{{ capacity.slotsInUse }}</span>
             </span>
-            <span class="capacity-item">排队中：<b>{{ capacity.queuedRuns }}</b></span>
+            <span class="capacity-item">排队中：<b class="num">{{ capacity.queuedRuns }}</b></span>
             <!-- B16：只看 slot 会让人以为集群很空；内存取不到时显示"未评估"而不是 0 -->
             <span v-if="capacity.memoryKnown" class="capacity-item" data-test="capacity-memory">
-              内存：<b>{{ Math.round(capacity.freeMemoryMb / 1024) }}</b> /
-              {{ Math.round(capacity.physicalMemoryMb / 1024) }} GB 可用
+              内存：<b class="num">{{ Math.round(capacity.freeMemoryMb / 1024) }}</b> /
+              <span class="num">{{ Math.round(capacity.physicalMemoryMb / 1024) }}</span> GB 可用
               <span v-if="capacity.minFreeMemoryMb > 0">
                 （准入下限 {{ Math.round(capacity.minFreeMemoryMb / 1024 * 10) / 10 }} GB）
               </span>
@@ -479,13 +484,24 @@ function formatTime(value?: string): string {
             <el-button :loading="loading" data-test="run-refresh" @click="() => load()">刷新列表</el-button>
           </div>
 
-          <el-table :data="runs" v-loading="loading" size="small" data-test="run-table" empty-text="还没有运行记录">
+          <!--
+            表格上方单独一条表头：带条数、以及"展开行看完整报错"的唯一提示。
+            运行记录多的时候，用户不知道一共有几条、也不知道那 2 行截断的说明去哪看全文。
+          -->
+          <div class="table-head">
+            <span class="table-head__title">运行记录</span>
+            <span class="da-count">{{ runs.length }}</span>
+            <span class="da-grow" />
+            <span class="table-head__hint">说明列只显示前 2 行，点行首箭头看完整原文</span>
+          </div>
+
+          <el-table :data="runs" v-loading="loading" size="small" class="runs-table" data-test="run-table" empty-text="还没有运行记录">
             <!--
               失败运行的 message 常常是一大段 Flink 报错：实测在 261px 宽的「说明」列里折成 15 行，
               单行高 281px，一个弹窗只放得下 1~2 条。表格里限 2 行，完整原文放进行展开区
               —— 点击展开是「非 hover」的获取途径，键盘也能 Tab 到展开按钮。
             -->
-            <el-table-column type="expand" width="40">
+            <el-table-column type="expand" width="36">
               <template #default="{ row }">
                 <div class="run-message" :data-test="`run-message-${row.id}`">
                   <div class="run-message-head">说明原文（{{ (row.message || '').length }} 字）</div>
@@ -493,11 +509,25 @@ function formatTime(value?: string): string {
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="状态" width="110">
+            <el-table-column label="状态" width="116">
               <template #default="{ row }">
-                <el-tag :type="RUN_STATUS_TAG[row.status as keyof typeof RUN_STATUS_TAG]" size="small" :data-test="`run-status-${row.id}`">
+                <!--
+                  状态改成「圆点 + 文字」：原来是一枚彩色 el-tag，
+                  一行里唯一的高饱和色块落在状态上，密集列表看久了像一排交通灯。
+                  圆点只承担颜色语义，文字仍是正文色。
+                -->
+                <span class="status-cell" :data-test="`run-status-${row.id}`">
+                  <span
+                    class="da-dot"
+                    :class="{
+                      'da-dot--ok': RUN_STATUS_TAG[row.status as keyof typeof RUN_STATUS_TAG] === 'success',
+                      'da-dot--warn': RUN_STATUS_TAG[row.status as keyof typeof RUN_STATUS_TAG] === 'warning',
+                      'da-dot--bad': RUN_STATUS_TAG[row.status as keyof typeof RUN_STATUS_TAG] === 'danger',
+                      'da-dot--live': row.flinkState === 'RESTARTING',
+                    }"
+                  />
                   {{ RUN_STATUS_LABEL[row.status as keyof typeof RUN_STATUS_LABEL] }}
-                </el-tag>
+                </span>
                 <!-- 崩溃重启：status 仍是 RUNNING，只有 flinkState 能看出来（2026-12-03 现场事故） -->
                 <el-tag
                   v-if="row.flinkState === 'RESTARTING'"
@@ -514,18 +544,18 @@ function formatTime(value?: string): string {
                 >#{{ row.queueSeq }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="版本" width="70">
-              <template #default="{ row }">v{{ row.taskVersion }}</template>
+            <el-table-column label="版本" width="64">
+              <template #default="{ row }"><span class="mono">v{{ row.taskVersion }}</span></template>
             </el-table-column>
-            <el-table-column label="触发" width="80">
+            <el-table-column label="触发" width="70">
               <template #default="{ row }">{{ row.trigger === 'RESUME' ? '恢复' : '提交' }}</template>
             </el-table-column>
-            <el-table-column label="Job ID" width="130">
+            <el-table-column label="Job ID" width="120">
               <template #default="{ row }">
                 <span class="mono">{{ shortJobId(row.jobId) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="保存点" min-width="150">
+            <el-table-column label="保存点" min-width="140">
               <template #default="{ row }">
                 <template v-if="row.savepointPath">
                   <!-- 点击即填入恢复框：B14 之前用户只能去 Flink 侧抄这个路径 -->
@@ -542,15 +572,18 @@ function formatTime(value?: string): string {
                 <span v-else class="hint">—</span>
               </template>
             </el-table-column>
-            <el-table-column label="创建时间" width="150">
-              <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
-            </el-table-column>
-            <el-table-column label="说明" min-width="260">
+            <el-table-column label="创建时间" width="140">
               <template #default="{ row }">
+                <span class="mono time-cell">{{ formatTime(row.createdAt) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="说明" min-width="240">
+              <template #default="{ row }">
+                <!-- 说明是"日志片段"而不是文案：等宽字 + 次级底，读起来像在看日志的摘录 -->
                 <span class="message clamp-2" :title="row.message || ''">{{ row.message || '-' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="180" fixed="right">
+            <el-table-column label="操作" width="172" fixed="right">
               <template #default="{ row }">
                 <el-button
                   v-if="['QUEUED', 'RUNNING', 'SUBMITTING'].includes(row.status) || row.flinkState === 'RESTARTING'"
@@ -598,84 +631,96 @@ function formatTime(value?: string): string {
       <el-tab-pane name="orchestration" label="补数编排">
         <!-- B18：编排（暂停实时 → 补数 → 恢复）。没有 sequence 列时这是唯一安全的补数方式 -->
         <div class="orchestration" data-test="run-orchestration">
-          <div class="orchestration-head">
-            <strong>补数编排（暂停实时 → 补数 → 恢复）</strong>
-            <span class="hint">没有 sequence 列时，实时与补数并发写会回退；用编排串起来才安全</span>
-            <el-button
-              v-if="!showOrcForm && !activeOrchestration"
-              size="small"
-              type="primary"
-              data-test="orc-new"
-              @click="openOrcForm"
-            >新建编排</el-button>
-          </div>
+          <div class="subpanel">
+            <div class="subpanel__head">
+              <span class="subpanel__title">补数编排（暂停实时 → 补数 → 恢复）</span>
+              <span class="da-grow" />
+              <el-button
+                v-if="!showOrcForm && !activeOrchestration"
+                size="small"
+                type="primary"
+                data-test="orc-new"
+                @click="openOrcForm"
+              >新建编排</el-button>
+            </div>
+            <div class="subpanel__note">
+              没有 sequence 列时，实时与补数并发写会回退；用编排串起来才安全
+            </div>
+            <div class="subpanel__body">
+              <!-- 新建表单：创建只是落 PENDING，不会立即停实时 -->
+              <div v-if="showOrcForm" class="orc-form" data-test="orc-form">
+                <el-input v-model="orcForm.tableName" placeholder="源表名，如 orders" data-test="orc-table" />
+                <el-select v-model="orcForm.mode" data-test="orc-mode">
+                  <el-option label="主键范围（KEY）" value="KEY" />
+                  <el-option label="时间范围（TIME）" value="TIME" />
+                </el-select>
+                <el-input v-model="orcForm.rangeColumn" placeholder="分片列，如 id" data-test="orc-column" />
+                <el-input v-model="orcForm.rangeStart" placeholder="起始（含）" data-test="orc-start" />
+                <el-input v-model="orcForm.rangeEnd" placeholder="结束（不含）" data-test="orc-end" />
+                <div class="orc-form__actions">
+                  <el-button size="small" :loading="orcBusy" type="primary" data-test="orc-submit" @click="onCreateOrchestration">
+                    创建（待确认）
+                  </el-button>
+                  <el-button size="small" data-test="orc-form-cancel" @click="showOrcForm = false">取消</el-button>
+                  <span class="hint">创建后还要点「确认开始」才会停止实时同步。</span>
+                </div>
+              </div>
 
-          <!-- 新建表单：创建只是落 PENDING，不会立即停实时 -->
-          <div v-if="showOrcForm" class="orc-form" data-test="orc-form">
-            <el-input v-model="orcForm.tableName" placeholder="源表名，如 orders" data-test="orc-table" />
-            <el-select v-model="orcForm.mode" class="orc-mode" data-test="orc-mode">
-              <el-option label="主键范围（KEY）" value="KEY" />
-              <el-option label="时间范围（TIME）" value="TIME" />
-            </el-select>
-            <el-input v-model="orcForm.rangeColumn" placeholder="分片列，如 id" data-test="orc-column" />
-            <el-input v-model="orcForm.rangeStart" placeholder="起始（含）" data-test="orc-start" />
-            <el-input v-model="orcForm.rangeEnd" placeholder="结束（不含）" data-test="orc-end" />
-            <el-button size="small" :loading="orcBusy" type="primary" data-test="orc-submit" @click="onCreateOrchestration">
-              创建（待确认）
-            </el-button>
-            <el-button size="small" data-test="orc-form-cancel" @click="showOrcForm = false">取消</el-button>
-            <div class="hint orc-note">创建后还要点「确认开始」才会停止实时同步。</div>
-          </div>
+              <!-- 当前编排 -->
+              <div v-if="activeOrchestration" class="orc-current" data-test="orc-current">
+                <el-tag
+                  :type="ORCHESTRATION_STATUS_TAG[activeOrchestration.status as OrchestrationStatus]"
+                  size="small"
+                  :data-test="`orc-status-${activeOrchestration.status}`"
+                >
+                  {{ ORCHESTRATION_STATUS_LABEL[activeOrchestration.status as OrchestrationStatus] }}
+                </el-tag>
+                <span class="mono orc-id">{{ activeOrchestration.id }}</span>
+                <el-button
+                  v-if="canConfirm(activeOrchestration)"
+                  size="small"
+                  type="danger"
+                  :loading="orcBusy"
+                  data-test="orc-confirm"
+                  @click="onConfirmOrchestration"
+                >确认开始（将停止实时同步）</el-button>
+                <el-button
+                  v-if="canCancel(activeOrchestration)"
+                  size="small"
+                  :loading="orcBusy"
+                  data-test="orc-cancel"
+                  @click="onCancelOrchestration"
+                >取消编排</el-button>
+                <el-button
+                  v-if="canRetryResume(activeOrchestration)"
+                  size="small"
+                  type="danger"
+                  :loading="orcBusy"
+                  data-test="orc-retry-resume"
+                  @click="onRetryResume"
+                >重试恢复同步</el-button>
 
-          <!-- 当前编排 -->
-          <div v-if="activeOrchestration" class="orc-current" data-test="orc-current">
-            <el-tag
-              :type="ORCHESTRATION_STATUS_TAG[activeOrchestration.status as OrchestrationStatus]"
-              size="small"
-              :data-test="`orc-status-${activeOrchestration.status}`"
-            >
-              {{ ORCHESTRATION_STATUS_LABEL[activeOrchestration.status as OrchestrationStatus] }}
-            </el-tag>
-            <span class="mono orc-id">{{ activeOrchestration.id }}</span>
-            <el-button
-              v-if="canConfirm(activeOrchestration)"
-              size="small"
-              type="danger"
-              :loading="orcBusy"
-              data-test="orc-confirm"
-              @click="onConfirmOrchestration"
-            >确认开始（将停止实时同步）</el-button>
-            <el-button
-              v-if="canCancel(activeOrchestration)"
-              size="small"
-              :loading="orcBusy"
-              data-test="orc-cancel"
-              @click="onCancelOrchestration"
-            >取消编排</el-button>
-            <el-button
-              v-if="canRetryResume(activeOrchestration)"
-              size="small"
-              type="danger"
-              :loading="orcBusy"
-              data-test="orc-retry-resume"
-              @click="onRetryResume"
-            >重试恢复同步</el-button>
+                <!-- 失败态要把"同步现在是什么状态"说清楚，不能只说失败 -->
+                <el-alert
+                  v-if="isFailed(activeOrchestration)"
+                  :title="activeOrchestration.status === 'FAILED_RESUME'
+                    ? '恢复失败：实时同步当前未运行，需要立即处理'
+                    : '补数失败：实时同步已恢复，可重新发起补数'"
+                  :type="activeOrchestration.status === 'FAILED_RESUME' ? 'error' : 'warning'"
+                  :closable="false"
+                  show-icon
+                  data-test="orc-failed"
+                >
+                  <div class="mono">{{ activeOrchestration.message }}</div>
+                </el-alert>
+                <div v-else-if="activeOrchestration.message" class="hint orc-message" data-test="orc-message">
+                  {{ activeOrchestration.message }}
+                </div>
+              </div>
 
-            <!-- 失败态要把"同步现在是什么状态"说清楚，不能只说失败 -->
-            <el-alert
-              v-if="isFailed(activeOrchestration)"
-              :title="activeOrchestration.status === 'FAILED_RESUME'
-                ? '恢复失败：实时同步当前未运行，需要立即处理'
-                : '补数失败：实时同步已恢复，可重新发起补数'"
-              :type="activeOrchestration.status === 'FAILED_RESUME' ? 'error' : 'warning'"
-              :closable="false"
-              show-icon
-              data-test="orc-failed"
-            >
-              <div class="mono">{{ activeOrchestration.message }}</div>
-            </el-alert>
-            <div v-else-if="activeOrchestration.message" class="hint orc-message" data-test="orc-message">
-              {{ activeOrchestration.message }}
+              <p v-if="!showOrcForm && !activeOrchestration" class="subpanel__empty">
+                没有进行中的编排：新建后先落「待确认」，确认才会暂停实时同步。
+              </p>
             </div>
           </div>
         </div>
@@ -684,49 +729,53 @@ function formatTime(value?: string): string {
 
       <el-tab-pane name="savepoints" :label="savepointsTabLabel">
         <!-- B03：保存点独立成块。它们不属于某一次运行——run 的字段会被覆盖，保存点文件却还在 -->
-        <div v-if="savepoints.length" class="savepoints" data-test="run-savepoints">
-          <div class="savepoints-head">
-            <strong>已登记保存点 {{ savepoints.length }} 个</strong>
-            <span class="hint">删除由 Flink 真实执行；正被运行使用的不能删</span>
+        <div v-if="savepoints.length" data-test="run-savepoints">
+          <div class="subpanel">
+            <div class="subpanel__head">
+              <span class="subpanel__title">已登记保存点</span>
+              <span class="da-count">{{ savepoints.length }}</span>
+              <span class="da-grow" />
+              <span class="subpanel__hint">删除由 Flink 真实执行；正被运行使用的不能删</span>
+            </div>
+            <el-table :data="savepoints" size="small" max-height="180" class="subpanel__table" data-test="run-savepoint-table">
+              <el-table-column label="状态" width="90">
+                <template #default="{ row }">
+                  <el-tag
+                    :type="row.status === 'ACTIVE' ? 'success' : row.status === 'FAILED' ? 'danger' : 'info'"
+                    size="small"
+                    effect="plain"
+                  >
+                    {{ row.status }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="路径" min-width="260">
+                <template #default="{ row }">
+                  <span class="mono">{{ row.path }}</span>
+                  <div v-if="row.message" class="hint">{{ row.message }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="150">
+                <template #default="{ row }">
+                  <el-button
+                    link
+                    type="primary"
+                    :disabled="row.status !== 'ACTIVE' || row.inUse"
+                    :data-test="`savepoint-use-${row.id}`"
+                    @click="useSavepoint(row.path)"
+                  >恢复</el-button>
+                  <el-button
+                    link
+                    type="danger"
+                    :disabled="row.status !== 'ACTIVE' || row.inUse"
+                    :loading="deletingId === row.id"
+                    :data-test="`savepoint-delete-${row.id}`"
+                    @click="onDeleteSavepoint(row)"
+                  >删除</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
           </div>
-          <el-table :data="savepoints" size="small" max-height="180" data-test="run-savepoint-table">
-            <el-table-column label="状态" width="90">
-              <template #default="{ row }">
-                <el-tag
-                  :type="row.status === 'ACTIVE' ? 'success' : row.status === 'FAILED' ? 'danger' : 'info'"
-                  size="small"
-                  effect="plain"
-                >
-                  {{ row.status }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="路径" min-width="260">
-              <template #default="{ row }">
-                <span class="mono">{{ row.path }}</span>
-                <div v-if="row.message" class="hint">{{ row.message }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="150">
-              <template #default="{ row }">
-                <el-button
-                  link
-                  type="primary"
-                  :disabled="row.status !== 'ACTIVE' || row.inUse"
-                  :data-test="`savepoint-use-${row.id}`"
-                  @click="useSavepoint(row.path)"
-                >恢复</el-button>
-                <el-button
-                  link
-                  type="danger"
-                  :disabled="row.status !== 'ACTIVE' || row.inUse"
-                  :loading="deletingId === row.id"
-                  :data-test="`savepoint-delete-${row.id}`"
-                  @click="onDeleteSavepoint(row)"
-                >删除</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
         </div>
 
         <p v-else class="hint savepoints-empty">
@@ -793,12 +842,7 @@ function formatTime(value?: string): string {
 }
 
 .runs-pane > .el-table :deep(.el-table__body-wrapper) {
-  max-height: 52vh;
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-
-.runs-pane > .el-table :deep(.el-table__body-wrapper) {
+  max-height: 46vh;
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -814,41 +858,37 @@ function formatTime(value?: string): string {
   border-top: none;
 }
 
-.orchestration-head,
-.orc-current {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
+/* 编排表单改成手风琴式的紧凑网格：一行放 3~5 个短控件，窄屏自动降列 */
 .orc-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: var(--da-space-2);
+  margin-bottom: var(--da-space-2);
+}
+
+.orc-form :deep(.el-input),
+.orc-form :deep(.el-select) {
+  width: 100%;
+}
+
+.orc-form__actions {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--da-space-2);
   flex-wrap: wrap;
-  margin-top: 8px;
-}
-
-.orc-form :deep(.el-input) {
-  width: 150px;
-}
-
-.orc-mode {
-  width: 160px;
-}
-
-.orc-note {
-  flex-basis: 100%;
 }
 
 .orc-current {
-  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  flex-wrap: wrap;
 }
 
 .orc-id {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--da-font-sm);
+  color: var(--da-text-muted);
 }
 
 .orc-message {
@@ -856,76 +896,161 @@ function formatTime(value?: string): string {
   word-break: break-all;
 }
 
-.savepoints {
-  margin-top: 12px;
-}
-
-.savepoints-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-
 .queue-seq {
   margin-left: 4px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--da-font-2xs);
+  color: var(--da-text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
+/*
+ * 容量条：一条发丝线框 + 等距读数。
+ * 原来是一块浅灰圆角底、8px 间距，数字与标签混排；
+ * 这里把数字单独抬成墨色等宽，扫一眼先看到"还有几个 slot"。
+ */
 .capacity {
   display: flex;
   align-items: center;
-  gap: 16px;
-  margin-bottom: 10px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--el-fill-color-light);
-  font-size: 12px;
-  color: var(--el-text-color-regular);
+  gap: var(--da-space-4);
+  padding: 6px var(--da-space-3);
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  background: var(--da-surface-2);
+  font-size: var(--da-font-sm);
+  color: var(--da-text-muted);
   flex-wrap: wrap;
 }
+
+/* 读数之间用竖发丝线分隔：比空格更能表达"这是三个独立的读数" */
+.capacity-item + .capacity-item {
+  padding-left: var(--da-space-4);
+  border-left: 1px solid var(--da-border);
+}
+
+.capacity-item .num {
+  color: var(--da-text-strong);
+  font-weight: var(--da-weight-semibold);
+}
+
 .capacity-warn {
-  color: var(--el-color-warning);
+  margin-left: auto;
+  padding: 1px 7px;
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-sm);
+  background: var(--da-warning-soft);
+  color: var(--da-warning);
+  font-size: var(--da-font-2xs);
 }
+
 .active-hint {
-  margin-bottom: 12px;
+  margin-bottom: 0;
 }
+
 .savepoint-text {
-  margin-left: 8px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  margin-left: var(--da-space-2);
+  font-size: var(--da-font-sm);
+  color: var(--da-text-muted);
   word-break: break-all;
 }
 
 .resume-bar {
   display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-}
-.message {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  align-items: center;
+  gap: var(--da-space-2);
+  margin-bottom: 0;
 }
 
-/* 2 行截断：完整原文在行的展开区里，不靠 hover */
+.resume-bar :deep(.el-input) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mono {
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-sm);
+}
+
+.hint {
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+}
+
+/* ── 运行表：外框 + 表头条 ─────────────────────────────────────── */
+.table-head {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  padding: 4px var(--da-space-3);
+  border: 1px solid var(--da-border);
+  border-bottom: none;
+  border-radius: var(--da-radius) var(--da-radius) 0 0;
+  background: var(--da-surface-2);
+}
+
+.table-head__title {
+  font-size: var(--da-font-sm);
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
+}
+
+.table-head__hint {
+  color: var(--da-text-faint);
+  font-size: var(--da-font-2xs);
+}
+
+/* 表接在表头条下面，只给下半圈圆角（这样两者读起来是同一个面板） */
+.runs-pane > .el-table.runs-table {
+  border: 1px solid var(--da-border);
+  border-radius: 0 0 var(--da-radius) var(--da-radius);
+  overflow: hidden;
+}
+
+.status-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  color: var(--da-text);
+}
+
+.restart-tag {
+  margin-left: var(--da-space-1);
+}
+
+.time-cell {
+  color: var(--da-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * 说明列：等宽 + 次级底，像日志摘录而不是一段散文。
+ * 限 2 行是因为失败报错常是一大段 Flink 原文（实测 15 行 / 单行 281px），
+ * 不夹住的话一个弹窗只放得下 1~2 条记录；完整原文仍在行的展开区里。
+ */
+.message {
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+}
+
 .message.clamp-2 {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-clamp: 2;
   overflow: hidden;
-  line-height: 1.5;
+  padding: 1px 6px;
+  border-radius: var(--da-radius-xs);
+  background: var(--da-surface-2);
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-2xs);
+  line-height: 1.4;
 }
 
 .run-message {
   padding: var(--da-space-2) var(--da-space-3);
-  background: var(--el-fill-color-lighter);
-  border-radius: 6px;
+  background: var(--da-surface-2);
+  border-left: 2px solid var(--da-border-strong);
+  border-radius: 0 var(--da-radius-xs) var(--da-radius-xs) 0;
 }
 
 .run-message-head {
@@ -939,10 +1064,65 @@ function formatTime(value?: string): string {
   overflow: auto;
   font-family: var(--da-font-mono);
   font-size: var(--da-font-sm);
-  line-height: 1.5;
+  line-height: var(--da-line);
   /* 报错原文允许任意断行与选中复制，不产生横向滚动 */
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
+}
+
+/* ── 子面板（编排 / 保存点共用一套壳） ─────────────────────────── */
+.subpanel {
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  overflow: hidden;
+}
+
+.subpanel__head {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  padding: 5px var(--da-space-3);
+  border-bottom: 1px solid var(--da-border);
+  background: var(--da-surface-2);
+  flex-wrap: wrap;
+}
+
+.subpanel__title {
+  font-size: var(--da-font-sm);
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
+}
+
+.subpanel__note {
+  padding: 4px var(--da-space-3);
+  border-bottom: 1px solid var(--da-border);
+  background: var(--da-surface);
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
+}
+
+.subpanel__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--da-space-2);
+  padding: var(--da-space-2) var(--da-space-3) var(--da-space-3);
+}
+
+.subpanel__hint {
+  color: var(--da-text-faint);
+  font-size: var(--da-font-2xs);
+}
+
+.subpanel__empty {
+  margin: 0;
+  color: var(--da-text-faint);
+  font-size: var(--da-font-sm);
+}
+
+/* 子面板里的表格去掉自带外框，避免与壳形成双线 */
+.subpanel__table.subpanel__table {
+  border: none;
 }
 </style>

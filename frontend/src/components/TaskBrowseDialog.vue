@@ -86,13 +86,21 @@ function close(): void {
     data-test="task-browse-dialog"
     @update:model-value="emit('update:modelValue', $event)"
   >
-    <div class="tip">
+    <!--
+      说明块：源/目标两个词用琥珀强调。原来整段是灰色小字，
+      而"源表看的是同步前、目标表看的是已落库"正是用户点错侧的唯一原因。
+    -->
+    <div class="browse-tip">
       只读浏览：<b>源表</b>看的是同步前的数据，<b>目标表</b>看的是已落库的数据。
       页面上也可以写只读 SQL 自查。
     </div>
 
-    <el-table :data="rows" border size="small" data-test="task-browse-table">
-      <el-table-column prop="label" label="表" min-width="180" />
+    <el-table :data="rows" size="small" class="browse-table" data-test="task-browse-table">
+      <el-table-column label="表" min-width="180">
+        <template #default="{ row }">
+          <span class="table-name">{{ row.label }}</span>
+        </template>
+      </el-table-column>
       <el-table-column label="源" min-width="200">
         <template #default="{ row }">
           <el-button
@@ -121,7 +129,9 @@ function close(): void {
       </el-table-column>
     </el-table>
 
-    <div v-if="rows.length === 0" class="empty">该任务还没有配置同步表</div>
+    <div v-if="rows.length === 0" class="da-empty">
+      <p class="da-empty__title">该任务还没有配置同步表</p>
+    </div>
 
     <template #footer>
       <el-button data-test="task-browse-close" @click="close">关闭</el-button>
@@ -130,17 +140,32 @@ function close(): void {
 </template>
 
 <style scoped>
-.tip {
-  margin-bottom: 10px;
-  font-size: 12px;
+.browse-tip {
+  margin-bottom: var(--da-space-3);
+  padding: 7px var(--da-space-3);
+  border-left: 2px solid var(--da-accent);
+  border-radius: 0 var(--da-radius-xs) var(--da-radius-xs) 0;
+  background: var(--da-surface-2);
   color: var(--da-text-muted);
-  line-height: 1.7;
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
 }
 
-.empty {
-  padding: 16px;
-  text-align: center;
-  color: var(--da-text-muted);
-  font-size: 13px;
+.browse-tip b {
+  color: var(--da-text-strong);
+  font-weight: var(--da-weight-semibold);
+}
+
+/* 表名是标识符，用等宽字才和"按钮文案"这种自然语言区分得开 */
+.browse-table.browse-table {
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  overflow: hidden;
+}
+
+.table-name {
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-sm);
+  color: var(--da-text-strong);
 }
 </style>

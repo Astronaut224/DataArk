@@ -64,6 +64,9 @@ const title = computed(() => {
   if (props.degraded) return '连续刷新失败，正在按退避节奏重试；数据可能不是最新的'
   return '点击暂停自动刷新'
 })
+
+/** 悬停提示与按钮 title 同义：长文案在 title 里，短提示贴在药丸上方（不占位、不推动布局）。 */
+const hoverHint = computed(() => (props.paused ? '点击恢复自动刷新' : '点击暂停自动刷新'))
 </script>
 
 <template>
@@ -72,7 +75,12 @@ const title = computed(() => {
     :class="{ 'is-paused': paused, 'is-degraded': degraded, 'is-suspended': suspended }"
     data-test="live-badge"
   >
-    <span class="dot" :class="{ 'is-spinning': spinning }" aria-hidden="true" />
+    <!-- 实时点：正常运行时用琥珀实时点（带脉冲），暂停/降级/后台各自换语义色 -->
+    <span
+      class="dot da-dot"
+      :class="{ 'is-spinning': spinning, 'da-dot--live': spinning, 'da-dot--warn': degraded && !paused, 'is-idle': !spinning && !degraded }"
+      aria-hidden="true"
+    />
     <span class="label" data-test="live-badge-label">{{ label }}</span>
     <span v-if="timeText" class="time" data-test="live-badge-time">更新 {{ timeText }}</span>
     <button
@@ -85,86 +93,127 @@ const title = computed(() => {
     >
       {{ paused ? '恢复' : '暂停' }}
     </button>
+    <span class="pause-hint" aria-hidden="true">{{ hoverHint }}</span>
   </span>
 </template>
 
 <style scoped>
+/*
+ * 安静的一枚药丸：发丝描边 + 顺色浅底，坐在暖白纸面上既不刺眼也不会消失。
+ * 改之前它用的是 el-fill-color-light（偏冷灰）与 el-border-color-lighter，
+ * 在暖白底色上像一块"贴错位置"的系统控件；现在底色与边框都取自 --da-*，
+ * 深色主题下会被 token 自动翻转，不需要第二套规则。
+ */
 .live-badge {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: var(--da-space-2, 6px);
-  padding: 2px 4px 2px 8px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 999px;
-  background: var(--el-fill-color-light);
-  color: var(--da-text-muted, var(--el-text-color-secondary));
-  font-size: var(--da-font-sm, 12px);
-  line-height: 20px;
+  gap: var(--da-space-2);
+  height: 24px;
+  padding: 0 var(--da-space-1) 0 9px;
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-pill);
+  /* 白面而不是 --da-surface-2：它常驻在工具条（surface-2）里，同色底会让药丸只剩一圈描边 */
+  background: var(--da-surface);
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  line-height: 22px;
   white-space: nowrap;
+  transition: border-color var(--da-dur-fast) var(--da-ease);
+}
+
+.live-badge:hover {
+  border-color: var(--da-border-strong);
 }
 
 .dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--el-color-success);
   flex: none;
 }
 
-.is-spinning .dot {
-  animation: live-pulse 2s ease-in-out infinite;
+/* 暂停/后台/未启用：点退成灰，读作"没在跑"而不是"出错了" */
+.dot.is-idle {
+  background: var(--da-text-faint);
 }
 
-.is-paused .dot {
-  background: var(--el-text-color-placeholder);
-}
-
-.is-degraded .dot {
-  background: var(--el-color-warning);
+/* 降级：琥珀换成警告色，与降级文案同色，一眼看出不是"正常刷新中" */
+.dot.da-dot--warn {
+  background: var(--da-warning);
 }
 
 .label {
-  font-weight: 500;
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text);
 }
 
 .is-degraded .label {
-  color: var(--el-color-warning);
+  color: var(--da-warning);
+}
+
+.is-paused .label,
+.is-suspended .label {
+  font-weight: var(--da-weight-medium);
+  color: var(--da-text-muted);
 }
 
 .time {
   font-variant-numeric: tabular-nums;
-  opacity: 0.85;
+  color: var(--da-text-muted);
 }
 
+/* 暂停/恢复：安静的文字按键，hover 才给一层浅底 */
 .toggle {
+  height: 20px;
+  padding: 0 var(--da-space-2);
   border: none;
+  border-radius: var(--da-radius-pill);
   background: transparent;
-  padding: 0 6px;
-  border-radius: 999px;
-  color: var(--el-color-primary);
-  font-size: inherit;
+  color: var(--da-accent-ink);
+  font-family: inherit;
+  font-size: var(--da-font-sm);
+  font-weight: var(--da-weight-medium);
+  line-height: 20px;
   cursor: pointer;
-  line-height: inherit;
+  transition: background-color var(--da-dur-fast) var(--da-ease),
+    color var(--da-dur-fast) var(--da-ease);
 }
 
 .toggle:hover {
-  background: var(--el-fill-color);
+  background: var(--da-accent-soft);
+  color: var(--da-accent-ink);
 }
 
 .toggle:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--da-accent-ink);
   outline-offset: 1px;
 }
 
-/* 尊重「减少动态效果」偏好：动效只是锦上添花，不该成为无障碍问题 */
-@media (prefers-reduced-motion: reduce) {
-  .is-spinning .dot {
-    animation: none;
-  }
+/*
+ * 悬停提示条：绝对定位在药丸上方，只用 opacity/位移变化，不参与布局——
+ * 否则鼠标移上去时工具条会整体跳一下（这是"提示"最常见的实现事故）。
+ */
+.pause-hint {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  z-index: 20;
+  padding: 2px var(--da-space-2);
+  border: 1px solid var(--da-cta-bg);
+  border-radius: var(--da-radius-sm);
+  background: var(--da-cta-bg);
+  color: var(--da-cta-fg);
+  font-size: var(--da-font-2xs);
+  line-height: 18px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, 2px);
+  transition: opacity var(--da-dur-fast) var(--da-ease),
+    transform var(--da-dur-fast) var(--da-ease);
 }
 
-@keyframes live-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
+.live-badge:hover .pause-hint,
+.live-badge:focus-within .pause-hint {
+  opacity: 1;
+  transform: translate(-50%, 0);
 }
 </style>

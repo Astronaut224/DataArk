@@ -2,9 +2,15 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" href="data:," />
+    <!-- 品牌图标：pack 了 32/64 两档与 apple-touch-icon，深色浏览器工具栏下也有暖白托盘 -->
+    <link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="64x64" href="/brand/favicon-64.png" />
+    <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="载数方舟（DataArk）— MySQL 到 Apache Doris 的轻量级数据同步管理平台" />
+    <!-- 浏览器地址栏与移动端状态栏跟随主题底色，避免白/黑跳变 -->
+    <meta name="theme-color" content="#f5f3ef" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#14161a" media="(prefers-color-scheme: dark)" />
     <title>载数方舟 DataArk</title>
   </head>
   <body>

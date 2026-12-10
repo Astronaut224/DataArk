@@ -557,10 +557,13 @@ onMounted(async () => {
   <section class="task-page da-fill">
     <header class="da-page-head">
       <div class="head-text">
+        <p class="da-eyebrow">同步任务 · Sync Tasks</p>
         <div class="title-row">
           <h2>同步任务</h2>
           <span class="da-count" data-test="task-total">共 {{ tasks.length }} 个</span>
-          <span v-if="runningCount > 0" class="da-count running">运行中 {{ runningCount }}</span>
+          <span v-if="runningCount > 0" class="da-count running">
+            <i class="da-dot da-dot--live" aria-hidden="true" />运行中 {{ runningCount }}
+          </span>
           <LiveBadge
             :last-updated-at="lastUpdatedAt"
             :interval-ms="refreshIntervalMs"
@@ -627,7 +630,7 @@ onMounted(async () => {
           <div v-if="row.description" class="task-desc" :title="row.description">{{ row.description }}</div>
         </template>
       </el-table-column>
-      <el-table-column label="源 → 目标" min-width="230">
+      <el-table-column label="源 → 目标" min-width="210">
         <template #default="{ row }">
           <span class="chain">
             {{ row.source?.name ?? '（数据源已删除）' }}
@@ -642,17 +645,28 @@ onMounted(async () => {
       <el-table-column label="版本" width="76">
         <template #default="{ row }">v{{ row.currentVersion }}</template>
       </el-table-column>
-      <el-table-column label="运行状态" width="104">
+      <el-table-column label="运行状态" width="112">
         <template #default="{ row }">
-          <el-tag
+          <!--
+            状态用「点 + 文字」而不是实心标签：
+            一屏几十行都挂彩色标签时，真正的异常行反而看不出差异。
+            点的颜色只表达状态类别，文字仍是正文色（对比度由 base.css 保证）。
+          -->
+          <span
             v-if="activeRunOf(row)"
-            :type="RUN_STATUS_TAG[activeRunOf(row)!.status]"
-            size="small"
+            class="run-state"
             :data-test="`task-run-status-${row.id}`"
           >
-            {{ RUN_STATUS_LABEL[activeRunOf(row)!.status] }}
-          </el-tag>
-          <span v-else class="idle">未运行</span>
+            <i
+              class="da-dot"
+              :class="activeRunOf(row)!.flinkState === 'RESTARTING' ? 'da-dot--warn' : 'da-dot--live'"
+              aria-hidden="true"
+            />
+            <el-tag :type="RUN_STATUS_TAG[activeRunOf(row)!.status]" size="small" effect="plain">
+              {{ RUN_STATUS_LABEL[activeRunOf(row)!.status] }}
+            </el-tag>
+          </span>
+          <span v-else class="idle" :data-test="`task-run-status-${row.id}`">未运行</span>
         </template>
       </el-table-column>
       <el-table-column label="更新时间" width="150">
@@ -660,7 +674,7 @@ onMounted(async () => {
           <span class="num" :title="row.updatedAt">{{ formatTime(row.updatedAt) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="400" fixed="right">
+      <el-table-column label="操作" width="300" fixed="right">
         <template #default="{ row }">
           <!--
             主次分离：默认只留「详情 / 启动或停止 / 更多」。
@@ -779,9 +793,15 @@ onMounted(async () => {
   flex-wrap: wrap;
 }
 
+/* 运行中的计数胶囊：琥珀点 + 中性文字。它只是"有几个在跑"，不是成功态 */
 .da-count.running {
-  background: var(--el-color-success-light-9);
-  color: var(--el-color-success);
+  border-color: var(--da-accent-line);
+  background: var(--da-accent-soft);
+  color: var(--da-text);
+}
+
+.da-count.running .da-dot {
+  margin-right: 1px;
 }
 
 .notice {
@@ -792,6 +812,13 @@ onMounted(async () => {
 .task-name {
   font-weight: 600;
   line-height: 1.4;
+}
+
+/* 运行状态：点 + 标签，标签用 plain 变体（实心色块会让整行显得"都在报警"） */
+.run-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 /* checkpoint 异常红点：放在任务名前面，和"运行状态"列区分开
@@ -824,7 +851,8 @@ onMounted(async () => {
 }
 
 .chain-arrow {
-  color: var(--el-text-color-placeholder);
+  color: var(--da-text-faint);
+  font-family: var(--da-font-mono);
 }
 
 .idle {
@@ -837,10 +865,6 @@ onMounted(async () => {
  * 用 class + 脚本定时移除，而不是 CSS animation：行被复用后动画不会重播。
  * 之所以要这个提示：表格自己换数是无声的，用户很容易看着旧印象做判断。
  */
-:deep(.row-changed > td) {
-  background: var(--el-color-warning-light-9) !important;
-  transition: background-color 0.3s ease;
-}
 
 .actions {
   display: flex;
@@ -887,9 +911,9 @@ onMounted(async () => {
   width: 148px;
   padding: 4px;
   border: 1px solid var(--da-border);
-  border-radius: 8px;
+  border-radius: var(--da-radius-md);
   background: var(--da-surface);
-  box-shadow: var(--el-box-shadow-light);
+  box-shadow: var(--da-shadow-md);
 }
 
 .more-item {
@@ -897,7 +921,7 @@ onMounted(async () => {
   width: 100%;
   padding: 6px 10px;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--da-radius-sm);
   background: transparent;
   color: var(--da-text);
   font: inherit;
@@ -908,11 +932,16 @@ onMounted(async () => {
 
 .more-item:hover,
 .more-item:focus-visible {
-  background: var(--el-fill-color-light);
+  background: var(--da-surface-2);
+  color: var(--da-text-strong);
 }
 
 .more-item.danger {
-  color: var(--el-color-danger);
+  color: var(--da-danger);
+}
+
+.more-item.danger:hover {
+  background: var(--da-danger-soft);
 }
 
 .more-sep {

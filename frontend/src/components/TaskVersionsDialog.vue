@@ -55,26 +55,46 @@ function fieldCount(tables: TaskVersion['tables']): number {
     top="8vh"
     data-test="task-versions-dialog"
   >
+    <!--
+      版本表头单独一行：版本数、以及"选中一行看 pipeline"的提示。
+      原来表格没有任何表头信息，用户不知道一共有几个版本、也不知道点行会发生什么。
+    -->
+    <div class="versions-head">
+      <span class="versions-title">历史版本</span>
+      <span class="da-count">{{ versions.length }}</span>
+      <span class="da-grow" />
+      <span class="versions-tip">选中一行查看该版本的 pipeline</span>
+    </div>
+
     <el-table
       v-loading="loading"
       :data="versions"
       size="small"
       highlight-current-row
       max-height="240"
+      class="versions-table"
       data-test="task-versions"
       @current-change="(row: TaskVersion | null) => (selected = row)"
     >
       <el-table-column prop="version" label="版本" width="90">
-        <template #default="{ row }">v{{ row.version }}</template>
+        <template #default="{ row }">
+          <span class="version-no">v{{ row.version }}</span>
+        </template>
       </el-table-column>
-      <el-table-column prop="createdAt" label="创建时间" width="200" />
+      <el-table-column prop="createdAt" label="创建时间" width="200">
+        <template #default="{ row }">
+          <span class="mono">{{ row.createdAt.replace('T', ' ').slice(0, 19) }}</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="createdBy" label="操作者" width="110" />
       <el-table-column label="校验和" width="150">
-        <template #default="{ row }">{{ shortChecksum(row.checksum) }}</template>
+        <template #default="{ row }">
+          <span class="mono checksum">{{ shortChecksum(row.checksum) }}</span>
+        </template>
       </el-table-column>
       <el-table-column label="表 / 字段" width="140">
         <template #default="{ row }">
-          {{ row.tables.length }} 表 / {{ fieldCount(row.tables) }} 字段
+          <span class="da-num">{{ row.tables.length }} 表 / {{ fieldCount(row.tables) }} 字段</span>
         </template>
       </el-table-column>
       <el-table-column label="说明">
@@ -85,7 +105,9 @@ function fieldCount(tables: TaskVersion['tables']): number {
     </el-table>
 
     <div v-if="selected" class="version-detail">
-      <div class="version-detail-title">v{{ selected.version }} 的 pipeline（密码已脱敏）</div>
+      <div class="version-detail-title">
+        <span class="mono">v{{ selected.version }}</span> 的 pipeline（密码已脱敏）
+      </div>
       <pre v-if="selected.yamlPreview" class="yaml" data-test="task-version-yaml">{{ selected.yamlPreview }}</pre>
       <el-empty v-else description="该版本没有 YAML 预览" :image-size="60" />
     </div>
@@ -97,24 +119,84 @@ function fieldCount(tables: TaskVersion['tables']): number {
 </template>
 
 <style scoped>
+.versions-head {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  margin-bottom: var(--da-space-2);
+}
+
+.versions-title {
+  font-size: var(--da-font-base);
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
+}
+
+.versions-tip {
+  color: var(--da-text-faint);
+  font-size: var(--da-font-sm);
+}
+
+/* 版本表加一圈发丝线：一张没有边框的白表直接铺在弹窗白底上，"表"的边界会消失 */
+.versions-table.versions-table {
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  overflow: hidden;
+}
+
+/* 版本号是这张表的主键，用等宽数字 + 强调色，扫一眼就能定位 */
+.version-no {
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-sm);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
+}
+
+.mono {
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 校验和只是比对用，弱化到次要色，不与操作者/时间抢注意力 */
+.checksum {
+  color: var(--da-text-muted);
+}
+
 .version-note {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
 }
+
 .version-detail {
-  margin-top: 16px;
+  margin-top: var(--da-space-3);
 }
+
 .version-detail-title {
-  margin-bottom: 8px;
-  font-weight: 600;
+  margin-bottom: var(--da-space-2);
+  font-size: var(--da-font-sm);
+  font-weight: var(--da-weight-medium);
+  color: var(--da-text-muted);
 }
+
+.version-detail-title .mono {
+  color: var(--da-text-strong);
+  font-weight: var(--da-weight-semibold);
+}
+
+/* YAML 预览：等宽 + 次级底，用发丝线框起来（它是一份文件，不是正文段落） */
 .yaml {
   max-height: 260px;
   overflow: auto;
-  padding: 12px;
-  border-radius: 6px;
-  background: var(--el-fill-color-light);
-  font-size: 12px;
-  line-height: 1.5;
+  margin: 0;
+  padding: var(--da-space-3);
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  background: var(--da-surface-2);
+  color: var(--da-text);
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-2xs);
+  line-height: var(--da-line);
 }
 </style>

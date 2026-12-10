@@ -50,6 +50,36 @@ const isRunningBoth = computed(() => current.value?.status === 'RUNNING_BOTH')
 const isAborted = computed(() => current.value?.status === 'ABORTED')
 const isFailed = computed(() => needsAttention(current.value))
 
+/**
+ * 状态机步骤条（**纯展示**）。
+ *
+ * <p>为什么加这个：原来状态只有一枚 el-tag，用户看得到"现在在哪一步"，看不到"后面还有几步"。
+ * 而「DRAINING_OLD 之后不能取消」这条规则，恰恰要放在流程位置上才讲得通
+ * ——单独一句"不能取消"看起来像产品藏了按钮，画成第 4 步就一眼明白取消的窗口已经过了。
+ *
+ * <p>它不参与任何判定：可确认/可取消仍由 `canConfirmSwitchover` / `canCancelSwitchover` 决定。
+ */
+const STEP_FLOW: readonly SwitchoverStatus[] = [
+  'PENDING',
+  'STARTING_NEW',
+  'RUNNING_BOTH',
+  'DRAINING_OLD',
+  'SUCCEEDED',
+]
+
+/** 当前处在第几步；ABORTED / FAILED 是流程外的落点，返回 -1（不点亮任何一步，只由告警说明）。 */
+const stageIndex = computed(() =>
+  current.value ? STEP_FLOW.indexOf(current.value.status) : -1,
+)
+
+/**
+ * 时间戳只做展示：服务端给 ISO 字符串，直接切片比 toLocaleString 稳定
+ * （后者随运行环境时区变化，运维看审计时间时不该出现"换了台机器时间就变了"）。
+ */
+function displayTime(value?: string): string {
+  return value ? value.replace('T', ' ').slice(0, 19) : '—'
+}
+
 watch(
   () => props.visible,
   async (open) => {
@@ -193,45 +223,78 @@ async function onCancel() {
       </el-button>
       <el-button size="small" data-test="sw-form-cancel" @click="showForm = false">取消</el-button>
       <div class="hint note">
-        创建不会启动作业。需要**任务已配置 sequence 列**（否则两个作业并发写会让旧值覆盖新值）。
+        <!-- 原文这里写的是 Markdown 的 **…**，模板不会解析，界面上真的显示成两个星号——顺手改成 strong -->
+        创建不会启动作业。需要<strong>任务已配置 sequence 列</strong>（否则两个作业并发写会让旧值覆盖新值）。
       </div>
     </div>
 
     <!-- 当前切换 -->
     <div v-if="current" class="current" data-test="sw-current">
-      <el-tag
-        :type="SWITCHOVER_STATUS_TAG[current.status as SwitchoverStatus]"
-        size="small"
-        :data-test="`sw-status-${current.status}`"
-      >
-        {{ SWITCHOVER_STATUS_LABEL[current.status as SwitchoverStatus] }}
-      </el-tag>
-      <span class="mono id">{{ current.id }}</span>
-      <span class="hint">v 目标版本 {{ current.taskVersion }} · 旧 run {{ current.previousRunId }}</span>
+      <div class="current-head">
+        <el-tag
+          :type="SWITCHOVER_STATUS_TAG[current.status as SwitchoverStatus]"
+          size="small"
+          :data-test="`sw-status-${current.status}`"
+        >
+          {{ SWITCHOVER_STATUS_LABEL[current.status as SwitchoverStatus] }}
+        </el-tag>
+        <span class="mono id">{{ current.id }}</span>
+        <span class="hint">v 目标版本 {{ current.taskVersion }} · 旧 run {{ current.previousRunId }}</span>
 
-      <el-button
-        v-if="canConfirmSwitchover(current)"
-        size="small"
-        type="danger"
-        :loading="busy"
-        data-test="sw-confirm"
-        @click="onConfirm"
-      >
-        确认启动新版本（将与旧作业双跑）
-      </el-button>
-      <el-button
-        v-if="canCancelSwitchover(current)"
-        size="small"
-        :loading="busy"
-        data-test="sw-cancel"
-        @click="onCancel"
-      >
-        取消切换
-      </el-button>
-      <!-- 取消按钮此时**故意不存在**：取消会把两个作业都停掉 -->
-      <span v-if="current.status === 'DRAINING_OLD'" class="hint danger-text" data-test="sw-no-cancel">
+        <el-button
+          v-if="canConfirmSwitchover(current)"
+          size="small"
+          type="danger"
+          :loading="busy"
+          data-test="sw-confirm"
+          @click="onConfirm"
+        >
+          确认启动新版本（将与旧作业双跑）
+        </el-button>
+        <el-button
+          v-if="canCancelSwitchover(current)"
+          size="small"
+          :loading="busy"
+          data-test="sw-cancel"
+          @click="onCancel"
+        >
+          取消切换
+        </el-button>
+      </div>
+
+      <!--
+        步骤条：把服务端状态机画成 5 步，让「后面还会发生什么」不再需要读文档。
+        状态码本身用等宽字显示，旁边的 tag 仍有中文全称，两者互补而不是重复。
+      -->
+      <ol class="steps" :class="{ 'is-halted': stageIndex < 0 }">
+        <li
+          v-for="(state, index) in STEP_FLOW"
+          :key="state"
+          class="step"
+          :class="{
+            'is-done': stageIndex > index,
+            'is-active': stageIndex === index,
+            'is-locked': state === 'DRAINING_OLD' && stageIndex === index,
+          }"
+        >
+          <span class="step-dot" />
+          <span class="step-name">{{ state }}</span>
+          <span v-if="index === stageIndex" class="step-time">{{ displayTime(current.updatedAt) }}</span>
+        </li>
+      </ol>
+      <div class="steps-meta">
+        <span class="hint">创建 {{ displayTime(current.createdAt) }}</span>
+        <span v-if="current.settleUntil" class="hint">稳定窗口至 {{ displayTime(current.settleUntil) }}</span>
+        <span v-if="current.finishedAt" class="hint">结束 {{ displayTime(current.finishedAt) }}</span>
+      </div>
+
+      <!--
+        取消按钮此时**故意不存在**：取消会把两个作业都停掉。
+        提示做成带危险色左刻度的小条，而不是一行灰字——它是这一步唯一的"为什么没有按钮"的解释。
+      -->
+      <div v-if="current.status === 'DRAINING_OLD'" class="lock-note" data-test="sw-no-cancel">
         旧作业已在停止中，此时不能取消（取消会让两个作业都停下）
-      </span>
+      </div>
     </div>
 
     <el-alert
@@ -268,68 +331,211 @@ async function onCancel() {
 </template>
 
 <style scoped>
+/* 区块用一条发丝线与上方内容分开（原来是 --el-border-color-lighter，暗色下几乎消失） */
 .switchover {
-  border-top: 1px solid var(--el-border-color-lighter);
-  margin-top: 12px;
-  padding-top: 10px;
+  margin-top: var(--da-space-3);
+  padding-top: var(--da-space-3);
+  border-top: 1px solid var(--da-border);
 }
 
 .head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--da-space-2);
   flex-wrap: wrap;
 }
 
+.head strong {
+  font-size: var(--da-font-base);
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
+}
+
 .hint {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
 }
 
 .form {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--da-space-2);
   flex-wrap: wrap;
-  margin-top: 8px;
+  margin-top: var(--da-space-2);
+  padding: var(--da-space-2) var(--da-space-3);
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  background: var(--da-surface-2);
 }
 
 .label {
-  font-size: 12px;
-  color: var(--el-text-color-regular);
+  font-size: var(--da-font-sm);
+  color: var(--da-text-muted);
 }
 
 .note {
-  width: 100%;
+  flex-basis: 100%;
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
+}
+
+.note strong {
+  color: var(--da-text-strong);
+  font-weight: var(--da-weight-semibold);
 }
 
 .current {
+  margin-top: var(--da-space-3);
+}
+
+.current-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--da-space-2);
   flex-wrap: wrap;
-  margin-top: 8px;
 }
 
 .mono {
-  font-family: var(--el-font-family-mono, monospace);
-  font-size: 12px;
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-sm);
 }
 
 .id {
-  color: var(--el-text-color-secondary);
+  color: var(--da-text-muted);
+}
+
+/*
+ * ── 状态机步骤条 ─────────────────────────────────────────────
+ * 五步等宽，圆点 + 状态码 + （仅当前步）时间。
+ * 轨道用一条 1px 线而不是"箭头/色块"：它只是位置标尺，不该比状态本身更显眼。
+ */
+.steps {
+  display: flex;
+  align-items: flex-start;
+  margin: var(--da-space-3) 0 0;
+  padding: var(--da-space-2) var(--da-space-3) 0;
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  background: var(--da-surface-2);
+  list-style: none;
+  overflow-x: auto;
+}
+
+.step {
+  position: relative;
+  flex: 1 1 0;
+  /* 下限保证窄弹窗里不会把状态码挤成一列竖字 */
+  min-width: 84px;
+  padding: 20px var(--da-space-2) 0 0;
+}
+
+/* 轨道：最后一步不向右延伸，视觉上收在终点而不是飘出去 */
+.step::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 9px;
+  height: 1px;
+  background: var(--da-border-strong);
+}
+
+.step:last-child::before {
+  right: calc(100% - 5px);
+}
+
+.step-dot {
+  position: absolute;
+  left: 0;
+  top: 5px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--da-surface);
+  box-shadow: inset 0 0 0 1px var(--da-border-strong);
+}
+
+/* 已走过的步：实心但用成功色（"这段已经安全过去了"），不是琥珀 */
+.step.is-done .step-dot {
+  background: var(--da-success);
+  box-shadow: none;
+}
+
+/* 当前步：琥珀点 + 一圈极浅琥珀，全站唯一的"你现在在这里" */
+.step.is-active .step-dot {
+  background: var(--da-accent);
+  box-shadow: 0 0 0 3px var(--da-accent-soft);
+}
+
+/*
+ * 停在 DRAINING_OLD：这一步是"取消窗口已关闭"的边界，
+ * 用警示色而不是琥珀，让"不能取消"这件事在步骤条上就看得见（不只靠下面那行提示）。
+ */
+.step.is-locked .step-dot {
+  background: var(--da-warning);
+  box-shadow: 0 0 0 3px var(--da-warning-soft);
+}
+
+/* ABORTED / FAILED 落在流程之外：整条轨道退成最浅一级，避免假装"停在第 N 步" */
+.steps.is-halted .step::before {
+  background: var(--da-border);
+}
+
+.step-name {
+  display: block;
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-2xs);
+  letter-spacing: 0.02em;
+  color: var(--da-text-faint);
+  white-space: nowrap;
+}
+
+.step.is-done .step-name {
+  color: var(--da-text-muted);
+}
+
+.step.is-active .step-name {
+  color: var(--da-text-strong);
+  font-weight: var(--da-weight-semibold);
+}
+
+.step-time {
+  display: block;
+  margin-top: 1px;
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--da-text-faint);
+  white-space: nowrap;
+}
+
+.steps-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-3);
+  flex-wrap: wrap;
+  margin-top: var(--da-space-1);
+}
+
+/* 「不能取消」的说明：危险色左刻度 + 浅底，和普通灰字提示区分开 */
+.lock-note {
+  margin-top: var(--da-space-2);
+  padding: 5px var(--da-space-2) 5px var(--da-space-3);
+  border-left: 2px solid var(--da-danger);
+  border-radius: 0 var(--da-radius-xs) var(--da-radius-xs) 0;
+  background: var(--da-danger-soft);
+  color: var(--da-danger);
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
 }
 
 .tip {
-  margin-top: 8px;
-}
-
-.danger-text {
-  color: var(--el-color-danger);
+  margin-top: var(--da-space-2);
 }
 
 .message {
-  margin-top: 6px;
+  margin-top: var(--da-space-1);
   word-break: break-all;
 }
 </style>

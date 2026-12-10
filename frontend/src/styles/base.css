@@ -1,91 +1,451 @@
 /**
- * 全局基础样式与设计 token。
+ * 载数方舟（DataArk）全局设计体系。
  *
- * 这里只放三件东西：变量、被多页复用的密度规则、极少量布局工具类。
- * 页面级排版留在各组件的 scoped style 里，避免「全局什么都管」导致改一处崩一片。
+ * ─────────────────────────────────────────────────────────────────────────
+ * 设计语言：石墨 · 暖白 · 琥珀（Graphite / Warm Paper / Amber）
+ * ─────────────────────────────────────────────────────────────────────────
+ * 取自产品图标的两种颜色：石墨 #2B3037 与琥珀 #E7801A。
+ * 三种材料决定整个界面的观感：
  *
- * 2026-11 信息密度改造新增的 token 分三组：
- * 1. **间距**：统一 4px 栅格，区分内容间距（--da-space-*）与区块间距（--da-gap-block）；
- * 2. **密度**：字号阶梯、行高、控件高度、表格单元格留白；
- * 3. **布局**：内容区最大宽度与栅格两侧留白（响应式宽度由布局容器自己决定）。
+ * 1. **暖白纸面**（不是蓝灰）：底色带一点黄，长时间盯表时不刺眼，
+ *    也让「白色卡片」有落纸感，而不是悬浮在灰蓝背景上的模板感。
+ * 2. **石墨墨色**：主按钮、标题、图标一律用近黑的石墨，而不是彩色。
+ *    彩色只用来表达「状态」与「动作入口」，不承担大色块，避免廉价科技风。
+ * 3. **琥珀点缀**：仅出现在品牌标识、活跃态指示、实时/强调、图表主线上。
+ *    用量克制——一屏里琥珀色面积不超过 2%。
+ *
+ * 层级靠**发丝线 + 极浅阴影**建立，不靠大圆角浮岛和大投影。
+ *
+ * ─────────────────────────────────────────────────────────────────────────
+ * 文件结构（改样式前先读这一节，别把规则写错层）
+ * ─────────────────────────────────────────────────────────────────────────
+ *   §1 设计 token           —— 颜色/间距/字号/圆角/阴影/动效，唯一真相
+ *   §2 Element Plus 映射     —— 把 --el-* 绑到 --da-*，主题切换只改一处
+ *   §3 基础元素             —— html/body/滚动条/焦点环/选区
+ *   §4 布局与页面原语        —— .da-page-head / .da-panel / .da-toolbar / .da-metric …
+ *   §5 EP 组件皮肤           —— 按钮/输入/表格/卡片/弹窗/页签/标签/分页/提示…
+ *   §6 密度与视口治理        —— 表格行高、弹窗不溢出视口（历史规则，勿删）
+ *   §7 动效与可达性          —— prefers-reduced-motion、跳转链接、打印
+ *
+ * 约定：
+ * - 页面级排版留在各组件 scoped style；只有**跨页复用**的才进本文件。
+ * - EP 的样式会同时出现在 index.css 与懒加载 chunk 里（运行时后注入），
+ *   所以覆盖 EP 一律用「双类」写法（.el-button.el-button--primary）抬高优先级，
+ *   不要依赖 base.css「最后引入」这个顺序假设。
+ * - 变量名 --da-* 只增不改：改名会让历史 scoped 样式静默失效（透明/无圆角）。
  */
-:root {
-  /* ── 色彩 ── */
-  --da-bg: #f4f6fb;
-  --da-surface: #ffffff;
-  --da-border: #e3e8f2;
-  --da-text-strong: #1f2637;
-  --da-text: #364152;
-  /* 原 #6b7688 对 --da-bg 只有 4.3:1，12px 正文达不到 WCAG AA(4.5:1)；加深后约 5.2:1 */
-  --da-text-muted: #5b6473;
-  --el-color-primary: #2f6bd8;
-  /* EP 的 secondary(#909399) 对白底仅 3.4:1，而大面积用于表头/副标题 → 提到 4.9:1 */
-  --el-text-color-secondary: #5a6577;
-  color-scheme: light;
 
-  /* ── 间距（4px 栅格） ── */
+/* ═══════════════════════════════════════════════════════════════════════
+ * §1 设计 token
+ * ═══════════════════════════════════════════════════════════════════════ */
+:root {
+  /* ── 品牌原色（与图标同源，不在界面里直接大面积使用） ── */
+  --da-brand-ink: #2b3037;
+  --da-brand-amber: #e7801a;
+
+  /* ── 表面与线 ── */
+  --da-bg: #f5f3ef;              /* 暖白纸面 */
+  --da-bg-sunken: #edeae4;       /* 凹陷区：表头顶、工具条、代码块 */
+  --da-surface: #ffffff;         /* 卡片/表格 */
+  --da-surface-2: #faf8f4;       /* 次级填充：表头、分组、输入前置 */
+  --da-surface-3: #f1ede6;       /* hover 填充 */
+  --da-border: #e5e0d7;          /* 发丝线 */
+  --da-border-strong: #d3ccbf;   /* 输入框 hover、分隔强调 */
+  --da-border-ink: #2b3037;
+
+  /* ── 文字 ── */
+  --da-text-strong: #1f242a;     /* 标题/关键数值 */
+  --da-text: #3a4048;            /* 正文 */
+  --da-text-muted: #5f656e;      /* 次要（对 --da-bg 5.3:1） */
+  --da-text-faint: #8a9099;      /* 占位/禁用，不承担信息 */
+  --da-text-invert: #fbfaf7;
+
+  /* ── 琥珀强调 ── */
+  --da-accent: #e7801a;          /* 图形/图表/指示条，不用于正文 */
+  --da-accent-ink: #ad5508;      /* 文字可用的深琥珀（对白底 5.1:1） */
+  --da-accent-soft: #fbf0e3;     /* 浅底 */
+  --da-accent-line: #efc79b;     /* 浅描边 */
+
+  /* ── 语义色（低饱和，和暖底同族） ── */
+  --da-success: #2e7d5b;
+  --da-success-soft: #eaf2ef;
+  --da-warning: #b07a12;
+  --da-warning-soft: #f7f2e7;
+  --da-danger: #b0402c;
+  --da-danger-soft: #f7ecea;
+  --da-info: #5e6673;
+  --da-info-soft: #eff0f1;
+
+  /*
+   * 图标托盘：产品图标本身是深色图形，需要一个固定的暖白底才能在任何主题下都可辨。
+   * 这个色不是「表面色」——它不随主题变化，是品牌资产的一部分。
+   */
+  --da-icon-tile: #fdfcf9;
+  /* 石墨面板上的文字阶梯（登录页左侧品牌面板）：深底专用，不参与主题反转 */
+  --da-on-ink-strong: #f4f5f7;
+  --da-on-ink: #c6cad0;
+  --da-on-ink-muted: #a9b0ba;
+  --da-on-ink-faint: #8f97a2;
+  --da-panel-ink-from: #2f353d;
+  --da-panel-ink-to: #1c2026;
+
+  /* ── 实心动作色（主按钮）：石墨，而不是彩色 ── */
+  --da-cta-bg: #24282e;
+  --da-cta-bg-hover: #363c45;
+  --da-cta-bg-active: #16191d;
+  --da-cta-fg: #fbfaf7;
+
+  /* ── 间距：4px 栅格 ── */
   --da-space-1: 4px;
   --da-space-2: 8px;
   --da-space-3: 12px;
   --da-space-4: 16px;
   --da-space-5: 24px;
   --da-space-6: 32px;
-  /* 区块之间（页面级纵向节奏），内容之间用 --da-space-2/3 */
-  --da-gap-block: 12px;
+  --da-space-7: 48px;
+  --da-gap-block: 14px;          /* 页面级纵向节奏 */
 
-  /* ── 密度 ── */
+  /* ── 字体阶梯（13px 正文：数据密度与管理后台的平衡点） ── */
+  --da-font-2xs: 11px;
   --da-font-sm: 12px;
   --da-font-base: 13px;
+  --da-font-md: 14px;
   --da-font-lg: 17px;
-  --da-line-tight: 1.4;
+  --da-font-xl: 20px;
+  --da-font-2xl: 26px;
+  --da-line-tight: 1.35;
   --da-line: 1.5;
-  --da-control-h: 32px;
-  --da-cell-py: 5px;
-  --da-cell-px: 8px;
+  --da-line-relaxed: 1.65;
+  --da-weight-normal: 400;
+  --da-weight-medium: 500;
+  --da-weight-semibold: 600;
+  --da-weight-bold: 700;
+  --da-tracking-tight: -0.01em;
+  --da-tracking-wide: 0.06em;
+  --da-tracking-eyebrow: 0.14em;
 
-  /* ── 布局 ── */
-  --da-header-h: 52px;
+  /* ── 圆角 ── */
+  --da-radius-xs: 4px;
+  --da-radius-sm: 6px;
+  --da-radius: 8px;
+  --da-radius-md: 10px;
+  --da-radius-lg: 12px;
+  --da-radius-xl: 16px;
+  --da-radius-pill: 999px;
+
+  /* ── 阴影（暖调、低透明度；层级差靠线而不是投影） ── */
+  --da-shadow-xs: 0 1px 1px rgba(31, 36, 42, 0.04);
+  --da-shadow-sm: 0 1px 2px rgba(31, 36, 42, 0.06), 0 1px 3px rgba(31, 36, 42, 0.04);
+  --da-shadow-md: 0 6px 16px -8px rgba(31, 36, 42, 0.18), 0 2px 6px rgba(31, 36, 42, 0.05);
+  --da-shadow-lg: 0 24px 48px -24px rgba(24, 28, 34, 0.32), 0 8px 20px -12px rgba(24, 28, 34, 0.14);
+  --da-shadow-inset-hair: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+
+  /* ── 尺寸 ── */
+  --da-header-h: 56px;
   --da-footer-h: 30px;
-  --da-gutter-x: 20px;
-  --da-gutter-y: 16px;
-  /*
-   * 内容区上限：1180px 在 1440/1920 下会留下 20%~40% 的纯空白，
-   * 1680px 让 1920 屏每侧只留 120px 呼吸位，超宽屏(≥2400)仍可整行铺满表格。
-   */
-  --da-content-max: 1680px;
-  --da-font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, ui-monospace, monospace;
+  --da-control-h: 32px;
+  --da-control-h-sm: 28px;
+  --da-cell-py: 6px;
+  --da-cell-px: 10px;
+  --da-gutter-x: 22px;
+  --da-gutter-y: 18px;
+  --da-content-max: 1680px;      /* 1440/1920 下不留大片无意义空白 */
+
+  /* ── 动效：短、轻、可预期；不使用弹跳曲线 ── */
+  --da-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --da-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --da-dur-fast: 120ms;
+  --da-dur: 170ms;
+  --da-dur-slow: 260ms;
+
+  /* ── 图表配色（主线琥珀，其余石墨灰阶） ── */
+  --da-chart-line: #c96a10;
+  --da-chart-fill: rgba(231, 128, 26, 0.14);
+  --da-chart-grid: #e8e3da;
+  --da-chart-axis: #8a9099;
+
+  --da-font-mono: 'JetBrains Mono', 'Cascadia Code', 'SFMono-Regular', Consolas, ui-monospace, monospace;
+  --da-font-sans: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+
+  color-scheme: light;
 }
 
 /*
- * 暗色：只覆盖自有 token。
- *
- * Element Plus 的 `--el-*` 由 `element-plus/theme-chalk/dark/css-vars.css` 在 `html.dark` 下提供，
- * 优先级(0,1,1)高于本文件的 :root(0,1,0)，所以「浅色下我为对比度调过的 secondary」在暗色下会
- * 让位给 EP 自己的深色调色板——这正是想要的：两套配色各自成体系，不要互相污染。
- * 但 `--da-*` 是我自己的 token，EP 不认识，必须在这里给出暗色值，否则深灰文字会落在深底上。
+ * 暗色：石墨深夜，而不是纯黑。
+ * 底色比卡片更深一档，形成「底 < 卡片 < 悬浮层」的单向层次；
+ * 琥珀在深底上提亮（#F0A04B 对 #14161A 为 8.5:1），保证强调色不糊。
  */
 html.dark {
   color-scheme: dark;
-  /*
-   * 数值刻意对齐 EP 暗色调色板，而不是自己另配一套蓝调深色：
-   * EP 的卡片/表格/弹窗底色都取自 --el-bg-color(#141414)，页面底若另用一套颜色，
-   * 就会出现「卡片比页面还暗」的拼色。这里页面底更深一档，形成 底 < 卡片 = 组件 的单向层次。
-   */
-  --da-bg: #0f1115;
-  --da-surface: #141414;
-  --da-border: #2a2d33;
-  --da-text-strong: #e5eaf3;
-  --da-text: #cfd3dc;
-  /* 对 #141414 约 7:1（浅色模式的次要文字是 5.2:1），深底上更宽松 */
-  --da-text-muted: #a3a6ad;
-  /*
-   * 注意这里**故意不覆盖 --el-color-primary**：EP 的暗色块(html.dark, 0,1,1)自带 #409eff，
-   * 优先级高于本文件的 :root(0,1,0)，所以浅色模式的品牌蓝 #2f6bd8 在暗色下本来就不会生效。
-   * 那正好是我们要的：深底上 #2f6bd8 只有约 3:1（它是启动/编辑等链接按钮的文字色），
-   * 而 EP 的 #409eff 约 6:1，且 primary-light-N 都是按它推导的，底色与文字同源。
-   */
+
+  --da-bg: #14161a;
+  --da-bg-sunken: #101215;
+  --da-surface: #1a1d22;
+  --da-surface-2: #20242a;
+  --da-surface-3: #262b32;
+  --da-border: #2c3138;
+  --da-border-strong: #3b424b;
+  --da-border-ink: #d9dce1;
+
+  --da-text-strong: #e9ebee;
+  --da-text: #c6cad0;
+  --da-text-muted: #99a0a9;
+  --da-text-faint: #6f767f;
+  --da-text-invert: #14161a;
+
+  --da-accent: #f0a04b;
+  --da-accent-ink: #f0a04b;
+  --da-accent-soft: #2c2318;
+  --da-accent-line: #5a4127;
+
+  --da-success: #63b48c;
+  --da-success-soft: #17281f;
+  --da-warning: #d8a74a;
+  --da-warning-soft: #2a2317;
+  --da-danger: #de8574;
+  --da-danger-soft: #2c1c19;
+  --da-info: #9aa1ab;
+  --da-info-soft: #23272e;
+
+  /* 深底上的主按钮翻成亮面，否则石墨按钮会融进背景 */
+  --da-cta-bg: #e9ebee;
+  --da-cta-bg-hover: #f4f5f7;
+  --da-cta-bg-active: #d4d8de;
+  --da-cta-fg: #14161a;
+
+  /* 图标托盘与石墨面板在暗色下刻意不变：它们是品牌资产，不跟随主题 */
+  --da-icon-tile: #fdfcf9;
+  --da-on-ink-strong: #f4f5f7;
+  --da-on-ink: #c6cad0;
+  --da-on-ink-muted: #a9b0ba;
+  --da-on-ink-faint: #8f97a2;
+  --da-panel-ink-from: #2f353d;
+  --da-panel-ink-to: #1c2026;
+
+  --da-shadow-xs: 0 1px 1px rgba(0, 0, 0, 0.3);
+  --da-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --da-shadow-md: 0 6px 18px -8px rgba(0, 0, 0, 0.6), 0 2px 6px rgba(0, 0, 0, 0.4);
+  --da-shadow-lg: 0 28px 56px -28px rgba(0, 0, 0, 0.8), 0 8px 22px -14px rgba(0, 0, 0, 0.6);
+  --da-shadow-inset-hair: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+
+  --da-chart-line: #f0a04b;
+  --da-chart-fill: rgba(240, 160, 75, 0.16);
+  --da-chart-grid: #2c3138;
+  --da-chart-axis: #7e858e;
 }
 
+/* ═══════════════════════════════════════════════════════════════════════
+ * §2 Element Plus 变量映射
+ *
+ * 只在这里绑定一次，页面与组件不再各自写死颜色。
+ * 暗色由 `html.dark` 覆盖（优先级 0,1,1，与 EP 的暗色块同级；
+ * base.css 在其后引入，同优先级后者生效——但仍显式写全，避免依赖加载顺序）。
+ * ═══════════════════════════════════════════════════════════════════════ */
+:root {
+  /* 品牌主色：深琥珀。文字、链接、焦点、页签、分页都取它。 */
+  --el-color-primary: #ad5508;
+  --el-color-primary-light-3: #c68852;
+  --el-color-primary-light-5: #d6aa84;
+  --el-color-primary-light-7: #e6ccb5;
+  --el-color-primary-light-8: #efddce;
+  --el-color-primary-light-9: #f7eee6;
+  --el-color-primary-dark-2: #8a4406;
+
+  --el-color-success: #2e7d5b;
+  --el-color-success-light-3: #6da48c;
+  --el-color-success-light-5: #96bead;
+  --el-color-success-light-7: #c0d8ce;
+  --el-color-success-light-8: #d5e5de;
+  --el-color-success-light-9: #eaf2ef;
+  --el-color-success-dark-2: #256449;
+
+  --el-color-warning: #b07a12;
+  --el-color-warning-light-3: #c8a259;
+  --el-color-warning-light-5: #d8bc88;
+  --el-color-warning-light-7: #e7d7b8;
+  --el-color-warning-light-8: #efe4d0;
+  --el-color-warning-light-9: #f7f2e7;
+  --el-color-warning-dark-2: #8d620e;
+
+  --el-color-danger: #b0402c;
+  --el-color-danger-light-3: #c8796b;
+  --el-color-danger-light-5: #d8a096;
+  --el-color-danger-light-7: #e7c6c0;
+  --el-color-danger-light-8: #efd9d5;
+  --el-color-danger-light-9: #f7ecea;
+  --el-color-danger-dark-2: #8d3323;
+  --el-color-error: #b0402c;
+
+  --el-color-info: #5e6673;
+  --el-color-info-light-3: #8e949d;
+  --el-color-info-light-5: #aeb2b9;
+  --el-color-info-light-7: #cfd1d5;
+  --el-color-info-light-8: #dfe0e3;
+  --el-color-info-light-9: #eff0f1;
+  --el-color-info-dark-2: #4b525c;
+
+  /* 表面 */
+  --el-bg-color: var(--da-surface);
+  --el-bg-color-page: var(--da-bg);
+  --el-bg-color-overlay: var(--da-surface);
+  --el-fill-color: var(--da-surface-3);
+  --el-fill-color-light: var(--da-surface-2);
+  --el-fill-color-lighter: var(--da-surface-2);
+  --el-fill-color-extra-light: var(--da-surface-2);
+  --el-fill-color-dark: var(--da-surface-3);
+  --el-fill-color-darker: var(--da-bg-sunken);
+  --el-fill-color-blank: var(--da-surface);
+  --el-mask-color: rgba(245, 243, 239, 0.72);
+  --el-mask-color-extra-light: rgba(245, 243, 239, 0.36);
+
+  /* 文字（EP 的 secondary 大面积用于表头/副标题，必须过 AA） */
+  --el-text-color-primary: var(--da-text-strong);
+  --el-text-color-regular: var(--da-text);
+  --el-text-color-secondary: var(--da-text-muted);
+  --el-text-color-placeholder: var(--da-text-faint);
+  --el-text-color-disabled: var(--da-text-faint);
+
+  /* 线 */
+  --el-border-color: var(--da-border);
+  --el-border-color-hover: var(--da-border-strong);
+  --el-border-color-light: var(--da-border);
+  --el-border-color-lighter: var(--da-border);
+  --el-border-color-extra-light: var(--da-surface-3);
+  --el-border-color-darker: var(--da-border-strong);
+  --el-border-color-dark: var(--da-border-strong);
+
+  /* 形状与排版 */
+  --el-border-radius-base: var(--da-radius);
+  --el-border-radius-small: var(--da-radius-sm);
+  --el-border-radius-round: var(--da-radius-pill);
+  --el-font-size-base: var(--da-font-base);
+  --el-font-size-small: var(--da-font-sm);
+  --el-font-size-extra-small: var(--da-font-2xs);
+  --el-font-size-medium: var(--da-font-md);
+  --el-font-size-large: var(--da-font-lg);
+  --el-font-family: var(--da-font-sans);
+  --el-box-shadow: var(--da-shadow-sm);
+  --el-box-shadow-light: var(--da-shadow-xs);
+  --el-box-shadow-lighter: var(--da-shadow-xs);
+  --el-box-shadow-dark: var(--da-shadow-md);
+  --el-transition-duration: var(--da-dur);
+  --el-transition-duration-fast: var(--da-dur-fast);
+  --el-disabled-bg-color: var(--da-surface-2);
+  --el-disabled-text-color: var(--da-text-faint);
+  --el-disabled-border-color: var(--da-border);
+
+  /* 表格 */
+  --el-table-border-color: var(--da-border);
+  --el-table-border: 1px solid var(--da-border);
+  --el-table-text-color: var(--da-text);
+  --el-table-header-text-color: var(--da-text-muted);
+  --el-table-row-hover-bg-color: var(--da-surface-2);
+  --el-table-current-row-bg-color: var(--da-accent-soft);
+  --el-table-header-bg-color: var(--da-surface-2);
+  --el-table-tr-bg-color: var(--da-surface);
+  --el-table-bg-color: var(--da-surface);
+  --el-table-expanded-cell-bg-color: var(--da-surface-2);
+
+  /* 弹窗/抽屉 */
+  --el-dialog-bg-color: var(--da-surface);
+  --el-dialog-border-radius: var(--da-radius-lg);
+  --el-dialog-width: 520px;
+
+  /* 代码/等宽块 */
+  --el-color-primary-rgb: 173, 85, 8;
+}
+
+/*
+ * 暗色下重新绑定一遍。
+ * 注意 `--el-color-primary` 必须显式覆盖：EP 的暗色块自带 #409eff（蓝色），
+ * 不覆盖就出现「浅色是琥珀、深色是蓝色」的两套品牌。
+ */
+html.dark {
+  --el-color-primary: #f0a04b;
+  --el-color-primary-light-3: #b0793f;
+  --el-color-primary-light-5: #855e36;
+  --el-color-primary-light-7: #5a442e;
+  --el-color-primary-light-8: #45372a;
+  --el-color-primary-light-9: #2f2a26;
+  --el-color-primary-dark-2: #f6b46c;
+
+  --el-color-success: #63b48c;
+  --el-color-success-light-3: #4a8f6d;
+  --el-color-success-light-5: #38694f;
+  --el-color-success-light-7: #2a4b39;
+  --el-color-success-light-8: #223c2e;
+  --el-color-success-light-9: #1c2f25;
+  --el-color-success-dark-2: #7cc4a1;
+
+  --el-color-warning: #d8a74a;
+  --el-color-warning-light-3: #a37f39;
+  --el-color-warning-light-5: #7a5f2c;
+  --el-color-warning-light-7: #574322;
+  --el-color-warning-light-8: #45361c;
+  --el-color-warning-light-9: #322817;
+  --el-color-warning-dark-2: #e3b767;
+
+  --el-color-danger: #de8574;
+  --el-color-danger-light-3: #a96456;
+  --el-color-danger-light-5: #7f4b41;
+  --el-color-danger-light-7: #5b3630;
+  --el-color-danger-light-8: #472b26;
+  --el-color-danger-light-9: #33201c;
+  --el-color-danger-dark-2: #e89c8d;
+  --el-color-error: #de8574;
+
+  --el-color-info: #9aa1ab;
+  --el-color-info-light-3: #757c85;
+  --el-color-info-light-5: #595f67;
+  --el-color-info-light-7: #41464d;
+  --el-color-info-light-8: #343940;
+  --el-color-info-light-9: #282c32;
+  --el-color-info-dark-2: #adb3bc;
+
+  --el-bg-color: var(--da-surface);
+  --el-bg-color-page: var(--da-bg);
+  --el-bg-color-overlay: var(--da-surface-2);
+  --el-fill-color: var(--da-surface-3);
+  --el-fill-color-light: var(--da-surface-2);
+  --el-fill-color-lighter: var(--da-surface-2);
+  --el-fill-color-extra-light: var(--da-surface);
+  --el-fill-color-dark: var(--da-surface-3);
+  --el-fill-color-darker: var(--da-bg-sunken);
+  --el-fill-color-blank: var(--da-surface);
+  --el-mask-color: rgba(20, 22, 26, 0.8);
+  --el-mask-color-extra-light: rgba(20, 22, 26, 0.4);
+
+  --el-text-color-primary: var(--da-text-strong);
+  --el-text-color-regular: var(--da-text);
+  --el-text-color-secondary: var(--da-text-muted);
+  --el-text-color-placeholder: var(--da-text-faint);
+  --el-text-color-disabled: var(--da-text-faint);
+
+  --el-border-color: var(--da-border);
+  --el-border-color-hover: var(--da-border-strong);
+  --el-border-color-light: var(--da-border);
+  --el-border-color-lighter: var(--da-border);
+  --el-border-color-extra-light: var(--da-surface-3);
+  --el-border-color-darker: var(--da-border-strong);
+  --el-border-color-dark: var(--da-border-strong);
+
+  --el-table-border-color: var(--da-border);
+  --el-table-text-color: var(--da-text);
+  --el-table-header-text-color: var(--da-text-muted);
+  --el-table-row-hover-bg-color: var(--da-surface-2);
+  --el-table-current-row-bg-color: var(--da-accent-soft);
+  --el-table-header-bg-color: var(--da-surface-2);
+  --el-table-tr-bg-color: var(--da-surface);
+  --el-table-bg-color: var(--da-surface);
+  --el-table-expanded-cell-bg-color: var(--da-surface-2);
+
+  --el-dialog-bg-color: var(--da-surface);
+  --el-color-primary-rgb: 240, 160, 75;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+ * §3 基础元素
+ * ═══════════════════════════════════════════════════════════════════════ */
 * {
   box-sizing: border-box;
 }
@@ -99,38 +459,68 @@ body {
 body {
   background: var(--da-bg);
   color: var(--da-text);
-  font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  font-family: var(--da-font-sans);
   font-size: var(--da-font-base);
   line-height: var(--da-line);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 #app {
   min-height: 100vh;
 }
 
-/* 同样用双类抬高优先级：EP 的 .el-card 从组件 chunk 后注入，同优先级会盖掉这里的圆角与描边 */
-.el-card.el-card {
-  border-radius: 10px;
-  border-color: var(--da-border);
+h1, h2, h3, h4, h5 {
+  color: var(--da-text-strong);
+  letter-spacing: var(--da-tracking-tight);
+}
+
+a {
+  color: var(--da-accent-ink);
+  text-underline-offset: 2px;
+}
+
+::selection {
+  background: var(--da-accent-soft);
+  color: var(--da-text-strong);
+}
+
+/* 滚动条：细、暖、可抓。默认的系统滚动条在密集表格里太抢眼。 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--da-border-strong) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--da-radius-pill);
+  background-clip: content-box;
+  background-color: var(--da-border-strong);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--da-text-faint);
 }
 
 /*
  * 键盘可达性：EP 组件多数自带浅色 focus 描边，在密集表格里几乎看不见。
  * 统一给可见的焦点环，但只在 :focus-visible（键盘）时出现，鼠标点不画。
- */
-/*
- * 键盘可达性：EP 组件多数自带浅色 focus 描边，在密集表格里几乎看不见；
- * 深色模式下 EP 的默认焦点环是 rgb(42,89,138)，在深底上更不可见。
- *
- * 两条规则为什么都带双类/类型选择器：
- * EP 的 `.el-button:focus-visible`(0,2,0) 比我最初的裸 `:focus-visible`(0,1,0) 高，
- * 实测截到的还是 EP 的 1.6px 深蓝描边 —— 必须显式压过它，并且不依赖 CSS 注入顺序。
+ * 选择器带双类是为了压过 EP 的 `.el-button:focus-visible`(0,2,0)。
  */
 :focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--da-accent-ink);
   outline-offset: 2px;
-  border-radius: 3px;
+  border-radius: var(--da-radius-xs);
 }
 
 .el-button.el-button:focus-visible,
@@ -138,33 +528,1364 @@ body {
 .el-tabs__item:focus-visible,
 .el-table__expand-icon:focus-visible,
 .el-pagination button:focus-visible,
+.el-checkbox__input.is-focus .el-checkbox__inner,
 a:focus-visible,
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--da-accent-ink);
   outline-offset: 2px;
 }
 
-/* ───────────────────────── 表格密度 ───────────────────────── */
+/* ═══════════════════════════════════════════════════════════════════════
+ * §4 布局与页面原语
+ *
+ * 这些类是全站复用的「骨架件」。页面只负责把自己的内容放进对应的槽，
+ * 不再各自定义页头、面板、工具条——那正是历史样式漂移的来源。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+/* ── 4.1 页面骨架 ───────────────────────────────────────────────── */
 /*
- * size="small" 的 EP 默认是 12px 字号 + 23px 固定行高 + 4px 上下内边距（≈31px 行）。
- * 这里把行高交给 font-size/line-height 决定，行高约 28px，一屏多出 2~3 行，
- * 同时保持正文 12px、行高 1.5（不为密度牺牲可读性）。
+ * `.da-fill`：让页面吃满视口高度，内部表格自己滚（页面不再出现第二条滚动条）。
+ * 规则刻意写成「表格按内容高、最多吃满剩余空间」：
+ * 只有 1 条数据时不会把表格撑成 800px 的空壳，行多了才在表体内滚动。
  */
-/* `.el-table.el-table` 是刻意的双类写法：把优先级抬到 (0,2,0)，避免 EP 后注入的同名变量覆盖 */
-.el-table.el-table {
-  --el-table-header-bg-color: var(--el-fill-color-lighter);
-  --el-table-header-text-color: var(--el-text-color-secondary);
-  font-size: var(--da-font-sm);
-  color: var(--da-text);
+.da-fill {
+  display: flex;
+  flex-direction: column;
+  gap: var(--da-gap-block);
+  height: 100%;
+  min-height: 0;
+}
+
+.da-fill > .el-table {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 100%;
 }
 
 /*
- * 选择器全部写成「双类」形式（.el-table.el-table--small …，优先级 0,3,0/0,4,0）。
+ * 页面级表格（列表页唯一的直接子元素）自带面板外观：
+ * 没有边框的白表格直接铺在暖白底色上时，与「卡片 + 发丝线」的其余部分不成体系，
+ * 看起来像一张截图贴上去。给它一层纸与圆角，列表页立刻有了容器感。
+ */
+.da-fill > .el-table.el-table {
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-lg);
+  background: var(--da-surface);
+  box-shadow: var(--da-shadow-xs);
+  overflow: hidden;
+}
+
+.da-fill > .el-table.el-table .el-table__inner-wrapper {
+  border-radius: inherit;
+}
+
+.da-fill > .el-table > .el-table__inner-wrapper {
+  min-height: 0;
+}
+
+.da-fill .el-table__body-wrapper {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.da-fill .el-table__empty-block {
+  min-height: 96px;
+}
+
+/* ── 4.2 页头 ───────────────────────────────────────────────────── */
+/*
+ * 页头 = 左侧「眉标 + 标题 + 一句话说明」/ 右侧「时间窗 + 刷新 + 主操作」。
+ * 底部一条发丝线把页头与内容分开：这是全站建立秩序感最省力的一笔，
+ * 也让「页面标题」不再像一块漂浮的文字。
+ */
+.da-page-head {
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--da-space-4);
+  flex-wrap: wrap;
+  padding-bottom: var(--da-space-3);
+  border-bottom: 1px solid var(--da-border);
+}
+
+/* 无分隔线版本：用于页头下方紧接一个整块面板、不需要双重分隔的页面 */
+.da-page-head--plain {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.da-page-title {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.da-page-head h2 {
+  margin: 0;
+  font-size: var(--da-font-xl);
+  font-weight: var(--da-weight-semibold);
+  line-height: var(--da-line-tight);
+  letter-spacing: var(--da-tracking-tight);
+  color: var(--da-text-strong);
+}
+
+/* 眉标：一行极小的全大写说明，给页面一个「章节号」的仪式感 */
+.da-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  margin: 0 0 3px;
+  font-size: var(--da-font-2xs);
+  font-weight: var(--da-weight-semibold);
+  letter-spacing: var(--da-tracking-eyebrow);
+  text-transform: uppercase;
+  color: var(--da-text-faint);
+  line-height: 1.4;
+}
+
+.da-eyebrow::before {
+  content: '';
+  width: 14px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--da-accent);
+}
+
+.da-page-sub {
+  margin: 4px 0 0;
+  max-width: 108ch;
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
+  color: var(--da-text-muted);
+}
+
+.da-page-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--da-space-2);
+  flex-wrap: wrap;
+}
+
+/* 计数/状态胶囊：把「共 N 条」这类旁路信息塞进标题行，不另占一行 */
+.da-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 var(--da-space-2);
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-pill);
+  background: var(--da-surface-2);
+  color: var(--da-text-muted);
+  font-size: var(--da-font-2xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.da-count.ok {
+  border-color: var(--el-color-success-light-7);
+  background: var(--da-success-soft);
+  color: var(--da-success);
+}
+
+/* ── 4.3 面板（无 el-card 场景的等价物） ────────────────────────── */
+.da-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-lg);
+  background: var(--da-surface);
+  box-shadow: var(--da-shadow-xs);
+}
+
+.da-panel__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--da-space-3);
+  padding: 10px var(--da-space-4);
+  border-bottom: 1px solid var(--da-border);
+  flex-wrap: wrap;
+}
+
+.da-panel__title {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  font-size: var(--da-font-base);
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
+}
+
+.da-panel__hint {
+  font-size: var(--da-font-sm);
+  font-weight: var(--da-weight-normal);
+  color: var(--da-text-muted);
+}
+
+.da-panel__body {
+  flex: 1;
+  min-height: 0;
+  padding: var(--da-space-4);
+}
+
+.da-panel__body--flush {
+  padding: 0;
+}
+
+.da-panel__foot {
+  flex: none;
+  padding: 10px var(--da-space-4);
+  border-top: 1px solid var(--da-border);
+  background: var(--da-surface-2);
+  border-radius: 0 0 var(--da-radius-lg) var(--da-radius-lg);
+}
+
+/* ── 4.4 工具条（筛选/搜索/批量操作） ───────────────────────────── */
+.da-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--da-space-2);
+  flex-wrap: wrap;
+  padding: var(--da-space-2) var(--da-space-3);
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  background: var(--da-surface-2);
+}
+
+.da-toolbar__spacer {
+  flex: 1 1 auto;
+}
+
+/* ── 4.5 指标卡（KPI） ──────────────────────────────────────────── */
+.da-metric-grid {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+  gap: var(--da-space-2);
+}
+
+.da-metric {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: var(--da-space-3) var(--da-space-3) var(--da-space-3) 15px;
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-md);
+  background: var(--da-surface);
+  box-shadow: var(--da-shadow-xs);
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  overflow: hidden;
+  transition: border-color var(--da-dur) var(--da-ease), box-shadow var(--da-dur) var(--da-ease),
+    transform var(--da-dur) var(--da-ease);
+}
+
+/* 左侧琥珀细条：KPI 的「仪表板刻度」，比整卡上色克制得多 */
+.da-metric::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--da-accent);
+  opacity: 0.55;
+  transition: opacity var(--da-dur) var(--da-ease);
+}
+
+.da-metric--link {
+  cursor: pointer;
+}
+
+.da-metric--link:hover {
+  border-color: var(--da-accent-line);
+  box-shadow: var(--da-shadow-sm);
+  transform: translateY(-1px);
+}
+
+.da-metric--link:hover::before {
+  opacity: 1;
+}
+
+.da-metric--alarm::before {
+  background: var(--da-danger);
+  opacity: 1;
+}
+
+.da-metric--alarm {
+  border-color: var(--el-color-danger-light-7);
+}
+
+.da-metric--muted::before {
+  background: var(--da-border-strong);
+  opacity: 1;
+}
+
+.da-metric__label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  font-weight: var(--da-weight-medium);
+}
+
+.da-metric__value {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  font-size: var(--da-font-2xl);
+  font-weight: var(--da-weight-semibold);
+  line-height: 1.15;
+  letter-spacing: var(--da-tracking-tight);
+  font-variant-numeric: tabular-nums;
+  color: var(--da-text-strong);
+}
+
+.da-metric__unit {
+  font-size: var(--da-font-sm);
+  font-weight: var(--da-weight-normal);
+  color: var(--da-text-muted);
+}
+
+.da-metric__na {
+  font-size: var(--da-font-md);
+  font-weight: var(--da-weight-medium);
+  color: var(--da-text-faint);
+}
+
+.da-metric__sub {
+  overflow: hidden;
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  line-height: 1.45;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ── 4.6 空态 ───────────────────────────────────────────────────── */
+.da-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 116px;
+  padding: var(--da-space-4);
+  text-align: center;
+}
+
+.da-empty__title {
+  margin: 0;
+  font-size: var(--da-font-base);
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text);
+}
+
+.da-empty__hint {
+  margin: 0;
+  max-width: 60ch;
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
+  color: var(--da-text-muted);
+}
+
+/* ── 4.7 键值列表（详情/摘要） ──────────────────────────────────── */
+.da-kv {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px var(--da-space-4);
+  margin: 0;
+  font-size: var(--da-font-sm);
+}
+
+.da-kv dt {
+  color: var(--da-text-muted);
+}
+
+.da-kv dd {
+  margin: 0;
+  color: var(--da-text);
+  overflow-wrap: anywhere;
+}
+
+/* ── 4.8 小配件 ─────────────────────────────────────────────────── */
+.da-hint {
+  margin: 0;
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
+}
+
+.da-hint code {
+  padding: 1px 5px;
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-xs);
+  background: var(--da-surface-2);
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-2xs);
+  color: var(--da-text);
+}
+
+.da-mono {
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-sm);
+}
+
+/* 数字列对齐：表格里的数字用等宽数字，纵向比对不会跳列 */
+.da-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 状态圆点：状态色只用于「点」，文字仍是正文色 —— 避免整行变彩色 */
+.da-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--da-text-faint);
+}
+
+.da-dot--ok { background: var(--da-success); }
+.da-dot--warn { background: var(--da-warning); }
+.da-dot--bad { background: var(--da-danger); }
+.da-dot--live { background: var(--da-accent); }
+
+.da-dot--live::after {
+  content: '';
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: var(--da-accent);
+  animation: da-ping 2.4s var(--da-ease-out) infinite;
+}
+
+.da-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-sm);
+  background: var(--da-surface-2);
+  color: var(--da-text-muted);
+  font-size: var(--da-font-2xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.da-rule {
+  height: 1px;
+  margin: var(--da-space-3) 0;
+  border: 0;
+  background: var(--da-border);
+}
+
+.da-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--da-space-2);
+  min-width: 0;
+}
+
+.da-row {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.da-grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/*
+ * 「自动刷新中」行内提示（V0.4）。
+ * 放在全局而不是各组件 scoped 里：运行记录、补数、核对三个弹窗都要用，
+ * 三份拷贝迟早会漂移成三种颜色。刻意做得比按钮更弱——它只是状态说明，不是可点的东西。
+ */
+.auto-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  white-space: nowrap;
+}
+
+.auto-hint::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--da-success);
+  animation: da-auto-pulse 2s ease-in-out infinite;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+ * §5 Element Plus 组件皮肤
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+/* ── 5.1 按钮 ───────────────────────────────────────────────────── */
+/*
+ * 三档语义，颜色只表达语义，不表达「重要」：
+ *   default（默认）  白底 + 发丝线：次要动作；
+ *   primary（主）    石墨实心：页面级主操作，一屏最多一个；
+ *   link（文字）     琥珀文字：表格行内动作，密度高、不制造彩色块。
+ */
+.el-button.el-button {
+  --el-button-border-color: var(--da-border);
+  --el-button-bg-color: var(--da-surface);
+  --el-button-text-color: var(--da-text);
+  --el-button-hover-text-color: var(--da-text-strong);
+  --el-button-hover-bg-color: var(--da-surface-2);
+  --el-button-hover-border-color: var(--da-border-strong);
+  --el-button-active-bg-color: var(--da-surface-3);
+  --el-button-active-border-color: var(--da-border-strong);
+  --el-button-disabled-bg-color: var(--da-surface-2);
+  --el-button-disabled-text-color: var(--da-text-faint);
+  --el-button-disabled-border-color: var(--da-border);
+  height: var(--da-control-h);
+  padding: 0 13px;
+  border-radius: var(--da-radius);
+  font-size: var(--da-font-base);
+  font-weight: var(--da-weight-medium);
+  box-shadow: var(--da-shadow-xs);
+  transition: background-color var(--da-dur-fast) var(--da-ease),
+    border-color var(--da-dur-fast) var(--da-ease), color var(--da-dur-fast) var(--da-ease),
+    box-shadow var(--da-dur-fast) var(--da-ease), transform var(--da-dur-fast) var(--da-ease);
+}
+
+.el-button.el-button:hover {
+  box-shadow: var(--da-shadow-sm);
+}
+
+.el-button.el-button:active {
+  transform: translateY(0.5px);
+  box-shadow: none;
+}
+
+.el-button--small.el-button--small {
+  height: var(--da-control-h-sm);
+  padding: 0 10px;
+  font-size: var(--da-font-sm);
+  border-radius: var(--da-radius-sm);
+}
+
+.el-button--large.el-button--large {
+  height: 38px;
+  padding: 0 18px;
+  font-size: var(--da-font-md);
+}
+
+/* 主按钮：石墨实心（暗色下自动翻成亮面） */
+.el-button--primary.el-button--primary:not(.is-link):not(.is-text):not(.is-plain) {
+  --el-button-bg-color: var(--da-cta-bg);
+  --el-button-border-color: var(--da-cta-bg);
+  --el-button-text-color: var(--da-cta-fg);
+  --el-button-hover-bg-color: var(--da-cta-bg-hover);
+  --el-button-hover-border-color: var(--da-cta-bg-hover);
+  --el-button-hover-text-color: var(--da-cta-fg);
+  --el-button-active-bg-color: var(--da-cta-bg-active);
+  --el-button-active-border-color: var(--da-cta-bg-active);
+  --el-button-disabled-bg-color: var(--da-surface-3);
+  --el-button-disabled-border-color: var(--da-border);
+  --el-button-disabled-text-color: var(--da-text-faint);
+  font-weight: var(--da-weight-medium);
+}
+
+.el-button--primary.el-button--primary:not(.is-link):not(.is-text):not(.is-plain):hover {
+  box-shadow: var(--da-shadow-md);
+}
+
+/*
+ * 语义按钮（成功/警告/危险）保持实心语义，但用低饱和色：
+ * 危险按钮必须是「红花里的暗红」，不能是荧光红——它出现的场景往往不可逆。
+ */
+.el-button--danger.el-button--danger:not(.is-link):not(.is-text):not(.is-plain) {
+  --el-button-bg-color: var(--da-danger);
+  --el-button-border-color: var(--da-danger);
+  --el-button-text-color: #fff;
+  --el-button-hover-bg-color: var(--el-color-danger-dark-2);
+  --el-button-hover-border-color: var(--el-color-danger-dark-2);
+  --el-button-hover-text-color: #fff;
+  --el-button-active-bg-color: var(--el-color-danger-dark-2);
+}
+
+.el-button--success.el-button--success:not(.is-link):not(.is-text):not(.is-plain) {
+  --el-button-bg-color: var(--da-success);
+  --el-button-border-color: var(--da-success);
+  --el-button-text-color: #fff;
+  --el-button-hover-bg-color: var(--el-color-success-dark-2);
+  --el-button-hover-border-color: var(--el-color-success-dark-2);
+  --el-button-hover-text-color: #fff;
+}
+
+/* 文字按钮/链接按钮：琥珀文字，hover 时给极浅底，不画边框 */
+.el-button.is-link.el-button.is-link,
+.el-button.is-text.el-button.is-text {
+  height: auto;
+  padding: 1px 3px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  font-weight: var(--da-weight-medium);
+}
+
+.el-button.is-link.el-button.is-link {
+  color: var(--da-accent-ink);
+}
+
+.el-button.is-link.el-button.is-link:hover {
+  color: var(--da-accent);
+  background: var(--da-accent-soft);
+  border-radius: var(--da-radius-xs);
+}
+
+.el-button.is-link.el-button.is-link.el-button--danger {
+  --el-button-text-color: var(--da-danger);
+  color: var(--da-danger);
+}
+
+.el-button.is-link.el-button.is-link.el-button--danger:hover {
+  background: var(--da-danger-soft);
+}
+
+.el-button.is-link.el-button.is-link.el-button--info,
+.el-button.is-link.el-button.is-link.el-button--default {
+  color: var(--da-text-muted);
+}
+
+.el-button.is-link.el-button.is-link.el-button--info:hover {
+  color: var(--da-text-strong);
+  background: var(--da-surface-3);
+}
+
+/* 按钮里的图标与文字基线对齐 */
+.el-button.el-button > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* 按钮组（页头的时间窗切换等） */
+.el-button-group.el-button-group > .el-button:first-child {
+  border-radius: var(--da-radius) 0 0 var(--da-radius);
+}
+
+.el-button-group.el-button-group > .el-button:last-child {
+  border-radius: 0 var(--da-radius) var(--da-radius) 0;
+}
+
+/* ── 5.2 输入/选择/文本域 ───────────────────────────────────────── */
+.el-input.el-input,
+.el-select.el-select,
+.el-textarea.el-textarea {
+  --el-input-bg-color: var(--da-surface);
+  --el-input-border-color: var(--da-border);
+  --el-input-hover-border-color: var(--da-border-strong);
+  --el-input-focus-border-color: var(--da-accent-ink);
+  --el-input-text-color: var(--da-text);
+  --el-input-placeholder-color: var(--da-text-faint);
+  --el-input-height: var(--da-control-h);
+  font-size: var(--da-font-base);
+}
+
+/*
+ * EP 的输入框是靠 wrapper 的 box-shadow 模拟边框的，不是真 border。
+ * 想让它与按钮同厚度，必须覆盖 box-shadow 而不是 border。
+ */
+.el-input__wrapper,
+.el-textarea__inner {
+  border-radius: var(--da-radius);
+  background-color: var(--da-surface);
+  box-shadow: 0 0 0 1px var(--da-border) inset;
+  transition: box-shadow var(--da-dur-fast) var(--da-ease), background-color var(--da-dur-fast) var(--da-ease);
+}
+
+.el-input__wrapper:hover,
+.el-textarea__inner:hover {
+  box-shadow: 0 0 0 1px var(--da-border-strong) inset;
+}
+
+.el-input__wrapper.is-focus,
+.el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px var(--da-accent-ink) inset, 0 0 0 3px rgba(231, 128, 26, 0.14);
+}
+
+.el-input.is-disabled .el-input__wrapper,
+.el-textarea.is-disabled .el-textarea__inner {
+  background-color: var(--da-surface-2);
+  box-shadow: 0 0 0 1px var(--da-border) inset;
+}
+
+.el-input--small .el-input__wrapper {
+  border-radius: var(--da-radius-sm);
+}
+
+.el-input-group__append,
+.el-input-group__prepend {
+  border-radius: var(--da-radius);
+  background: var(--da-surface-2);
+  box-shadow: 0 0 0 1px var(--da-border) inset;
+  color: var(--da-text-muted);
+}
+
+.el-input__inner {
+  font-size: var(--da-font-base);
+}
+
+/* 表单项 */
+.el-form-item__label {
+  font-size: var(--da-font-sm);
+  font-weight: var(--da-weight-medium);
+  color: var(--da-text-muted);
+  line-height: 1.5;
+  padding-bottom: 4px;
+}
+
+.el-form-item.el-form-item {
+  margin-bottom: var(--da-space-4);
+}
+
+.el-form-item__error {
+  padding-top: 3px;
+  font-size: var(--da-font-sm);
+  color: var(--da-danger);
+}
+
+.el-form-item__help,
+.el-form-item .el-form-item__content > .el-text {
+  font-size: var(--da-font-sm);
+  color: var(--da-text-muted);
+}
+
+/* 复选框 / 单选 / 开关 */
+.el-checkbox.el-checkbox,
+.el-radio.el-radio {
+  --el-checkbox-checked-text-color: var(--da-text-strong);
+  --el-radio-text-color: var(--da-text);
+  font-size: var(--da-font-base);
+  margin-right: var(--da-space-3);
+}
+
+.el-checkbox__inner,
+.el-radio__inner {
+  border-color: var(--da-border-strong);
+  transition: background-color var(--da-dur-fast) var(--da-ease), border-color var(--da-dur-fast) var(--da-ease);
+}
+
+.el-switch.is-checked .el-switch__core {
+  background-color: var(--da-accent-ink);
+  border-color: var(--da-accent-ink);
+}
+
+/* Radio button 组：做成「分段控件」——最像专业工具的一处细节 */
+.el-radio-group.el-radio-group {
+  padding: 2px;
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  background: var(--da-surface-2);
+  gap: 2px;
+}
+
+.el-radio-button.el-radio-button .el-radio-button__inner {
+  border: none;
+  border-radius: var(--da-radius-sm) !important;
+  background: transparent;
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  font-weight: var(--da-weight-medium);
+  line-height: 1;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 11px;
+  box-shadow: none !important;
+  transition: background-color var(--da-dur-fast) var(--da-ease), color var(--da-dur-fast) var(--da-ease);
+}
+
+.el-radio-button.el-radio-button .el-radio-button__inner:hover {
+  color: var(--da-text-strong);
+  background: var(--da-surface-3);
+}
+
+.el-radio-button.el-radio-button.is-active .el-radio-button__inner {
+  background: var(--da-surface);
+  color: var(--da-text-strong);
+  box-shadow: var(--da-shadow-sm) !important;
+  border: none;
+}
+
+/* ── 5.3 表格 ───────────────────────────────────────────────────── */
+/* `.el-table.el-table` 是刻意的双类写法：把优先级抬到 (0,2,0)，避免 EP 后注入的同名变量覆盖 */
+.el-table.el-table {
+  --el-table-header-bg-color: var(--da-surface-2);
+  --el-table-header-text-color: var(--da-text-muted);
+  --el-table-border-color: var(--da-border);
+  --el-table-row-hover-bg-color: var(--da-surface-2);
+  font-size: var(--da-font-sm);
+  color: var(--da-text);
+  background: var(--da-surface);
+}
+
+.el-table.el-table th.el-table__cell {
+  height: 34px;
+  background: var(--da-surface-2);
+  font-weight: var(--da-weight-semibold);
+  letter-spacing: 0.01em;
+}
+
+.el-table.el-table th.el-table__cell .cell {
+  font-size: var(--da-font-sm);
+  color: var(--da-text-muted);
+}
+
+.el-table.el-table td.el-table__cell {
+  color: var(--da-text);
+}
+
+/* 行 hover：极浅暖底 + 左侧琥珀刻度，指示「你在哪一行」 */
+.el-table.el-table .el-table__body tr:hover > td.el-table__cell {
+  background: var(--da-surface-2);
+}
+
+.el-table.el-table .el-table__body tr.current-row > td.el-table__cell {
+  background: var(--da-accent-soft);
+}
+
+.el-table.el-table .el-table__body tr.current-row > td.el-table__cell:first-child {
+  box-shadow: inset 2px 0 0 var(--da-accent);
+}
+
+/* 行内不做斑马纹：密集数据里斑马纹会让「行的边界」与「列的分组」互相干扰 */
+.el-table.el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
+  background: transparent;
+}
+
+.el-table__empty-text {
+  color: var(--da-text-muted);
+  font-size: var(--da-font-base);
+}
+
+/* 选中/展开等单元格内的次级信息 */
+.el-table .cell .el-button.is-link {
+  font-weight: var(--da-weight-medium);
+}
+
+/* 固定列的投影：用 1px 线而不是阴影块，保持与整体线面语言一致 */
+.el-table.el-table .el-table-fixed-column--right {
+  box-shadow: -1px 0 0 var(--da-border);
+}
+
+.el-table.el-table .el-table-fixed-column--left {
+  box-shadow: 1px 0 0 var(--da-border);
+}
+
+/* 表格分页条：统一「左说明右分页」的排布 */
+.el-pagination.el-pagination {
+  --el-pagination-button-bg-color: transparent;
+  --el-pagination-hover-color: var(--da-accent-ink);
+  font-size: var(--da-font-sm);
+  font-variant-numeric: tabular-nums;
+  padding: 0;
+  gap: 2px;
+}
+
+.el-pagination.el-pagination button,
+.el-pagination.el-pagination .el-pager li {
+  min-width: 26px;
+  height: 26px;
+  border-radius: var(--da-radius-sm);
+  background: transparent;
+  color: var(--da-text-muted);
+  font-weight: var(--da-weight-medium);
+}
+
+.el-pagination.el-pagination .el-pager li:hover,
+.el-pagination.el-pagination button:hover {
+  background: var(--da-surface-2);
+  color: var(--da-text-strong);
+}
+
+.el-pagination.el-pagination .el-pager li.is-active {
+  background: var(--da-cta-bg);
+  color: var(--da-cta-fg);
+}
+
+/* ── 5.4 卡片 ───────────────────────────────────────────────────── */
+/*
+ * 用双类抬高优先级：EP 的 .el-card 从组件 chunk 后注入，同优先级会盖掉这里的圆角与描边。
+ * 卡片只提供「一层纸 + 一条发丝线」，不叠投影：投影越多，页面越像模板。
+ */
+.el-card.el-card {
+  --el-card-border-color: var(--da-border);
+  --el-card-border-radius: var(--da-radius-lg);
+  --el-card-padding: var(--da-space-4);
+  border-radius: var(--da-radius-lg);
+  border: 1px solid var(--da-border);
+  background: var(--da-surface);
+  box-shadow: var(--da-shadow-xs);
+  overflow: hidden;
+}
+
+.el-card.el-card.is-never-shadow {
+  box-shadow: var(--da-shadow-xs);
+}
+
+.el-card.el-card .el-card__header {
+  padding: 10px var(--da-space-4);
+  border-bottom: 1px solid var(--da-border);
+  background: var(--da-surface);
+  font-size: var(--da-font-base);
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
+}
+
+.el-card.el-card .el-card__body {
+  padding: var(--da-space-4);
+}
+
+/*
+ * 注意：这里**不做**「卡片内表格负边距出血」的花活。
+ * 之前给 `.el-card__body > .el-table:only-child` 加了 -16px 外边距 + 130% 宽度，
+ * 而概览页又把该 body 的内边距设成 0 —— 两个规则叠加会让表格比卡片宽 32px，
+ * 被卡片的 overflow:hidden 裁掉左右各 16px（不报错、不溢出，只是被切掉）。
+ * 需要贴边时由页面自己把 body 的 padding 设 0，比全局负边距可预测。
+ */
+
+/* ── 5.5 弹窗 / 抽屉 / 遮罩 ─────────────────────────────────────── */
+.el-overlay {
+  backdrop-filter: blur(1.5px);
+}
+
+.el-message-box.el-message-box {
+  --el-messagebox-border-radius: var(--da-radius-lg);
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-lg);
+  box-shadow: var(--da-shadow-lg);
+  padding: var(--da-space-5);
+}
+
+.el-message-box__header {
+  padding-bottom: var(--da-space-3);
+}
+
+.el-message-box__title {
+  font-size: var(--da-font-lg);
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
+  letter-spacing: var(--da-tracking-tight);
+}
+
+.el-message-box__content {
+  font-size: var(--da-font-base);
+  color: var(--da-text);
+  line-height: var(--da-line-relaxed);
+}
+
+.el-dialog.el-dialog {
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-lg);
+  box-shadow: var(--da-shadow-lg);
+  overflow: hidden;
+}
+
+.el-dialog__header {
+  padding: var(--da-space-4) var(--da-space-5);
+  border-bottom: 1px solid var(--da-border);
+  margin: 0;
+}
+
+.el-dialog__title {
+  font-size: var(--da-font-lg);
+  font-weight: var(--da-weight-semibold);
+  letter-spacing: var(--da-tracking-tight);
+  color: var(--da-text-strong);
+}
+
+.el-dialog__headerbtn {
+  top: 14px;
+  right: 14px;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--da-radius-sm);
+}
+
+.el-dialog__headerbtn:hover {
+  background: var(--da-surface-3);
+}
+
+.el-dialog__body {
+  padding: var(--da-space-4) var(--da-space-5);
+  font-size: var(--da-font-base);
+  color: var(--da-text);
+}
+
+.el-dialog__footer {
+  padding: var(--da-space-3) var(--da-space-5);
+  border-top: 1px solid var(--da-border);
+  background: var(--da-surface-2);
+}
+
+.el-drawer.el-drawer {
+  border-left: 1px solid var(--da-border);
+  box-shadow: var(--da-shadow-lg);
+}
+
+.el-drawer__header {
+  margin: 0;
+  padding: var(--da-space-4) var(--da-space-5);
+  border-bottom: 1px solid var(--da-border);
+  font-size: var(--da-font-lg);
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
+}
+
+.el-drawer__body {
+  padding: var(--da-space-4) var(--da-space-5);
+}
+
+/* ── 5.6 页签 ───────────────────────────────────────────────────── */
+.el-tabs.el-tabs .el-tabs__header {
+  margin-bottom: var(--da-space-3);
+}
+
+.el-tabs.el-tabs .el-tabs__nav-wrap::after {
+  height: 1px;
+  background: var(--da-border);
+}
+
+.el-tabs.el-tabs .el-tabs__item {
+  height: 34px;
+  padding: 0 14px;
+  font-size: var(--da-font-base);
+  font-weight: var(--da-weight-medium);
+  color: var(--da-text-muted);
+  transition: color var(--da-dur-fast) var(--da-ease);
+}
+
+.el-tabs.el-tabs .el-tabs__item:hover {
+  color: var(--da-text-strong);
+}
+
+.el-tabs.el-tabs .el-tabs__item.is-active {
+  color: var(--da-text-strong);
+  font-weight: var(--da-weight-semibold);
+}
+
+.el-tabs.el-tabs .el-tabs__active-bar {
+  height: 2px;
+  border-radius: 2px;
+  background: var(--da-accent);
+}
+
+/* 卡片式页签：运维中心的子导航用它，看起来像「一组视图」而不是一组链接 */
+.el-tabs--card.el-tabs--card > .el-tabs__header {
+  border-bottom: 1px solid var(--da-border);
+}
+
+.el-tabs--card.el-tabs--card > .el-tabs__header .el-tabs__nav {
+  border: none;
+  gap: 2px;
+}
+
+.el-tabs--card.el-tabs--card > .el-tabs__header .el-tabs__item {
+  border: 1px solid transparent;
+  border-radius: var(--da-radius-sm) var(--da-radius-sm) 0 0;
+}
+
+.el-tabs--card.el-tabs--card > .el-tabs__header .el-tabs__item.is-active {
+  border-color: var(--da-border);
+  border-bottom-color: var(--da-surface);
+  background: var(--da-surface);
+}
+
+/* ── 5.7 标签 ───────────────────────────────────────────────────── */
+.el-tag.el-tag {
+  --el-tag-border-radius: var(--da-radius-sm);
+  height: 21px;
+  padding: 0 7px;
+  border-radius: var(--da-radius-sm);
+  font-size: var(--da-font-2xs);
+  font-weight: var(--da-weight-medium);
+  line-height: 19px;
+}
+
+.el-tag--small.el-tag--small {
+  height: 19px;
+  padding: 0 6px;
+  font-size: var(--da-font-2xs);
+}
+
+/* plain 变体：浅底 + 同色文字，比实心更克制（表格里大量使用） */
+.el-tag.el-tag.is-plain {
+  background: var(--da-surface-2);
+  border-color: var(--da-border);
+  color: var(--da-text-muted);
+}
+
+.el-tag--success.el-tag--success.is-plain {
+  background: var(--da-success-soft);
+  border-color: var(--el-color-success-light-7);
+  color: var(--el-color-success-dark-2);
+}
+
+.el-tag--warning.el-tag--warning.is-plain {
+  background: var(--da-warning-soft);
+  border-color: var(--el-color-warning-light-7);
+  color: var(--el-color-warning-dark-2);
+}
+
+.el-tag--danger.el-tag--danger.is-plain {
+  background: var(--da-danger-soft);
+  border-color: var(--el-color-danger-light-7);
+  color: var(--el-color-danger-dark-2);
+}
+
+.el-tag--info.el-tag--info.is-plain {
+  background: var(--da-surface-2);
+  border-color: var(--da-border);
+  color: var(--da-text-muted);
+}
+
+/* ── 5.8 提示（alert / message / notification） ─────────────────── */
+.el-alert.el-alert {
+  --el-alert-padding: 9px 13px;
+  border-radius: var(--da-radius);
+  border: 1px solid var(--da-border);
+  align-items: flex-start;
+  padding: 9px 13px;
+}
+
+.el-alert .el-alert__title {
+  font-size: var(--da-font-base);
+  font-weight: var(--da-weight-semibold);
+  line-height: 1.5;
+}
+
+.el-alert .el-alert__description {
+  margin: 2px 0 0;
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
+}
+
+.el-alert--error.el-alert--error.is-light {
+  border-color: var(--el-color-danger-light-7);
+  background: var(--da-danger-soft);
+}
+
+.el-alert--warning.el-alert--warning.is-light {
+  border-color: var(--el-color-warning-light-7);
+  background: var(--da-warning-soft);
+}
+
+.el-alert--success.el-alert--success.is-light {
+  border-color: var(--el-color-success-light-7);
+  background: var(--da-success-soft);
+}
+
+.el-alert--info.el-alert--info.is-light {
+  border-color: var(--da-border);
+  background: var(--da-surface-2);
+}
+
+.el-message.el-message {
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  box-shadow: var(--da-shadow-md);
+  padding: 9px 14px;
+  background: var(--da-surface);
+  min-width: 0;
+}
+
+.el-message .el-message__content {
+  font-size: var(--da-font-base);
+  color: var(--da-text);
+}
+
+.el-notification {
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-lg);
+  box-shadow: var(--da-shadow-lg);
+}
+
+/* ── 5.9 其他小件 ───────────────────────────────────────────────── */
+.el-descriptions.el-descriptions {
+  --el-descriptions-item-bordered-label-background: var(--da-surface-2);
+  font-size: var(--da-font-sm);
+}
+
+.el-descriptions__label {
+  color: var(--da-text-muted);
+  font-weight: var(--da-weight-medium);
+}
+
+.el-descriptions__cell {
+  border-color: var(--da-border);
+}
+
+.el-progress.el-progress .el-progress-bar__outer {
+  background: var(--da-surface-3);
+  border-radius: var(--da-radius-pill);
+}
+
+.el-progress.el-progress .el-progress-bar__inner {
+  border-radius: var(--da-radius-pill);
+  background: var(--da-accent);
+}
+
+.el-progress .el-progress__text {
+  font-size: var(--da-font-sm) !important;
+  color: var(--da-text-muted);
+}
+
+.el-divider.el-divider {
+  border-color: var(--da-border);
+  margin: var(--da-space-3) 0;
+}
+
+.el-skeleton {
+  --el-skeleton-color: var(--da-surface-3);
+  --el-skeleton-to-color: var(--da-surface-2);
+}
+
+.el-loading-mask {
+  background-color: var(--el-mask-color);
+  backdrop-filter: blur(1px);
+}
+
+.el-loading-spinner .path {
+  stroke: var(--da-accent-ink);
+}
+
+.el-popper.is-light,
+.el-popper.is-pure {
+  border-color: var(--da-border);
+  border-radius: var(--da-radius);
+  box-shadow: var(--da-shadow-md);
+}
+
+.el-popper.is-dark {
+  background: var(--da-cta-bg);
+  color: var(--da-cta-fg);
+  border: 1px solid var(--da-cta-bg);
+  border-radius: var(--da-radius-sm);
+  font-size: var(--da-font-sm);
+}
+
+.el-select-dropdown__item.is-selected {
+  color: var(--da-accent-ink);
+  font-weight: var(--da-weight-semibold);
+}
+
+.el-select-dropdown__item.is-hovering {
+  background: var(--da-surface-2);
+}
+
+.el-dropdown-menu {
+  padding: 4px;
+}
+
+.el-dropdown-menu__item {
+  border-radius: var(--da-radius-sm);
+  font-size: var(--da-font-base);
+  line-height: 28px;
+  padding: 0 10px;
+}
+
+.el-dropdown-menu__item:not(.is-disabled):focus {
+  background: var(--da-surface-2);
+  color: var(--da-text-strong);
+}
+
+.el-date-editor .el-input__wrapper {
+  box-shadow: 0 0 0 1px var(--da-border) inset;
+}
+
+.el-date-table td.current:not(.disabled) .el-date-table-cell__text {
+  background: var(--da-accent-ink);
+}
+
+.el-date-table td.today .el-date-table-cell__text {
+  color: var(--da-accent-ink);
+  font-weight: var(--da-weight-semibold);
+}
+
+.el-empty {
+  --el-empty-padding: 24px 0;
+}
+
+.el-empty__description p {
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+}
+
+.el-collapse {
+  border-color: var(--da-border);
+}
+
+.el-collapse-item__header {
+  font-size: var(--da-font-base);
+  font-weight: var(--da-weight-medium);
+  color: var(--da-text-strong);
+  border-bottom-color: var(--da-border);
+  background: transparent;
+}
+
+.el-collapse-item__wrap {
+  border-bottom-color: var(--da-border);
+  background: transparent;
+}
+
+.el-collapse-item__content {
+  font-size: var(--da-font-sm);
+  color: var(--da-text);
+  padding-bottom: var(--da-space-3);
+}
+
+.el-timeline-item__node {
+  background: var(--da-accent);
+}
+
+.el-timeline-item__tail {
+  border-left-color: var(--da-border);
+}
+
+/* 代码块 / DDL / 日志：深色纸面，与整体暖白形成「工具区」对比 */
+.el-scrollbar__thumb {
+  background-color: var(--da-border-strong);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+ * §6 密度与视口治理
+ * ═══════════════════════════════════════════════════════════════════════ */
+/*
+ * size="small" 的 EP 默认是 12px 字号 + 23px 固定行高 + 4px 上下内边距（≈31px 行）。
+ * 这里把行高交给 font-size/line-height 决定，行高约 30px，一屏多出 2~3 行，
+ * 同时保持正文 12px、行高 1.5（不为密度牺牲可读性）。
  *
+ * 选择器全部写成「双类」形式（0,3,0/0,4,0）。
  * 教训（真机实测发现）：EP 的表格样式既在 index.css、也在懒加载 chunk（el-table-column-*.css）里，
  * 运行时会**后注入**。只写 `.el-table--small .el-table__cell`(0,2,0) 与 EP 同优先级，
  * 于是被 EP 的 4px 内边距与 23px 固定行高覆盖——密度改造在打包产物里等于没做（开发态顺序不同，看不出来）。
@@ -184,7 +1905,7 @@ textarea:focus-visible,
 }
 
 .el-table.el-table--small th.el-table__cell .cell {
-  font-weight: 600;
+  font-weight: var(--da-weight-semibold);
 }
 
 /* 表头不要随滚动消失：EP 的表头与表体本来就是两个元素，只要表体滚动即可 */
@@ -201,21 +1922,20 @@ textarea:focus-visible,
  *
  * 改之后：dialog 变成纵向 flex 容器并被 max-height 卡在视口内 —— 标题与底部按钮固定，
  * 只有 body 滚动。这是纯 CSS 改造，模板与用例都不动。
+ *
+ * 选择器统一带 `.el-overlay` 前缀（优先级 0,2,0 > EP 的 0,1,0）。原因有两个：
+ * 1. EP 把 `--el-dialog-margin-top: 15vh` 定义在 `.el-dialog` 自身，元素级自定义属性比 `:root`
+ *    更「近」——只在 `:root` 里改不会生效，15vh + 88vh 会超出视口 3vh，等于没改；
+ * 2. 打包后 EP 的 el-dialog 样式会同时出现在 index.css 和懒加载 chunk 里，
+ *    运行时注入顺序不可控；只靠「base.css 最后引入」的顺序假设，会在某个 chunk 后加载时失效。
+ *
+ * `ElOverlay` 在 EP 里是恒定渲染的（`modal` 只控制遮罩层显隐），所以这个前缀始终能命中。
  */
 :root {
   /* 没有传 top 的弹窗用这个上边距；传了 top 的由 EP 写内联 margin-top，优先级更高 */
   --da-dialog-margin-top: 6vh;
 }
 
-/*
- * 选择器统一带 `.el-overlay` 前缀（优先级 0,2,0 > EP 的 0,1,0）。原因有两个：
- * 1. EP 把 `--el-dialog-margin-top: 15vh` 定义在 `.el-dialog` 自身，元素级自定义属性比 `:root`
- *    更「近」——只在 `:root` 里改不会生效，15vh + 88vh 会超出视口 3vh，等于没改；
- * 2. 打包后 EP 的 el-dialog 样式会同时出现在 index.css 和懒加载 chunk（如 metadata-*.css）里，
- *    运行时注入顺序不可控；只靠「base.css 最后引入」的顺序假设，会在某个 chunk 后加载时失效。
- *
- * `ElOverlay` 在 EP 里是恒定渲染的（`modal` 只控制遮罩层显隐），所以这个前缀始终能命中。
- */
 .el-overlay .el-dialog {
   --el-dialog-margin-top: var(--da-dialog-margin-top);
   display: flex;
@@ -240,121 +1960,28 @@ textarea:focus-visible,
 
 /* 弹窗里常见「一张主表 + 一段说明」的堆叠，说明文字统一次要色，不再各自写死 */
 .el-dialog .el-table {
-  --el-table-header-bg-color: var(--el-fill-color-lighter);
+  --el-table-header-bg-color: var(--da-surface-2);
 }
 
+/* ═══════════════════════════════════════════════════════════════════════
+ * §7 动效与可达性
+ * ═══════════════════════════════════════════════════════════════════════ */
 /*
- * ───────────────────────── 布局工具类 ─────────────────────────
- *
- * `.da-fill`：让页面吃满视口高度，内部表格自己滚（页面不再出现第二条滚动条）。
- * 规则刻意写成「表格按内容高、最多吃满剩余空间」：
- * 只有 1 条数据时不会把表格撑成 800px 的空壳，行多了才在表体内滚动。
+ * 用户开了「减少动态效果」时，把动画与过渡全部收敛到 0——包括下面这些
+ * 我们自己加的脉冲。这不是可选项：连续盯 8 小时界面的运维最需要它。
  */
-.da-fill {
-  display: flex;
-  flex-direction: column;
-  gap: var(--da-gap-block);
-  height: 100%;
-  min-height: 0;
-}
-
-.da-fill > .el-table {
-  flex: 0 1 auto;
-  min-height: 0;
-  max-height: 100%;
-}
-
-.da-fill > .el-table > .el-table__inner-wrapper {
-  min-height: 0;
-}
-
-.da-fill .el-table__body-wrapper {
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-
-.da-fill .el-table__empty-block {
-  min-height: 96px;
-}
-
-/* 页头：标题 + 一行说明 + 右侧操作 */
-.da-page-head {
-  display: flex;
-  flex: none;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--da-space-4);
-  flex-wrap: wrap;
-}
-
-.da-page-head h2 {
-  margin: 0;
-  font-size: var(--da-font-lg);
-  font-weight: 600;
-  line-height: 1.35;
-  color: var(--da-text-strong);
-}
-
-.da-page-sub {
-  margin: 2px 0 0;
-  max-width: 110ch;
-  font-size: var(--da-font-sm);
-  line-height: var(--da-line);
-  color: var(--da-text-muted);
-}
-
-.da-page-actions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: var(--da-space-2);
-}
-
-/* 计数/状态胶囊：把「共 N 条」这类旁路信息塞进标题行，不另占一行 */
-.da-count {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--da-space-1);
-  padding: 1px var(--da-space-2);
-  border-radius: 999px;
-  background: var(--el-fill-color-light);
-  color: var(--da-text-muted);
-  font-size: var(--da-font-sm);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.da-mono {
-  font-family: var(--da-font-mono);
-  font-size: var(--da-font-sm);
-}
-
-/*
- * 「自动刷新中」行内提示（V0.4）。
- *
- * 放在全局而不是各组件 scoped 里：运行记录、补数、核对三个弹窗都要用，
- * 三份拷贝迟早会漂移成三种颜色。刻意做得比按钮更弱——它只是状态说明，不是可点的东西。
- */
-.auto-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--da-text-muted);
-  font-size: var(--da-font-sm);
-  white-space: nowrap;
-}
-
-.auto-hint::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--el-color-success);
-  animation: da-auto-pulse 2s ease-in-out infinite;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .auto-hint::before {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .auto-hint::before,
+  .da-dot--live::after {
     animation: none;
   }
 }
@@ -364,7 +1991,46 @@ textarea:focus-visible,
   50% { opacity: 0.35; }
 }
 
-/* 数字列对齐：表格里的数字用等宽数字，纵向比对不会跳列 */
-.da-num {
-  font-variant-numeric: tabular-nums;
+@keyframes da-ping {
+  0% { transform: scale(1); opacity: 0.55; }
+  70%, 100% { transform: scale(2.4); opacity: 0; }
+}
+
+@keyframes da-fade-up {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* 页面切换：极轻微的淡入上移（160ms），让「换页」有落点但不拖沓 */
+.da-enter {
+  animation: da-fade-up var(--da-dur-slow) var(--da-ease-out) both;
+}
+
+/* 行级「刚刚变了」高亮（V0.4 任务列表）：琥珀左刻度 + 浅底，2 秒后由 JS 移除 */
+.el-table .row-changed > td.el-table__cell {
+  animation: da-row-flash 2s var(--da-ease) both;
+}
+
+@keyframes da-row-flash {
+  0% { background: var(--da-accent-soft); box-shadow: inset 2px 0 0 var(--da-accent); }
+  60% { background: var(--da-accent-soft); box-shadow: inset 2px 0 0 var(--da-accent); }
+  100% { background: transparent; box-shadow: inset 2px 0 0 transparent; }
+}
+
+/* 打印：只保留内容，去掉导航/工具条阴影 */
+@media print {
+  .app-header,
+  .app-footer,
+  .da-page-actions {
+    display: none !important;
+  }
+
+  body {
+    background: #fff;
+  }
+
+  .da-panel,
+  .el-card {
+    box-shadow: none !important;
+  }
 }

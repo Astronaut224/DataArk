@@ -62,7 +62,15 @@ onMounted(async () => {
 <template>
   <section class="sso-landing" data-test="sso-landing">
     <div class="sso-card">
-      <span class="brand-mark">DA</span>
+      <!--
+        品牌托盘与页头、登录页同一个处理：图标是石墨+琥珀的深色图形，
+        直接压在背景上会在暗色模式糊掉，加一层暖白托盘后两种主题都成立。
+      -->
+      <span class="brand-tile" aria-hidden="true">
+        <img src="/brand/dataark-mark.png" alt="" width="44" height="44" decoding="async" />
+      </span>
+
+      <p class="eyebrow">统一登录 · Single Sign-On</p>
       <h1>正在进入载数方舟</h1>
 
       <template v-if="error">
@@ -87,64 +95,128 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+/*
+ * 这个页面渲染在应用外壳之外（不经过 App.vue 的导航），所以底色与排版要自己给全。
+ * 视觉与登录页同源：暖白纸 + 极淡网格 + 居中一张纸卡。
+ */
 .sso-landing {
   display: grid;
   place-items: center;
-  min-height: 100vh;
-  padding: 2rem;
-  background: #f5f7fb;
+  /* 它渲染在应用外壳的内容区里（有页头与内边距），所以不能写 100vh —— 会多出一条滚动条 */
+  min-height: calc(100dvh - var(--da-header-h) - var(--da-gutter-y) * 2 - var(--da-space-4));
+  padding: var(--da-space-4);
+  background-color: var(--da-bg);
+  background-image:
+    radial-gradient(900px 380px at 78% -12%, rgba(231, 128, 26, 0.1), transparent 70%),
+    linear-gradient(var(--da-border) 1px, transparent 1px),
+    linear-gradient(90deg, var(--da-border) 1px, transparent 1px);
+  background-size: 100% 100%, 44px 44px, 44px 44px;
+  background-position: center, -1px -1px, -1px -1px;
+  color: var(--da-text);
 }
 
 .sso-card {
   width: 100%;
-  max-width: 30rem;
-  padding: 2rem;
-  border: 1px solid #dbe7f3;
-  border-radius: 16px;
-  background: #fff;
-  box-shadow: 0 18px 50px -30px rgba(37, 99, 235, 0.45);
+  max-width: 27rem;
+  padding: var(--da-space-5);
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-xl);
+  background: var(--da-surface);
+  box-shadow: var(--da-shadow-md);
   text-align: center;
 }
 
-.brand-mark {
+.brand-tile {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 3rem;
-  height: 3rem;
-  margin-bottom: 1rem;
-  border-radius: 12px;
-  background: #2563eb;
-  color: #fff;
-  font-weight: 700;
-  letter-spacing: 0.05em;
+  width: 44px;
+  height: 44px;
+  margin-bottom: var(--da-space-3);
+  border: 1px solid var(--da-border);
+  border-radius: 11px;
+  background: var(--da-icon-tile);
+  box-shadow: var(--da-shadow-xs), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  overflow: hidden;
+}
+
+.brand-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* 眉标与全站一致：极小的全大写说明，前面一段琥珀刻度 */
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  font-size: var(--da-font-2xs);
+  font-weight: var(--da-weight-semibold);
+  letter-spacing: var(--da-tracking-eyebrow);
+  text-transform: uppercase;
+  color: var(--da-text-faint);
+}
+
+.eyebrow::before {
+  content: '';
+  width: 12px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--da-accent);
 }
 
 h1 {
-  margin: 0 0 0.75rem;
-  font-size: 1.15rem;
-  color: #0f172a;
+  margin: 0 0 var(--da-space-3);
+  font-size: var(--da-font-lg);
+  font-weight: var(--da-weight-semibold);
+  letter-spacing: var(--da-tracking-tight);
+  color: var(--da-text-strong);
 }
 
 .hint {
-  margin: 0 0 1rem;
-  color: #64748b;
-  line-height: 1.7;
-  font-size: 0.9rem;
+  margin: 0 0 var(--da-space-3);
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
 }
 
 .sso-error {
-  margin-bottom: 1rem;
+  margin-bottom: var(--da-space-3);
   text-align: left;
 }
 
+/* 失败后的出口：主按钮同款石墨实心，避免用蓝色链接破坏品牌一致性 */
 .sso-action {
-  display: inline-block;
-  padding: 0.55rem 1rem;
-  border-radius: 8px;
-  background: #2563eb;
-  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--da-control-h);
+  padding: 0 16px;
+  border-radius: var(--da-radius);
+  background: var(--da-cta-bg);
+  color: var(--da-cta-fg);
   text-decoration: none;
-  font-weight: 600;
+  font-size: var(--da-font-base);
+  font-weight: var(--da-weight-medium);
+  transition: background-color var(--da-dur-fast) var(--da-ease);
+}
+
+.sso-action:hover {
+  background: var(--da-cta-bg-hover);
+}
+
+.sso-action:focus-visible {
+  outline: 2px solid var(--da-accent-ink);
+  outline-offset: 2px;
+}
+
+html.dark .sso-landing {
+  background-image:
+    radial-gradient(900px 380px at 78% -12%, rgba(240, 160, 75, 0.12), transparent 70%),
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 100% 100%, 44px 44px, 44px 44px;
 }
 </style>

@@ -283,9 +283,12 @@ watch(taskId, () => { void load('manual') }, { immediate: true })
 
 <template>
   <section class="detail">
-    <header class="detail-head">
+    <header class="da-page-head detail-head">
       <div class="head-main">
-        <el-button link type="primary" data-test="detail-back" @click="router.push({ name: 'tasks' })">← 返回任务列表</el-button>
+        <div class="crumb-row">
+          <el-button link type="primary" class="back-link" data-test="detail-back" @click="router.push({ name: 'tasks' })">← 返回任务列表</el-button>
+        </div>
+        <p class="da-eyebrow">任务详情 · Task Detail</p>
         <div class="title-row">
           <h2>{{ task?.name ?? '任务详情' }}</h2>
           <el-tag v-if="activeRun" :type="runTags[activeRun.status as RunStatus]" size="small">
@@ -301,7 +304,7 @@ watch(taskId, () => { void load('manual') }, { immediate: true })
           {{ task.sink?.name }} ({{ task.sink?.type }}.{{ task.sink?.database }})
         </p>
       </div>
-      <div class="head-actions">
+      <div class="da-page-actions head-actions">
         <LiveBadge
           :last-updated-at="lastUpdatedAt"
           :interval-ms="refreshIntervalMs"
@@ -341,7 +344,12 @@ watch(taskId, () => { void load('manual') }, { immediate: true })
 
     <el-tabs v-model="activeTab" class="detail-tabs" data-test="detail-tabs">
       <el-tab-pane name="overview" label="任务概览">
-        <div v-if="task" class="overview-grid">
+        <div v-if="task" class="da-panel section-panel">
+          <div class="da-panel__head">
+            <span class="da-panel__title">任务配置</span>
+            <span class="da-panel__hint">当前版本 v{{ task.currentVersion }} 的只读快照</span>
+          </div>
+          <div class="overview-grid da-panel__body">
           <div class="fact"><span class="fact-label">源数据源</span><span>{{ task.source?.name }} · {{ task.source?.database }}</span></div>
           <div class="fact"><span class="fact-label">目标数据源</span><span>{{ task.sink?.name }} · {{ task.sink?.database }}</span></div>
           <div class="fact"><span class="fact-label">表 / 字段</span><span>{{ tableSummary(task) }}</span></div>
@@ -350,9 +358,10 @@ watch(taskId, () => { void load('manual') }, { immediate: true })
           <div class="fact"><span class="fact-label">建表策略</span><span>{{ task.schemaChangeBehavior }}</span></div>
           <div class="fact"><span class="fact-label">server-id</span><span>{{ task.serverId || '自动分配' }}</span></div>
           <div class="fact"><span class="fact-label">sequence 列</span><span>{{ task.sequenceColumn || '未配置' }}</span></div>
+          </div>
         </div>
-        <div class="ck-card" data-test="detail-checkpoints">
-          <div class="ck-head">
+        <div class="ck-card da-panel" data-test="detail-checkpoints">
+          <div class="ck-head da-panel__head">
             <h4>Checkpoint 状态</h4>
             <el-tag :type="checkpointTag.type" size="small" data-test="detail-ck-status">
               {{ checkpointTag.text }}
@@ -361,7 +370,7 @@ watch(taskId, () => { void load('manual') }, { immediate: true })
               采集于 {{ formatTime(checkpoints.collectedAt) }}（每 30 秒一轮）
             </span>
           </div>
-          <div v-if="checkpoints?.available" class="ck-grid">
+          <div v-if="checkpoints?.available" class="ck-grid da-panel__body">
             <div class="fact">
               <span class="fact-label">成功 / 失败</span>
               <span data-test="detail-ck-counts">
@@ -398,8 +407,8 @@ watch(taskId, () => { void load('manual') }, { immediate: true })
             落盘路径：<code>{{ checkpoints.externalPath }}</code>
           </p>
         </div>
-        <div class="ck-card" data-test="detail-metrics">
-          <div class="ck-head">
+        <div class="ck-card da-panel" data-test="detail-metrics">
+          <div class="ck-head da-panel__head">
             <h4>实时指标</h4>
             <el-radio-group v-model="metricsWindow" size="small" data-test="detail-metrics-window" @change="onWindowChange">
               <el-radio-button value="1h">1 小时</el-radio-button>
@@ -408,7 +417,7 @@ watch(taskId, () => { void load('manual') }, { immediate: true })
             </el-radio-group>
             <span v-if="!metrics?.available" class="ck-at">窗口内没有采样，说明这段时间任务没在跑</span>
           </div>
-          <div v-if="metrics?.available" class="ck-grid">
+          <div v-if="metrics?.available" class="ck-grid da-panel__body">
             <div class="fact">
               <span class="fact-label">处理量（{{ WINDOW_LABEL[metrics.window] ?? metrics.window }}）</span>
               <span data-test="detail-metrics-rows">{{ formatRows(metrics.processedRows) }} 行</span>
@@ -557,6 +566,12 @@ watch(taskId, () => { void load('manual') }, { immediate: true })
 </template>
 
 <style scoped>
+/*
+ * 详情页 = 页头 + 五个页签。视觉上只做两件事：
+ * 1. 把「任务配置 / Checkpoint / 实时指标」统一成同一种面板骨架（标题条 + 发丝线 + body），
+ *    原来前两者是裸网格、后者是自绘卡片，读起来像三个不同版本的页面拼在一起；
+ * 2. 页签内的表格套上面板外框，避免白表格直接铺在暖白底上。
+ */
 .detail {
   display: flex;
   flex-direction: column;
@@ -564,15 +579,24 @@ watch(taskId, () => { void load('manual') }, { immediate: true })
 }
 
 .detail-head {
-  display: flex;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--da-space-4);
-  flex-wrap: wrap;
 }
 
 .head-main {
   min-width: 0;
+}
+
+.crumb-row {
+  display: flex;
+  align-items: center;
+  margin-bottom: 2px;
+}
+
+/* 返回链接：高度交给内容，避免把面包屑行撑成一行按钮 */
+.back-link {
+  height: auto;
+  padding: 0;
+  font-size: var(--da-font-sm);
 }
 
 .title-row {
@@ -584,37 +608,56 @@ watch(taskId, () => { void load('manual') }, { immediate: true })
 
 .title-row h2 {
   margin: 0;
-  font-size: var(--da-font-lg);
+  font-size: var(--da-font-xl);
+  font-weight: var(--da-weight-semibold);
+  line-height: var(--da-line-tight);
+  letter-spacing: var(--da-tracking-tight);
   color: var(--da-text-strong);
 }
 
+/* 链路用等宽字体：库名与数据源名是标识符，等宽下更易比对 */
 .chain {
-  margin: 2px 0 0;
+  margin: 5px 0 0;
   color: var(--da-text-muted);
+  font-family: var(--da-font-mono);
   font-size: var(--da-font-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .arrow {
-  margin: 0 4px;
+  margin: 0 6px;
+  color: var(--da-text-faint);
 }
 
 .head-actions {
-  display: flex;
-  gap: var(--da-space-2);
-  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
+/* ── 面板 ─────────────────────────────────────────────────────── */
+.section-panel {
+  margin-bottom: var(--da-space-3);
+}
+
+/* 事实网格：两列到四列自适应；每格自带标签与值，靠间距分组 */
 .overview-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: var(--da-space-2) var(--da-space-3);
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: var(--da-space-3) var(--da-space-4);
 }
 
 .fact {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  min-width: 0;
   font-size: var(--da-font-base);
+  color: var(--da-text-strong);
+}
+
+.fact > span:last-child {
+  overflow-wrap: anywhere;
 }
 
 .fact-label {
@@ -626,30 +669,30 @@ watch(taskId, () => { void load('manual') }, { immediate: true })
   margin: var(--da-space-3) 0 0;
   color: var(--da-text-muted);
   font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
 }
 
-/* Checkpoint 状态卡（V0.3.1）：与上面的「任务概览」用同一种 fact 网格，视觉一致。
-   注意：本项目只定义了 --da-surface / --da-border / --da-font-{sm,base,lg,mono}，
-   没有 --da-surface-2 和 --da-radius-*；写了不存在的变量会静默失效（卡片变透明、圆角变 0），
-   实测就是这么"看起来像浮在页面上"的。 */
+/*
+ * Checkpoint / 指标面板：与「任务配置」同一骨架。
+ * 历史教训（V0.3.1）：这里曾引用过不存在的 CSS 变量（--da-surface-2 / --da-radius-md），
+ * 变量不存在是**静默失效**——卡片变透明、圆角变 0，只能靠计算样式才看得出来。
+ * 所以本文件只用 base.css 里确实定义过的 token。
+ */
 .ck-card {
-  margin-top: var(--da-space-4);
-  padding: var(--da-space-3);
-  border: 1px solid var(--da-border);
-  border-radius: 8px;
-  background: var(--da-surface);
+  margin-top: var(--da-space-3);
+  padding: 0;
+  overflow: hidden;
 }
 
 .ck-head {
-  display: flex;
-  align-items: center;
   gap: var(--da-space-2);
-  flex-wrap: wrap;
 }
 
 .ck-head h4 {
   margin: 0;
   font-size: var(--da-font-base);
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
 }
 
 .ck-at {
@@ -657,16 +700,23 @@ watch(taskId, () => { void load('manual') }, { immediate: true })
   font-size: var(--da-font-sm);
 }
 
+/* 头部最后一个元信息推到右端（采集时间/口径说明天然属于右对齐） */
+.ck-head .ck-at:last-child {
+  margin-left: auto;
+}
+
 .ck-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: var(--da-space-2);
-  margin-top: var(--da-space-3);
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: var(--da-space-3) var(--da-space-4);
+  margin-top: 0;
 }
 
 .ck-path {
-  margin: var(--da-space-3) 0 0;
+  margin: 0;
+  padding: 0 var(--da-space-4) var(--da-space-4);
   font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
   color: var(--da-text-muted);
   word-break: break-all;
 }
@@ -678,7 +728,23 @@ watch(taskId, () => { void load('manual') }, { immediate: true })
 }
 
 .ck-path code {
+  padding: 1px 4px;
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-xs);
+  background: var(--da-surface-2);
   font-family: var(--da-font-mono, monospace);
+  font-size: var(--da-font-2xs);
+}
+
+/* 卡片里那段「还没采集到…」的空态也要有内边距，否则贴着边框 */
+.ck-card > .hint {
+  margin: 0;
+  padding: var(--da-space-4);
+}
+
+/* ── 页签 ─────────────────────────────────────────────────────── */
+.detail-tabs {
+  min-width: 0;
 }
 
 .tab-toolbar {
@@ -686,6 +752,16 @@ watch(taskId, () => { void load('manual') }, { immediate: true })
   align-items: center;
   gap: var(--da-space-2);
   margin-bottom: var(--da-space-2);
+  flex-wrap: wrap;
+}
+
+/* 页签里的表格统一套外框：白表格直接落在暖白底上看不出边界 */
+.detail-tabs :deep(.el-table) {
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-lg);
+  background: var(--da-surface);
+  box-shadow: var(--da-shadow-xs);
+  overflow: hidden;
 }
 
 .reason {

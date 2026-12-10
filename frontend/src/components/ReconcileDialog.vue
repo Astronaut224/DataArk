@@ -463,71 +463,78 @@ async function onKindChange(kind: ReconcileKind | '') {
     data-test="reconcile-dialog"
   >
     <el-form label-width="96px" class="reconcile-form">
-      <el-form-item label="核对表" required>
-        <el-select v-model="form.tableName" data-test="reconcile-table">
-          <el-option v-for="item in tableOptions" :key="item.value" :label="item.label" :value="item.value" />
-        </el-select>
-        <span class="hint">目标列：{{ currentSinkColumns.join('、') || '-' }}</span>
-      </el-form-item>
-      <el-form-item label="组合键" required>
-        <el-input
-          v-model="keyColumnsText"
-          placeholder="目标列名，多个用逗号分隔，如 id 或 tenant_id,id"
-          style="width: 320px"
-          data-test="reconcile-keys"
-        />
-        <span class="hint">必须是目标列名，且在下面的比对列里</span>
-      </el-form-item>
-      <el-form-item label="分片方式">
-        <el-radio-group v-model="form.rangeMode" data-test="reconcile-range-mode">
-          <el-radio-button label="KEY">主键区间</el-radio-button>
-          <el-radio-button label="TIME">时间区间</el-radio-button>
-        </el-radio-group>
-        <span class="hint">多分片时决定按什么切表；单片核对不需要范围</span>
-      </el-form-item>
+      <!--
+        参数区分成三组网格：表/键（各需要一个宽控件）→ 范围（三个输入 + 探测按钮）→ 切分参数。
+        原来 6 个 form-item 一路竖排，右半边永远空着，结果区被推到需要滚动的位置。
+      -->
+      <div class="form-grid form-grid--two">
+        <el-form-item label="核对表" required>
+          <el-select v-model="form.tableName" data-test="reconcile-table">
+            <el-option v-for="item in tableOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+          <span class="hint">目标列：{{ currentSinkColumns.join('、') || '-' }}</span>
+        </el-form-item>
+        <el-form-item label="组合键" required>
+          <el-input
+            v-model="keyColumnsText"
+            placeholder="目标列名，多个用逗号分隔，如 id 或 tenant_id,id"
+            data-test="reconcile-keys"
+          />
+          <span class="hint">必须是目标列名，且在下面的比对列里</span>
+        </el-form-item>
+      </div>
+
       <el-form-item label="范围（可选）">
-        <el-input
-          v-model="form.rangeColumn"
-          :placeholder="(form.rangeMode ?? 'KEY') === 'KEY' ? '整数列，如 id' : '时间列，如 create_date'"
-          style="width: 160px"
-          data-test="reconcile-range-column"
-        />
-        <el-input
-          v-model="form.rangeStart"
-          :placeholder="(form.rangeMode ?? 'KEY') === 'KEY' ? '起（含），整数' : '起（含），如 2026-01-01T00:00:00'"
-          style="width: 190px; margin-left: 8px"
-          data-test="reconcile-range-start"
-        />
-        <el-input
-          v-model="form.rangeEnd"
-          :placeholder="(form.rangeMode ?? 'KEY') === 'KEY' ? '止（不含），整数' : '止（不含），如 2026-02-01T00:00:00'"
-          style="width: 190px; margin-left: 8px"
-          data-test="reconcile-range-end"
-        />
-        <el-button
-          size="small"
-          :loading="boundsChecking"
-          data-test="reconcile-probe"
-          style="margin-left: 8px"
-          @click="onProbeBounds"
-        >探测边界</el-button>
+        <div class="range-row">
+          <el-input
+            v-model="form.rangeColumn"
+            :placeholder="(form.rangeMode ?? 'KEY') === 'KEY' ? '整数列，如 id' : '时间列，如 create_date'"
+            data-test="reconcile-range-column"
+          />
+          <el-input
+            v-model="form.rangeStart"
+            :placeholder="(form.rangeMode ?? 'KEY') === 'KEY' ? '起（含），整数' : '起（含），如 2026-01-01T00:00:00'"
+            data-test="reconcile-range-start"
+          />
+          <el-input
+            v-model="form.rangeEnd"
+            :placeholder="(form.rangeMode ?? 'KEY') === 'KEY' ? '止（不含），整数' : '止（不含），如 2026-02-01T00:00:00'"
+            data-test="reconcile-range-end"
+          />
+          <el-button
+            size="small"
+            :loading="boundsChecking"
+            data-test="reconcile-probe"
+            @click="onProbeBounds"
+          >探测边界</el-button>
+        </div>
         <span class="hint">
           {{ (form.rangeMode ?? 'KEY') === 'KEY'
             ? '整数列，左闭右开；起止都留空时平台按两侧极值自动推导'
             : '时间列用 ISO 格式，左闭右开；时间区间必须显式填起止' }}
         </span>
       </el-form-item>
-      <el-form-item label="扫描上限">
-        <el-input-number v-model="form.maxKeys" :min="1" :max="500000" :step="10000" data-test="reconcile-max-keys" />
-        <span class="hint">超过上限会标记「未完整核对」，不会假装通过</span>
-      </el-form-item>
-      <el-form-item label="分片数">
-        <el-input-number v-model="form.shards" :min="1" :max="64" data-test="reconcile-shards" />
-        <span class="hint">
-          大表按范围列切成 N 片执行，容量 = 分片数 × 扫描上限；片间可续跑。
-          <strong v-if="shardsNeedsRange">分片 &gt; 1 时必须填上面的「范围列」。</strong>
-        </span>
-      </el-form-item>
+
+      <div class="form-grid form-grid--three">
+        <el-form-item label="分片方式">
+          <el-radio-group v-model="form.rangeMode" data-test="reconcile-range-mode">
+            <el-radio-button label="KEY">主键区间</el-radio-button>
+            <el-radio-button label="TIME">时间区间</el-radio-button>
+          </el-radio-group>
+          <span class="hint">多分片时决定按什么切表；单片核对不需要范围</span>
+        </el-form-item>
+        <el-form-item label="扫描上限">
+          <el-input-number v-model="form.maxKeys" :min="1" :max="500000" :step="10000" data-test="reconcile-max-keys" />
+          <span class="hint">超过上限会标记「未完整核对」，不会假装通过</span>
+        </el-form-item>
+        <el-form-item label="分片数">
+          <el-input-number v-model="form.shards" :min="1" :max="64" data-test="reconcile-shards" />
+          <span class="hint">
+            大表按范围列切成 N 片执行，容量 = 分片数 × 扫描上限；片间可续跑。
+            <strong v-if="shardsNeedsRange">分片 &gt; 1 时必须填上面的「范围列」。</strong>
+          </span>
+        </el-form-item>
+      </div>
     </el-form>
 
     <div class="actions">
@@ -535,7 +542,7 @@ async function onKindChange(kind: ReconcileKind | '') {
         创建并核对
       </el-button>
       <el-button :loading="loading" data-test="reconcile-refresh" @click="load">刷新列表</el-button>
-      <span v-if="jobs.length" class="hint">历史核对记录 {{ jobs.length }} 次</span>
+      <span v-if="jobs.length" class="hint inline">历史核对记录 {{ jobs.length }} 次</span>
     </div>
 
     <div v-if="current" class="result" data-test="reconcile-result">
@@ -617,18 +624,27 @@ async function onKindChange(kind: ReconcileKind | '') {
         data-test="reconcile-message"
       />
 
+      <!--
+        四类差异做成同高的计数卡：缺失键 / 多余键 / 字段差异 / 合计。
+        之前是三块只有数字的浅色块，合计值（摘要里的 total）算了却没显示，
+        用户得自己把三数加起来才知道这次核对严不严重。
+      -->
       <div class="counts">
-        <div class="count-card" :class="{ bad: current.missingKeys > 0 }">
-          <span class="count-label">缺失键</span>
-          <span class="count-value" data-test="count-missing">{{ current.missingKeys }}</span>
+        <div class="diff-card" :class="{ 'is-bad': current.missingKeys > 0 }">
+          <span class="diff-card__label">缺失键</span>
+          <span class="diff-card__value" data-test="count-missing">{{ current.missingKeys }}</span>
         </div>
-        <div class="count-card" :class="{ bad: current.extraKeys > 0 }">
-          <span class="count-label">多余键</span>
-          <span class="count-value" data-test="count-extra">{{ current.extraKeys }}</span>
+        <div class="diff-card" :class="{ 'is-bad': current.extraKeys > 0 }">
+          <span class="diff-card__label">多余键</span>
+          <span class="diff-card__value" data-test="count-extra">{{ current.extraKeys }}</span>
         </div>
-        <div class="count-card" :class="{ bad: current.fieldDiffs > 0 }">
-          <span class="count-label">字段差异</span>
-          <span class="count-value" data-test="count-field">{{ current.fieldDiffs }}</span>
+        <div class="diff-card" :class="{ 'is-bad': current.fieldDiffs > 0 }">
+          <span class="diff-card__label">字段差异</span>
+          <span class="diff-card__value" data-test="count-field">{{ current.fieldDiffs }}</span>
+        </div>
+        <div class="diff-card diff-card--total">
+          <span class="diff-card__label">合计</span>
+          <span class="diff-card__value">{{ diffSummary?.total ?? 0 }}</span>
         </div>
       </div>
 
@@ -653,89 +669,115 @@ async function onKindChange(kind: ReconcileKind | '') {
         />
       </div>
       <div v-else-if="schemaDiffs.length" class="schema-block" data-test="reconcile-schema-diffs">
-        <div class="schema-head">
-          <strong>表结构差异 {{ schemaDiffs.length }} 项</strong>
-          <span class="hint">
+        <div class="subpanel">
+          <div class="subpanel__head">
+            <span class="subpanel__title">表结构差异</span>
+            <span class="da-count">{{ schemaDiffs.length }}</span>
             <el-tag v-if="current.schemaErrors" type="danger" size="small" effect="plain">
               {{ current.schemaErrors }} 项不兼容
             </el-tag>
             <el-tag v-if="current.schemaWarnings" type="warning" size="small" effect="plain">
               {{ current.schemaWarnings }} 项容量收窄
             </el-tag>
-          </span>
+            <span class="da-grow" />
+            <span class="subpanel__hint">结构问题与数据差异要改的地方不同，分开展示</span>
+          </div>
+          <el-table :data="schemaDiffs" size="small" max-height="200" class="subpanel__table" data-test="reconcile-schema-table">
+            <el-table-column label="级别" width="90">
+              <template #default="{ row }">
+                <el-tag :type="row.severity === 'ERROR' ? 'danger' : 'warning'" size="small" effect="plain">
+                  {{ row.severity === 'ERROR' ? '不兼容' : '收窄' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="columnName" label="列" width="140" />
+            <el-table-column label="源类型" min-width="130">
+              <template #default="{ row }"><span class="mono">{{ row.sourceType || '—' }}</span></template>
+            </el-table-column>
+            <el-table-column label="目标类型" min-width="130">
+              <template #default="{ row }"><span class="mono">{{ row.sinkType || '—' }}</span></template>
+            </el-table-column>
+            <el-table-column prop="message" label="说明" min-width="260" show-overflow-tooltip />
+          </el-table>
         </div>
-        <el-table :data="schemaDiffs" size="small" max-height="200" data-test="reconcile-schema-table">
-          <el-table-column label="级别" width="90">
+      </div>
+
+      <!-- 差异明细：筛选、导出与计数都在同一个表头里，避免"筛选器在上面、表在下面"两处找 -->
+      <div class="subpanel diff-panel">
+        <div class="subpanel__head">
+          <span class="subpanel__title">差异样本</span>
+          <span class="da-count">{{ diffs.length }}</span>
+          <el-radio-group
+            :model-value="activeKind"
+            class="kind-filter"
+            data-test="reconcile-kind"
+            @update:model-value="onKindChange"
+          >
+            <el-radio-button label="">全部</el-radio-button>
+            <el-radio-button label="MISSING">缺失键</el-radio-button>
+            <el-radio-button label="EXTRA">多余键</el-radio-button>
+            <el-radio-button label="FIELD">字段差异</el-radio-button>
+          </el-radio-group>
+          <span class="subpanel__hint">样本最多 {{ current.sampleLimit }} 条；计数是完整统计</span>
+          <span class="da-grow" />
+          <el-button
+            size="small"
+            :loading="exporting"
+            data-test="reconcile-export-extra"
+            @click="onExportExtraCsv"
+          >导出多余键 CSV</el-button>
+        </div>
+
+        <el-table :data="diffs" size="small" max-height="260" class="subpanel__table" data-test="reconcile-diffs">
+          <el-table-column label="类型" width="200">
             <template #default="{ row }">
-              <el-tag :type="row.severity === 'ERROR' ? 'danger' : 'warning'" size="small" effect="plain">
-                {{ row.severity === 'ERROR' ? '不兼容' : '收窄' }}
-              </el-tag>
+              {{ RECONCILE_KIND_LABEL[row.kind as keyof typeof RECONCILE_KIND_LABEL] }}
             </template>
           </el-table-column>
-          <el-table-column prop="columnName" label="列" width="140" />
-          <el-table-column label="源类型" min-width="130">
-            <template #default="{ row }"><span class="mono">{{ row.sourceType || '—' }}</span></template>
+          <el-table-column label="键" width="200">
+            <template #default="{ row }"><span class="mono">{{ row.keyValue }}</span></template>
           </el-table-column>
-          <el-table-column label="目标类型" min-width="130">
-            <template #default="{ row }"><span class="mono">{{ row.sinkType || '—' }}</span></template>
+          <el-table-column label="列" width="130">
+            <template #default="{ row }">{{ row.columnName || '-' }}</template>
           </el-table-column>
-          <el-table-column prop="message" label="说明" min-width="260" show-overflow-tooltip />
+          <el-table-column label="源端" min-width="140">
+            <template #default="{ row }"><span class="mono">{{ row.sourceValue ?? '-' }}</span></template>
+          </el-table-column>
+          <el-table-column label="目标端" min-width="140">
+            <template #default="{ row }"><span class="mono">{{ row.sinkValue ?? '-' }}</span></template>
+          </el-table-column>
         </el-table>
       </div>
 
-      <div class="diff-filters">
-        <el-radio-group :model-value="activeKind" data-test="reconcile-kind" @update:model-value="onKindChange">
-          <el-radio-button label="">全部</el-radio-button>
-          <el-radio-button label="MISSING">缺失键</el-radio-button>
-          <el-radio-button label="EXTRA">多余键</el-radio-button>
-          <el-radio-button label="FIELD">字段差异</el-radio-button>
-        </el-radio-group>
-        <span class="hint">样本最多 {{ current.sampleLimit }} 条；计数是完整统计</span>
-        <el-button
-          size="small"
-          :loading="exporting"
-          data-test="reconcile-export-extra"
-          style="margin-left: 8px"
-          @click="onExportExtraCsv"
-        >导出多余键 CSV</el-button>
+      <!-- 历史核对：同一张表可能核过很多次，按时间倒序保留证据 -->
+      <div class="subpanel history">
+        <div class="subpanel__head">
+          <span class="subpanel__title">历史核对</span>
+          <span class="da-count">{{ jobs.length }}</span>
+          <span class="da-grow" />
+          <span class="subpanel__hint">点「查看」切回那一次的结果快照</span>
+        </div>
+        <el-table :data="jobs" size="small" max-height="160" class="subpanel__table" data-test="reconcile-history">
+          <el-table-column label="时间" width="180">
+            <template #default="{ row }">
+              <span class="mono">{{ new Date(row.createdAt).toLocaleString() }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="110">
+            <template #default="{ row }">{{ RECONCILE_STATUS_LABEL[row.status as keyof typeof RECONCILE_STATUS_LABEL] }}</template>
+          </el-table-column>
+          <el-table-column label="缺失/多余/字段" width="160">
+            <template #default="{ row }">
+              <span class="da-num">{{ row.missingKeys }} / {{ row.extraKeys }} / {{ row.fieldDiffs }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="90">
+            <template #default="{ row }">
+              <el-button link type="primary" @click="onSelect(row)">查看</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
       </div>
-
-      <el-table :data="diffs" size="small" max-height="260" data-test="reconcile-diffs">
-        <el-table-column label="类型" width="200">
-          <template #default="{ row }">
-            {{ RECONCILE_KIND_LABEL[row.kind as keyof typeof RECONCILE_KIND_LABEL] }}
-          </template>
-        </el-table-column>
-        <el-table-column label="键" width="200">
-          <template #default="{ row }"><span class="mono">{{ row.keyValue }}</span></template>
-        </el-table-column>
-        <el-table-column label="列" width="130">
-          <template #default="{ row }">{{ row.columnName || '-' }}</template>
-        </el-table-column>
-        <el-table-column label="源端" min-width="140">
-          <template #default="{ row }"><span class="mono">{{ row.sourceValue ?? '-' }}</span></template>
-        </el-table-column>
-        <el-table-column label="目标端" min-width="140">
-          <template #default="{ row }"><span class="mono">{{ row.sinkValue ?? '-' }}</span></template>
-        </el-table-column>
-      </el-table>
-
-      <el-table :data="jobs" size="small" max-height="160" class="history" data-test="reconcile-history">
-        <el-table-column label="时间" width="180">
-          <template #default="{ row }">{{ new Date(row.createdAt).toLocaleString() }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="110">
-          <template #default="{ row }">{{ RECONCILE_STATUS_LABEL[row.status as keyof typeof RECONCILE_STATUS_LABEL] }}</template>
-        </el-table-column>
-        <el-table-column label="缺失/多余/字段" width="160">
-          <template #default="{ row }">{{ row.missingKeys }} / {{ row.extraKeys }} / {{ row.fieldDiffs }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="90">
-          <template #default="{ row }">
-            <el-button link type="primary" @click="onSelect(row)">查看</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
     </div>
 
     <template #footer>
@@ -755,87 +797,221 @@ async function onKindChange(kind: ReconcileKind | '') {
 </template>
 
 <style scoped>
-.reconcile-form :deep(.el-select) {
-  width: 260px;
+/*
+ * 参数网格：短控件按列排（比竖排省一半高度），宽控件跨满整行。
+ * 用 auto-fit + minmax 让窄屏自动降列，不必再写媒体查询。
+ */
+.form-grid {
+  display: grid;
+  gap: 0 var(--da-space-4);
 }
+
+.form-grid--two {
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+}
+
+.form-grid--three {
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+}
+
+.reconcile-form :deep(.el-form-item) {
+  margin-bottom: var(--da-space-3);
+}
+
+.reconcile-form :deep(.el-select),
+.reconcile-form :deep(.el-input) {
+  width: 100%;
+}
+
+/*
+ * 提示统一另起一行放在控件下方。
+ * 之前是 `margin-left: 12px` 跟在同一行：三个输入 + 一个按钮的那行里，
+ * 提示被挤到换行后仍然带着左缩进，看起来像从属上一个控件的一半句子。
+ */
 .hint {
-  margin-left: 12px;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  flex-basis: 100%;
+  margin-top: 3px;
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
 }
+
+.hint.inline {
+  flex-basis: auto;
+  margin-top: 0;
+}
+
+.range-row {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.range-row :deep(.el-input) {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
 .actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 8px 0 12px;
+  gap: var(--da-space-2);
+  margin: 0 0 var(--da-space-3);
 }
+
 .result-head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 8px;
+  gap: var(--da-space-2);
+  margin-bottom: var(--da-space-2);
   flex-wrap: wrap;
 }
+
 .result-text {
-  font-size: 13px;
-  color: var(--el-text-color-regular);
+  font-size: var(--da-font-sm);
+  color: var(--da-text-muted);
+  font-variant-numeric: tabular-nums;
 }
+
 .result-message {
-  margin-bottom: 10px;
+  margin-bottom: var(--da-space-2);
 }
+
+/*
+ * 计数卡：四格等宽，左侧一条语义色刻度（有差异才点亮）。
+ * 原来是三块浅灰底 + 20px 数字，读数没问题但没有"哪个是坏的"这一层信息，
+ * 也看不到合计——用户得自己把三个数加起来。
+ */
 .counts {
-  display: flex;
-  gap: 12px;
-  margin-bottom: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: var(--da-space-2);
+  margin-bottom: var(--da-space-2);
 }
-.count-card {
-  flex: 1;
-  padding: 10px 12px;
-  border-radius: 6px;
-  background: var(--el-fill-color-light);
+
+.diff-card {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
+  padding: var(--da-space-2) var(--da-space-3) var(--da-space-2) 15px;
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  background: var(--da-surface);
+  overflow: hidden;
 }
-.count-card.bad {
-  background: var(--el-color-danger-light-9);
+
+.diff-card::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--da-border-strong);
 }
-.count-label {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+
+/* 只有真出现差异的那一格才点危险色刻度：四格全红等于没重点 */
+.diff-card.is-bad {
+  border-color: var(--da-border-strong);
 }
-.count-value {
-  font-size: 20px;
-  font-weight: 600;
+
+.diff-card.is-bad::before {
+  background: var(--da-danger);
 }
+
+.diff-card--total {
+  background: var(--da-surface-2);
+}
+
+.diff-card__label {
+  font-size: var(--da-font-sm);
+  color: var(--da-text-muted);
+}
+
+.diff-card__value {
+  font-size: var(--da-font-xl);
+  font-weight: var(--da-weight-semibold);
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--da-text-strong);
+}
+
+.diff-card.is-bad .diff-card__value {
+  color: var(--da-danger);
+}
+
 .link-note {
-  margin-bottom: 10px;
+  margin-bottom: var(--da-space-2);
 }
+
 .backfill-wrap {
   display: inline-flex;
 }
+
 .schema-block {
-  margin: 12px 0;
+  margin: var(--da-space-2) 0;
 }
 
-.schema-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
+/* ── 子面板（结构差异 / 差异样本 / 历史核对共用一套壳） ───────────── */
+.subpanel {
+  margin-top: var(--da-space-2);
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  overflow: hidden;
 }
 
-.diff-filters {
+.subpanel__head {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 8px;
+  gap: var(--da-space-2);
+  padding: 5px var(--da-space-3);
+  border-bottom: 1px solid var(--da-border);
+  background: var(--da-surface-2);
+  flex-wrap: wrap;
 }
+
+.subpanel__title {
+  font-size: var(--da-font-sm);
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
+  white-space: nowrap;
+}
+
+.subpanel__hint {
+  color: var(--da-text-faint);
+  font-size: var(--da-font-2xs);
+}
+
+/* 子面板里的表格不再自带外框，否则边框会叠成双线 */
+.subpanel__table.subpanel__table {
+  border: none;
+}
+
+/*
+ * 分段控件放在 surface-2 的表头上会糊成一片（两者同色）：
+ * 把控件自身的底提到 surface，边框才看得见"这是一组可点的过滤"。
+ */
+.kind-filter.kind-filter {
+  margin-bottom: 0;
+  background: var(--da-surface);
+}
+
+/* 差异样本紧跟结构差异（或统计卡），上间距由前一块自己给，避免一屏两段 8px 叠成 16px */
+.diff-panel {
+  margin-top: var(--da-space-2);
+}
+
+/* 历史核对是"另一件事"（往回看），比上面两个面板多留一档间距 */
 .history {
-  margin-top: 12px;
+  margin-top: var(--da-space-3);
 }
+
 .mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-sm);
 }
 </style>

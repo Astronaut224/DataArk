@@ -257,13 +257,36 @@ async function onCancelPlan() {
     />
 
     <div class="meta">
-      <span>核对报告中的多余键：<b data-test="repair-extra-count">{{ extraKeys ?? '—' }}</b></span>
+      <span>核对报告中的多余键：<b class="num" data-test="repair-extra-count">{{ extraKeys ?? '—' }}</b></span>
       <span class="hint">真实依据是下方计划阶段的复核结果，二者可能不同</span>
+    </div>
+
+    <!--
+      两步进度条：后端本来就是"先出计划、再执行删除"两段，
+      界面上原来只有"表单 → 结果"的隐式切换，用户不知道自己在第几步、下一步会发生什么。
+      纯展示，步骤仍然由 `plan` 是否存在决定（不改任何逻辑）。
+    -->
+    <div class="steps">
+      <span class="step" :class="{ 'is-active': !plan, 'is-done': !!plan }">
+        <span class="step__no">1</span>复核并生成计划
+      </span>
+      <span class="step" :class="{ 'is-active': !!plan }">
+        <span class="step__no">2</span>确认执行删除
+      </span>
     </div>
 
     <!-- 第一步：只生成计划，不删任何数据 -->
     <div v-if="!plan" class="form" data-test="repair-form">
-      <div class="row">
+      <!--
+        「只生成计划」的承诺单独成块，而不是混在按钮右边的一行小字里：
+        这个弹窗的标题写着"修复"，最容易的误解就是"点一下就删了"。
+      -->
+      <div class="plan-notice">
+        <span class="plan-notice__title">只生成计划，不删除任何数据</span>
+        <span class="plan-notice__body">这一步不会删除任何数据，只返回要删的键与快照。</span>
+      </div>
+
+      <div class="field">
         <span class="label">删除原因（写入审计）</span>
         <el-input
           v-model="reason"
@@ -275,9 +298,11 @@ async function onCancelPlan() {
           data-test="repair-reason"
         />
       </div>
+
       <el-checkbox v-model="acknowledged" data-test="repair-ack">
         我了解这是删除生产数据，删除后不可自动回滚
       </el-checkbox>
+
       <div class="row">
         <el-button
           type="primary"
@@ -295,9 +320,9 @@ async function onCancelPlan() {
         >
           载入待确认计划
         </el-button>
-        <span class="hint">这一步不会删除任何数据，只返回要删的键与快照。</span>
       </div>
-      <div class="hint" data-test="repair-slow-tip">
+
+      <div class="slow-tip" data-test="repair-slow-tip">
         复核要重新扫两侧全表，几十万行的表可能要 1 分钟以上；超时不代表失败——
         完成后点「载入待确认计划」即可，重复点击不会生成第二份。
       </div>
@@ -305,15 +330,15 @@ async function onCancelPlan() {
 
     <!-- 第二步：确认执行 -->
     <div v-else class="result" data-test="repair-result">
-      <div class="row">
+      <div class="result-head">
         <el-tag :type="REPAIR_STATUS_TAG[plan.status]" size="small" data-test="repair-status">
           {{ REPAIR_STATUS_LABEL[plan.status] }}
         </el-tag>
-        <span class="mono" data-test="repair-id">{{ plan.id }}</span>
-        <span>计划删除 <b data-test="repair-planned">{{ plan.plannedKeys }}</b> 行</span>
-        <span v-if="plan.status !== 'PENDING'">
-          已删除 <b data-test="repair-deleted">{{ plan.deletedRows }}</b> 行 ·
-          跳过 <b data-test="repair-skipped">{{ plan.skippedKeys }}</b> 个
+        <span class="mono id" data-test="repair-id">{{ plan.id }}</span>
+        <span class="result-count">计划删除 <b class="num" data-test="repair-planned">{{ plan.plannedKeys }}</b> 行</span>
+        <span v-if="plan.status !== 'PENDING'" class="result-count">
+          已删除 <b class="num" data-test="repair-deleted">{{ plan.deletedRows }}</b> 行 ·
+          跳过 <b class="num" data-test="repair-skipped">{{ plan.skippedKeys }}</b> 个
         </span>
         <span v-if="plan.reconcileJobId !== reconcileJobId" class="hint" data-test="repair-other-job">
           依据另一次核对（{{ plan.reconcileJobId }}），不是本页这次
@@ -342,21 +367,34 @@ async function onCancelPlan() {
         {{ plan.message }}
       </div>
 
-      <el-table
-        v-if="plan.snapshotSample?.length"
-        :data="plan.snapshotSample"
-        size="small"
-        max-height="240"
-        class="snapshot"
-        data-test="repair-snapshot"
-      >
-        <el-table-column prop="key" label="键" min-width="140" />
-        <el-table-column label="行值（键列在前）" min-width="320">
-          <template #default="{ row }">
-            <span class="mono">{{ (row.values ?? []).join(' | ') }}</span>
-          </template>
-        </el-table-column>
-      </el-table>
+      <!-- 键样本：等宽 + 发丝线行。这是"到底要删哪些行"的唯一证据，必须像数据而不是像文案 -->
+      <div v-if="plan.snapshotSample?.length" class="keys-panel">
+        <div class="keys-panel__head">
+          <span class="keys-panel__title">快照样本</span>
+          <span class="da-count">{{ plan.snapshotSample.length }}</span>
+          <span class="da-grow" />
+          <span class="keys-panel__hint">键列在前，竖线分隔</span>
+        </div>
+        <el-table
+          :data="plan.snapshotSample"
+          size="small"
+          max-height="240"
+          class="keys-table"
+          data-test="repair-snapshot"
+        >
+          <el-table-column label="键" min-width="140">
+            <template #default="{ row }">
+              <span class="mono key-cell">{{ row.key }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="行值（键列在前）" min-width="320">
+            <template #default="{ row }">
+              <span class="mono key-cells">{{ (row.values ?? []).join(' | ') }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+      <!-- 这句原文保留在表下：它说明"表里看到的只是样本"，删之前必须读到的边界 -->
       <div v-if="plan.snapshotSample?.length" class="hint">
         以上为快照样本（完整快照已存库，供人工追溯与手工回补）。
       </div>
@@ -398,62 +436,225 @@ async function onCancelPlan() {
 .meta {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--da-space-2);
   flex-wrap: wrap;
-  margin: 10px 0;
-  font-size: 13px;
+  margin: var(--da-space-3) 0 var(--da-space-2);
+  font-size: var(--da-font-base);
+  color: var(--da-text);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  color: var(--da-text-strong);
+}
+
+/* ── 两步进度条 ───────────────────────────────────────────────── */
+.steps {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  margin-bottom: var(--da-space-3);
+}
+
+.step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 4px;
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-pill);
+  background: var(--da-surface-2);
+  color: var(--da-text-faint);
+  font-size: var(--da-font-sm);
+  white-space: nowrap;
+}
+
+/* 当前步用墨色描边而不是琥珀：琥珀在这套体系里只做"指示"，不做"当前状态"的填充 */
+.step.is-active {
+  border-color: var(--da-border-strong);
+  background: var(--da-surface);
+  color: var(--da-text-strong);
+  font-weight: var(--da-weight-medium);
+}
+
+.step.is-done {
+  border-color: var(--da-border);
+  background: var(--da-success-soft);
+  color: var(--da-success);
+}
+
+.step__no {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--da-surface-3);
+  color: var(--da-text-muted);
+  font-size: var(--da-font-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.step.is-active .step__no {
+  background: var(--da-cta-bg);
+  color: var(--da-cta-fg);
+}
+
+.step.is-done .step__no {
+  background: var(--da-success);
+  color: var(--da-text-invert);
 }
 
 .form {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 6px;
+  gap: var(--da-space-3);
+}
+
+/*
+ * 「只生成计划，不删除」的承诺块：成功色左刻度 + 浅绿底。
+ * 用绿色而不是琥珀：它描述的是"现在什么都没发生"，是安全状态。
+ */
+.plan-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px var(--da-space-3);
+  border: 1px solid var(--da-border);
+  border-left: 3px solid var(--da-success);
+  border-radius: var(--da-radius);
+  background: var(--da-success-soft);
+}
+
+.plan-notice__title {
+  font-size: var(--da-font-sm);
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-success);
+}
+
+.plan-notice__body {
+  font-size: var(--da-font-sm);
+  color: var(--da-text-muted);
+  line-height: var(--da-line-relaxed);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--da-space-1);
 }
 
 .row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--da-space-2);
   flex-wrap: wrap;
 }
 
 .label {
-  font-size: 12px;
-  color: var(--el-text-color-regular);
+  font-size: var(--da-font-sm);
+  font-weight: var(--da-weight-medium);
+  color: var(--da-text-muted);
 }
 
 .hint {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
 }
 
 .mono {
-  font-family: var(--el-font-family-mono, monospace);
-  font-size: 12px;
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-sm);
+}
+
+.id {
+  color: var(--da-text-muted);
+}
+
+.slow-tip {
+  padding: 6px var(--da-space-3);
+  border-left: 2px solid var(--da-warning);
+  border-radius: 0 var(--da-radius-xs) var(--da-radius-xs) 0;
+  background: var(--da-warning-soft);
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
 }
 
 .result {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--da-space-2);
+}
+
+.result-head {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  flex-wrap: wrap;
+}
+
+.result-count {
+  font-size: var(--da-font-sm);
+  color: var(--da-text);
 }
 
 .inline-tip {
-  margin-top: 4px;
+  margin-top: 0;
 }
 
 .message {
-  font-size: 12px;
-  color: var(--el-text-color-regular);
+  font-size: var(--da-font-sm);
+  color: var(--da-text);
   word-break: break-all;
 }
 
-.snapshot {
-  margin-top: 4px;
+/* 键样本子面板：表头带条数，表格本身去掉外框（避免双线） */
+.keys-panel {
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  overflow: hidden;
+}
+
+.keys-panel__head {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  padding: 5px var(--da-space-3);
+  border-bottom: 1px solid var(--da-border);
+  background: var(--da-surface-2);
+}
+
+.keys-panel__title {
+  font-size: var(--da-font-sm);
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
+}
+
+.keys-panel__hint {
+  color: var(--da-text-faint);
+  font-size: var(--da-font-2xs);
+}
+
+.keys-table.keys-table {
+  border: none;
+}
+
+/* 键是这张表的身份，用墨色；行值只是证据副本，弱一档 */
+.key-cell {
+  color: var(--da-text-strong);
+  font-weight: var(--da-weight-semibold);
+}
+
+.key-cells {
+  color: var(--da-text-muted);
+  overflow-wrap: anywhere;
 }
 
 .actions {
-  margin-top: 6px;
+  margin-top: var(--da-space-1);
+  padding-top: var(--da-space-2);
+  border-top: 1px solid var(--da-border);
 }
 </style>

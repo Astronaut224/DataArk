@@ -261,8 +261,9 @@ onMounted(() => {
 <template>
   <section class="ops-page">
     <header class="da-page-head">
-      <div>
-        <h2>运维中心</h2>
+      <div class="head-text">
+        <p class="da-eyebrow">运维中心 · Recovery</p>
+        <h2>作业恢复</h2>
         <p class="da-page-sub">
           JobManager 重建后作业不会自己回来：这里把「被 Flink 弄丢的作业」按恢复源批量拉起来。
         </p>
@@ -283,7 +284,7 @@ onMounted(() => {
       </template>
     </el-alert>
 
-    <div class="toolbar">
+    <div class="da-toolbar">
       <el-button :loading="manualRefreshing" data-test="recovery-refresh" @click="refreshNow">刷新</el-button>
       <el-button
         type="primary"
@@ -294,7 +295,8 @@ onMounted(() => {
       >
         创建恢复计划（不提交作业）
       </el-button>
-      <span v-if="createDisabledReason" class="hint" data-test="recovery-create-hint">{{ createDisabledReason }}</span>
+      <span v-if="createDisabledReason" class="da-hint" data-test="recovery-create-hint">{{ createDisabledReason }}</span>
+      <span class="da-toolbar__spacer" />
       <LiveBadge
         :last-updated-at="lastUpdatedAt"
         :interval-ms="3000"
@@ -307,50 +309,58 @@ onMounted(() => {
 
     <el-alert v-if="error" type="error" show-icon :closable="false" :title="error" data-test="recovery-error" />
 
-    <section class="block">
-      <h3 class="block-title">可恢复的作业<span class="count">{{ candidates.length }}</span></h3>
-      <el-table
-        :data="candidates"
-        size="small"
-        data-test="recovery-candidates"
-        empty-text="没有作业被判定为「在 Flink 中已不存在」——无需恢复"
-      >
-        <el-table-column label="任务" min-width="180">
-          <template #default="{ row }">
-            <span class="strong">{{ row.taskName }}</span>
-            <span class="muted"> · {{ row.taskId }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="丢失时间" width="160">
-          <template #default="{ row }"><span class="da-num">{{ formatTime(row.lostAt) }}</span></template>
-        </el-table-column>
-        <el-table-column label="版本" width="120">
-          <template #default="{ row }">
-            <span v-if="row.versionChanged" class="warn-text">
-              v{{ row.lostTaskVersion }} → v{{ row.currentVersion }}
-            </span>
-            <span v-else class="da-num">v{{ row.currentVersion }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="恢复源" width="130">
-          <template #default="{ row }">
-            <el-tag :type="RECOVERY_SOURCE_TAG[row.source as keyof typeof RECOVERY_SOURCE_TAG]" size="small" effect="plain">
-              {{ RECOVERY_SOURCE_LABEL[row.source as keyof typeof RECOVERY_SOURCE_LABEL] }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="说明" min-width="220">
-          <template #default="{ row }">
-            <span v-if="row.notes?.length" class="muted">{{ row.notes.join('；') }}</span>
-            <span v-else class="muted">可从状态接上</span>
-          </template>
-        </el-table-column>
-      </el-table>
+    <section class="da-panel">
+      <header class="da-panel__head">
+        <span class="da-panel__title">
+          可恢复的作业
+          <span class="da-count">{{ candidates.length }}</span>
+        </span>
+        <span class="da-panel__hint">在 Flink 中已不存在的任务；有恢复源的会自动接上</span>
+      </header>
+      <div class="da-panel__body da-panel__body--flush">
+        <el-table
+          :data="candidates"
+          size="small"
+          data-test="recovery-candidates"
+          empty-text="没有作业被判定为「在 Flink 中已不存在」——无需恢复"
+        >
+          <el-table-column label="任务" min-width="180">
+            <template #default="{ row }">
+              <span class="strong">{{ row.taskName }}</span>
+              <span class="muted"> · {{ row.taskId }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="丢失时间" width="160">
+            <template #default="{ row }"><span class="da-num">{{ formatTime(row.lostAt) }}</span></template>
+          </el-table-column>
+          <el-table-column label="版本" width="120">
+            <template #default="{ row }">
+              <span v-if="row.versionChanged" class="warn-text da-num">
+                v{{ row.lostTaskVersion }} → v{{ row.currentVersion }}
+              </span>
+              <span v-else class="da-num">v{{ row.currentVersion }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="恢复源" width="130">
+            <template #default="{ row }">
+              <el-tag :type="RECOVERY_SOURCE_TAG[row.source as keyof typeof RECOVERY_SOURCE_TAG]" size="small" effect="plain">
+                {{ RECOVERY_SOURCE_LABEL[row.source as keyof typeof RECOVERY_SOURCE_LABEL] }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="说明" min-width="220">
+            <template #default="{ row }">
+              <span v-if="row.notes?.length" class="muted">{{ row.notes.join('；') }}</span>
+              <span v-else class="muted">可从状态接上</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
     </section>
 
-    <section v-if="jobs.length" class="block">
-      <div class="block-head">
-        <h3 class="block-title">恢复会话</h3>
+    <section v-if="jobs.length" class="da-panel">
+      <header class="da-panel__head">
+        <span class="da-panel__title">恢复会话</span>
         <el-select
           :model-value="currentJobId ?? ''"
           size="small"
@@ -365,97 +375,141 @@ onMounted(() => {
             :label="`${RECOVERY_JOB_STATUS_LABEL[job.status]} · ${formatTime(job.createdAt)} · ${job.total} 个任务`"
           />
         </el-select>
-      </div>
+      </header>
 
       <template v-if="currentJob">
-        <el-alert
-          :type="currentJob.status === 'COMPLETED' ? 'success' : currentJob.status === 'INTERRUPTED' ? 'warning' : 'info'"
-          :closable="false"
-          show-icon
-          :title="`${RECOVERY_JOB_STATUS_LABEL[currentJob.status as keyof typeof RECOVERY_JOB_STATUS_LABEL]}`
-            + `：提交 ${currentJob.succeeded} / 失败 ${currentJob.failed} / 跳过或待定 ${currentJob.skipped}`"
-          :description="currentJob.message ?? ''"
-          data-test="recovery-job-summary"
-        />
+        <div class="da-panel__body session">
+          <!--
+            状态条：点（状态色）+ 一句话状态 + 三个计数。
+            改之前这里是一条 el-alert，把「状态」和「提交/失败/跳过」混在一句标题里，
+            扫一眼分不出「会话在跑」还是「跑完了」；拆成「点 + 状态 + 计数」后，
+            状态在左、进度在右，与表格里的 tag 不再重复表达同一件事。
+          -->
+          <div class="session-strip" data-test="recovery-job-summary">
+            <span
+              class="da-dot"
+              :class="{
+                'da-dot--live': currentJob.status === 'RUNNING',
+                'da-dot--ok': currentJob.status === 'COMPLETED',
+                'da-dot--warn': currentJob.status === 'PENDING' || currentJob.status === 'INTERRUPTED',
+              }"
+              aria-hidden="true"
+            />
+            <span class="session-state">
+              {{ RECOVERY_JOB_STATUS_LABEL[currentJob.status as keyof typeof RECOVERY_JOB_STATUS_LABEL] }}
+            </span>
+            <span class="session-counts">
+              提交 {{ currentJob.succeeded }} / 失败 {{ currentJob.failed }} / 跳过或待定 {{ currentJob.skipped }}
+            </span>
+            <el-tag :type="RECOVERY_JOB_STATUS_TAG[currentJob.status as keyof typeof RECOVERY_JOB_STATUS_TAG]" size="small">
+              {{ RECOVERY_JOB_STATUS_LABEL[currentJob.status as keyof typeof RECOVERY_JOB_STATUS_LABEL] }}
+            </el-tag>
+          </div>
 
-        <div class="toolbar">
-          <el-button
-            type="primary"
-            size="small"
-            :disabled="!canStart"
-            :loading="busy"
-            data-test="recovery-start"
-            @click="onStart"
-          >
-            {{ currentJob.status === 'INTERRUPTED' ? '继续恢复' : '启动恢复' }}
-          </el-button>
-          <el-button
-            size="small"
-            :disabled="!canCancel"
-            :loading="busy"
-            data-test="recovery-cancel"
-            @click="onCancel"
-          >
-            取消会话
-          </el-button>
-          <el-tag :type="RECOVERY_JOB_STATUS_TAG[currentJob.status as keyof typeof RECOVERY_JOB_STATUS_TAG]" size="small">
-            {{ RECOVERY_JOB_STATUS_LABEL[currentJob.status as keyof typeof RECOVERY_JOB_STATUS_LABEL] }}
-          </el-tag>
-          <span class="hint">创建人：{{ currentJob.actor ?? '—' }}</span>
+          <!--
+            进度条只表达「处理到哪了」，不代表成功：填充比例 =（提交+失败+跳过）/ 任务数。
+            刻意压到 2px，与页面上其它发丝线同级，不做彩色进度条抢走注意力。
+          -->
+          <div class="session-track" aria-hidden="true">
+            <span
+              class="session-track__fill"
+              :style="{ width: `${((currentJob.succeeded + currentJob.failed + currentJob.skipped) / (currentJob.total || 1)) * 100}%` }"
+            />
+          </div>
+
+          <dl class="da-kv session-kv">
+            <dt>会话</dt>
+            <dd class="da-mono">{{ currentJob.id }}</dd>
+            <dt>创建时间</dt>
+            <dd class="da-num">{{ formatTime(currentJob.createdAt) }}</dd>
+            <dt>策略</dt>
+            <dd>{{ currentJob.strategy }}</dd>
+            <dt>创建人</dt>
+            <dd>{{ currentJob.actor ?? '—' }}</dd>
+            <dt>任务数</dt>
+            <dd class="da-num">{{ currentJob.total }}</dd>
+          </dl>
+
+          <p v-if="currentJob.message" class="da-hint session-message">{{ currentJob.message }}</p>
+
+          <div class="session-actions">
+            <el-button
+              type="primary"
+              size="small"
+              :disabled="!canStart"
+              :loading="busy"
+              data-test="recovery-start"
+              @click="onStart"
+            >
+              {{ currentJob.status === 'INTERRUPTED' ? '继续恢复' : '启动恢复' }}
+            </el-button>
+            <el-button
+              size="small"
+              :disabled="!canCancel"
+              :loading="busy"
+              data-test="recovery-cancel"
+              @click="onCancel"
+            >
+              取消会话
+            </el-button>
+          </div>
         </div>
 
-        <el-table :data="currentJob.items" size="small" data-test="recovery-items" empty-text="没有明细">
-          <el-table-column label="任务" min-width="180">
-            <template #default="{ row }">
-              <span class="strong">{{ row.taskName }}</span>
-              <span class="muted"> · v{{ row.taskVersion }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="恢复源" width="120">
-            <template #default="{ row }">
-              <el-tag :type="RECOVERY_SOURCE_TAG[row.source as keyof typeof RECOVERY_SOURCE_TAG]" size="small" effect="plain">
-                {{ RECOVERY_SOURCE_LABEL[row.source as keyof typeof RECOVERY_SOURCE_LABEL] }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="状态" width="120">
-            <template #default="{ row }">
-              <el-tag :type="RECOVERY_ITEM_STATUS_TAG[row.status as keyof typeof RECOVERY_ITEM_STATUS_TAG]" size="small">
-                {{ RECOVERY_ITEM_STATUS_LABEL[row.status as keyof typeof RECOVERY_ITEM_STATUS_LABEL] }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="run / 说明" min-width="260">
-            <template #default="{ row }">
-              <span v-if="row.runAfter" class="da-num">{{ row.runAfter }}</span>
-              <span v-if="row.message" class="muted"> · {{ row.message }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="150" align="right">
-            <template #default="{ row }">
-              <el-button
-                v-if="row.status === 'NEED_DECISION'"
-                size="small"
-                type="warning"
-                plain
-                :data-test="`recovery-confirm-${row.id}`"
-                @click="openConfirm(row)"
-              >
-                确认全量重扫
-              </el-button>
-              <span v-else class="muted">—</span>
-            </template>
-          </el-table-column>
-        </el-table>
+        <div class="da-panel__body da-panel__body--flush">
+          <el-table :data="currentJob.items" size="small" data-test="recovery-items" empty-text="没有明细">
+            <el-table-column label="任务" min-width="180">
+              <template #default="{ row }">
+                <span class="strong">{{ row.taskName }}</span>
+                <span class="muted"> · v{{ row.taskVersion }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="恢复源" width="120">
+              <template #default="{ row }">
+                <el-tag :type="RECOVERY_SOURCE_TAG[row.source as keyof typeof RECOVERY_SOURCE_TAG]" size="small" effect="plain">
+                  {{ RECOVERY_SOURCE_LABEL[row.source as keyof typeof RECOVERY_SOURCE_LABEL] }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="120">
+              <template #default="{ row }">
+                <el-tag :type="RECOVERY_ITEM_STATUS_TAG[row.status as keyof typeof RECOVERY_ITEM_STATUS_TAG]" size="small">
+                  {{ RECOVERY_ITEM_STATUS_LABEL[row.status as keyof typeof RECOVERY_ITEM_STATUS_LABEL] }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="run / 说明" min-width="260">
+              <template #default="{ row }">
+                <span v-if="row.runAfter" class="da-num">{{ row.runAfter }}</span>
+                <span v-if="row.message" class="muted"> · {{ row.message }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="150" align="right">
+              <template #default="{ row }">
+                <el-button
+                  v-if="row.status === 'NEED_DECISION'"
+                  size="small"
+                  type="warning"
+                  plain
+                  :data-test="`recovery-confirm-${row.id}`"
+                  @click="openConfirm(row)"
+                >
+                  确认全量重扫
+                </el-button>
+                <span v-else class="muted">—</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
 
-        <el-alert
-          v-if="needDecisionItems.length"
-          type="warning"
-          :closable="false"
-          show-icon
-          data-test="recovery-need-decision"
-          :title="`有 ${needDecisionItems.length} 个任务没有恢复源，尚未提交：全量重扫会重读整张表，期间该表数据滞后`"
-        />
+        <footer v-if="needDecisionItems.length" class="da-panel__foot">
+          <el-alert
+            type="warning"
+            :closable="false"
+            show-icon
+            data-test="recovery-need-decision"
+            :title="`有 ${needDecisionItems.length} 个任务没有恢复源，尚未提交：全量重扫会重读整张表，期间该表数据滞后`"
+          />
+        </footer>
       </template>
     </section>
 
@@ -475,50 +529,78 @@ onMounted(() => {
   gap: var(--da-gap-block);
 }
 
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--da-space-2);
-  flex-wrap: wrap;
-  flex: none;
+.head-text {
+  min-width: 0;
 }
 
-.block {
-  display: flex;
-  flex-direction: column;
-  gap: var(--da-space-2);
-}
-
-.block-head {
-  display: flex;
-  align-items: center;
-  gap: var(--da-space-2);
-  flex-wrap: wrap;
-}
-
-.block-title {
-  margin: 0;
-  font-size: var(--da-font-base);
-  color: var(--da-text-strong);
-}
-
-.count {
-  margin-left: var(--da-space-1);
-  padding: 0 6px;
-  border-radius: 8px;
-  background: var(--el-fill-color-light);
-  color: var(--da-text-muted);
-  font-size: var(--da-font-sm);
+/* 面板要裁掉表格四角，否则表格的直角会顶破 12px 圆角 */
+.da-panel {
+  overflow: hidden;
 }
 
 .job-select {
   width: 320px;
 }
 
-.hint {
-  margin: 0;
+/* 会话摘要区：状态条 → 进度线 → 事实清单 → 说明 → 操作，纵向 8px 节奏 */
+.session {
+  display: flex;
+  flex-direction: column;
+  gap: var(--da-space-2);
+}
+
+.session-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  flex-wrap: wrap;
+}
+
+.session-state {
+  color: var(--da-text-strong);
+  font-size: var(--da-font-md);
+  font-weight: var(--da-weight-semibold);
+}
+
+.session-counts {
   color: var(--da-text-muted);
   font-size: var(--da-font-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.session-track {
+  height: 2px;
+  border-radius: var(--da-radius-pill);
+  background: var(--da-surface-3);
+  overflow: hidden;
+}
+
+.session-track__fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--da-accent);
+  transition: width var(--da-dur-slow) var(--da-ease-out);
+}
+
+/*
+ * 会话事实用两组 dt/dd 并排：与会话状态条同处一屏内，
+ * 避免「5 条竖排 kv + 表格」把恢复面板拉到两三屏高。
+ */
+.session-kv {
+  grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+  gap: 4px var(--da-space-4);
+}
+
+.session-message {
+  margin: 0;
+}
+
+.session-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  flex-wrap: wrap;
 }
 
 .muted {
@@ -530,7 +612,15 @@ onMounted(() => {
   color: var(--da-text-strong);
 }
 
+/* 版本变化用警告色：它意味着「快照结构可能已经变了」，不是普通数字 */
 .warn-text {
-  color: var(--el-color-warning);
+  color: var(--da-warning);
+  font-weight: var(--da-weight-medium);
+}
+
+@media (max-width: 900px) {
+  .session-kv {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
 }
 </style>

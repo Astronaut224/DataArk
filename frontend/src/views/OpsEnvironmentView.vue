@@ -101,8 +101,9 @@ function stateLabel(state: string): string {
 <template>
   <section class="ops-page">
     <header class="da-page-head">
-      <div>
-        <h2>运维中心</h2>
+      <div class="head-text">
+        <p class="da-eyebrow">运维中心 · Environment</p>
+        <h2>运行环境</h2>
         <p class="da-page-sub">
           运行环境、日志与审计。集群资源只读；平台准入策略可调，但它只是提交闸门，不会改变 Flink 真实 slot。
         </p>
@@ -120,44 +121,57 @@ function stateLabel(state: string): string {
       @refresh="loadHealth"
     />
 
-    <el-card shadow="never" class="tech-card">
-      <template #header>
-        <div class="card-header">
-          <span class="card-title">技术信息</span>
-          <span class="hint">仅用于排障，不放首页</span>
-        </div>
-      </template>
-      <div class="tech-grid">
-        <div v-for="item in technical" :key="item.label" class="tech-item">
-          <span class="tech-label">{{ item.label }}</span>
-          <span class="tech-value">{{ item.value }}</span>
-        </div>
-      </div>
-    </el-card>
-
-    <el-card shadow="never" class="ready-card">
-      <template #header>
-        <div class="card-header">
-          <span class="card-title">同步就绪检测</span>
-          <span class="hint">「服务 UP」不等于「能同步」：这里按能力项分别标注</span>
-        </div>
-      </template>
-      <el-table :data="readiness" size="small" data-test="ops-readiness">
-        <el-table-column prop="item" label="能力项" min-width="220" />
-        <el-table-column label="状态" width="110">
-          <template #default="{ row }">
-            <el-tag size="small" :type="row.state === 'manual' ? 'warning' : 'info'" effect="plain">
-              {{ stateLabel(row.state) }}
-            </el-tag>
+    <!--
+      技术信息：从 el-card 换成 .da-panel，并把 4 个事实改成定义列表。
+      改之前是 4 个各自独立的「标签在上、值在下」小块，卡片头又是自造的一行 flex——
+      与全站 .da-panel__head 的发丝线分头对不上，看起来像另一个系统的控件。
+    -->
+    <section class="da-panel">
+      <header class="da-panel__head">
+        <span class="da-panel__title">
+          技术信息
+          <span class="da-panel__hint">仅用于排障，不放首页</span>
+        </span>
+      </header>
+      <div class="da-panel__body">
+        <dl v-if="technical.length" class="da-kv tech-kv">
+          <template v-for="item in technical" :key="item.label">
+            <dt>{{ item.label }}</dt>
+            <dd class="da-mono">{{ item.value }}</dd>
           </template>
-        </el-table-column>
-        <el-table-column prop="hint" label="说明" min-width="320" />
-      </el-table>
-      <p class="hint ready-hint">
-        真正要确认 MySQL CDC 与 Doris Stream Load 可用，需要在受控环境跑一次任务并观察运行记录——
-        平台不会在只读自检里做写入验证。
-      </p>
-    </el-card>
+        </dl>
+        <el-empty v-else description="健康检查成功后这里显示版本与运行环境" :image-size="48" />
+      </div>
+    </section>
+
+    <section class="da-panel">
+      <header class="da-panel__head">
+        <span class="da-panel__title">
+          同步就绪检测
+          <span class="da-count">{{ readiness.length }} 项</span>
+        </span>
+        <span class="da-panel__hint">「服务 UP」不等于「能同步」：这里按能力项分别标注</span>
+      </header>
+      <div class="da-panel__body da-panel__body--flush">
+        <el-table :data="readiness" size="small" data-test="ops-readiness">
+          <el-table-column prop="item" label="能力项" min-width="220" />
+          <el-table-column label="状态" width="110">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.state === 'manual' ? 'warning' : 'info'" effect="plain">
+                {{ stateLabel(row.state) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="hint" label="说明" min-width="320" />
+        </el-table>
+      </div>
+      <footer class="da-panel__foot">
+        <p class="da-hint ready-hint">
+          真正要确认 MySQL CDC 与 Doris Stream Load 可用，需要在受控环境跑一次任务并观察运行记录——
+          平台不会在只读自检里做写入验证。
+        </p>
+      </footer>
+    </section>
 
     <!-- 复用既有引擎设置页：容量只读 + 准入策略可编辑，权限与保存逻辑保持不变 -->
     <EngineSettingsView />
@@ -171,48 +185,36 @@ function stateLabel(state: string): string {
   gap: var(--da-gap-block);
 }
 
-.card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--da-space-2);
+.head-text {
+  min-width: 0;
 }
 
-.card-title {
-  font-weight: 600;
+/* 面板要裁掉表格四角，否则表格的直角会顶破 12px 圆角 */
+.da-panel {
+  overflow: hidden;
 }
 
-.hint {
-  margin: 0;
-  color: var(--da-text-muted);
-  font-size: var(--da-font-sm);
-  line-height: 1.5;
+/*
+ * 技术信息用 4 列栅格 = 两组 dt/dd 并排：一行放两个事实，
+ * 原来 4 个竖排小块要占 2 行高度，现在 2 行就够，卡片短了一半。
+ */
+.tech-kv {
+  grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+  gap: 5px var(--da-space-4);
 }
 
-.tech-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: var(--da-space-2) var(--da-space-3);
-}
-
-.tech-item {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.tech-label {
-  color: var(--da-text-muted);
-  font-size: var(--da-font-sm);
-}
-
-.tech-value {
-  font-size: var(--da-font-base);
-  font-weight: 600;
-  overflow-wrap: anywhere;
+/* 版本号/Profile 都是标识符，用等宽让「0.1.0」与「local」纵向对齐 */
+.tech-kv dd {
+  color: var(--da-text-strong);
 }
 
 .ready-hint {
-  margin-top: var(--da-space-2);
+  margin: 0;
+}
+
+@media (max-width: 900px) {
+  .tech-kv {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
 }
 </style>

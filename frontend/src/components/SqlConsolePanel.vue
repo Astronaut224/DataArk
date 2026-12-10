@@ -181,28 +181,32 @@ onMounted(async () => {
         <el-button type="primary" :disabled="!canRun" :loading="loading" data-test="sql-run" @click="execute">
           执行（Ctrl+Enter）
         </el-button>
+        <!--
+          历史按钮从「执行区与结果区之间」挪到执行按钮右侧：
+          它影响的是「接下来执行什么」，属于编辑器的一部分；
+          原来它单独占一行、隔着结果区，看起来像结果区的附属控件（2026-12 视觉走查）。
+        -->
+        <el-popover v-if="history.length > 0" placement="bottom-start" :width="520" trigger="click">
+          <template #reference>
+            <el-button size="small" text data-test="sql-history-open">历史（{{ history.length }}）</el-button>
+          </template>
+          <div class="history">
+            <div
+              v-for="(item, index) in history"
+              :key="index"
+              class="history-item"
+              data-test="sql-history-item"
+              @click="useHistory(item)"
+            >
+              {{ item }}
+            </div>
+          </div>
+        </el-popover>
         <span class="hint">
           仅支持 SELECT / WITH / SHOW / DESC / EXPLAIN；平台不提供任何写操作
         </span>
       </div>
     </div>
-
-    <el-popover v-if="history.length > 0" placement="bottom-start" :width="520" trigger="click">
-      <template #reference>
-        <el-button size="small" text data-test="sql-history-open">历史（{{ history.length }}）</el-button>
-      </template>
-      <div class="history">
-        <div
-          v-for="(item, index) in history"
-          :key="index"
-          class="history-item"
-          data-test="sql-history-item"
-          @click="useHistory(item)"
-        >
-          {{ item }}
-        </div>
-      </div>
-    </el-popover>
 
     <el-alert
       v-if="error"
@@ -225,56 +229,67 @@ onMounted(async () => {
 .sql-console {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--da-space-2);
   height: 100%;
   min-height: 0;
 }
 
+/* 编辑器区固定高度，结果区吃满剩余空间：SQL 变长时只让编辑器自己滚，不把结果表挤出视口 */
 .editor {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
   flex: none;
+  flex-direction: column;
+  gap: var(--da-space-2);
 }
 
 .editor-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--da-space-2);
+  flex-wrap: wrap;
 }
 
+/* 只读边界说明：与按钮同一行、弱化到次要色，不占额外高度 */
 .hint {
-  font-size: 12px;
   color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
 }
 
+/* 编辑器懒加载占位：与 SqlEditor 同样的圆角/描边，加载完不会出现高度与边框的跳动 */
 .editor-skeleton {
   display: flex;
   align-items: center;
   justify-content: center;
   min-height: 140px;
-  border: 1px dashed var(--el-border-color);
-  border-radius: 4px;
+  border: 1px dashed var(--da-border);
+  border-radius: var(--da-radius);
+  background: var(--da-surface-2);
   color: var(--da-text-muted);
-  font-size: 13px;
+  font-size: var(--da-font-base);
 }
 
 .history {
   max-height: 320px;
   overflow: auto;
+  overscroll-behavior: contain;
 }
 
+/* 历史条目是 SQL 原文：等宽 + 可换行，长语句不产生横向滚动 */
 .history-item {
-  padding: 6px 8px;
-  border-radius: 4px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  padding: var(--da-space-1) var(--da-space-2);
+  border-radius: var(--da-radius-xs);
+  color: var(--da-text);
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
   white-space: pre-wrap;
   word-break: break-all;
   cursor: pointer;
 }
 
 .history-item:hover {
-  background: var(--el-color-primary-light-9);
+  background: var(--da-accent-soft);
+  color: var(--da-text-strong);
 }
 </style>

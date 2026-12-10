@@ -163,19 +163,25 @@ async function submitReset() {
 
 <template>
   <section class="page">
-    <OpsTabs />
-
-    <header class="page-header">
-      <div>
-        <h1>用户管理</h1>
-        <p class="subtitle">
+    <header class="da-page-head">
+      <div class="head-text">
+        <p class="da-eyebrow">运维中心 · Users</p>
+        <div class="title-row">
+          <h2>用户管理</h2>
+          <span class="da-count">{{ users.length }} 个账号</span>
+        </div>
+        <p class="da-page-sub">
           角色决定能做什么，「允许统一登录」决定能不能从统一登录入口免密进入。两者是两件事。
         </p>
       </div>
-      <el-button type="primary" :disabled="!isAdmin" data-test="create-user" @click="openCreate">
-        新建用户
-      </el-button>
+      <div class="da-page-actions">
+        <el-button type="primary" :disabled="!isAdmin" data-test="create-user" @click="openCreate">
+          新建用户
+        </el-button>
+      </div>
     </header>
+
+    <OpsTabs />
 
     <el-alert
       v-if="error"
@@ -187,74 +193,90 @@ async function submitReset() {
       data-test="users-error"
     />
 
-    <el-table v-loading="loading" :data="users" border data-test="users-table">
-      <el-table-column prop="username" label="用户名" min-width="140" />
-      <el-table-column label="显示名" min-width="140">
-        <template #default="{ row }">{{ row.displayName || row.username }}</template>
-      </el-table-column>
-      <el-table-column label="角色" min-width="130">
-        <template #default="{ row }">
-          <el-select
-            :model-value="row.role"
-            :disabled="saving"
-            data-test="user-role"
-            @change="(value: string) => onRoleChange(row, value)"
-          >
-            <el-option v-for="(label, value) in ROLE_LABELS" :key="value" :label="label" :value="value" />
-          </el-select>
-        </template>
-      </el-table-column>
-      <el-table-column label="启用" width="90">
-        <template #default="{ row }">
-          <el-switch
-            :model-value="row.enabled"
-            :disabled="saving"
-            data-test="user-enabled"
-            @change="(value: boolean) => onToggleEnabled(row, value)"
-          />
-        </template>
-      </el-table-column>
-      <el-table-column label="来源" width="120">
-        <template #default="{ row }">
-          <el-tag :type="row.source === 'sso' ? 'warning' : 'info'" data-test="user-source">
-            {{ SOURCE_LABELS[row.source ?? 'password'] }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column label="允许统一登录" width="150">
-        <template #default="{ row }">
-          <el-switch
-            :model-value="row.ssoLoginAllowed === true"
-            :disabled="saving"
-            data-test="user-sso-allowed"
-            @change="(value: boolean) => onSsoChange(row, value)"
-          />
-        </template>
-      </el-table-column>
-      <el-table-column label="最近登录" min-width="170">
-        <template #default="{ row }">{{ row.lastLoginAt || '—' }}</template>
-      </el-table-column>
-      <el-table-column label="操作" width="120">
-        <template #default="{ row }">
-          <el-button link type="primary" :disabled="saving" data-test="reset-password" @click="openReset(row)">
-            重置密码
-          </el-button>
-        </template>
-      </el-table-column>
-      <template #empty>
-        <p data-test="users-empty">
-          还没有其他账号。可以在这里新建，或开启「允许统一登录」让免登用户自动建成只读账号。
-        </p>
-      </template>
-    </el-table>
+    <!--
+      账号表从「裸表格」收进 .da-panel：表头与说明同一行，表格贴边（flush），
+      页面上不再有第二个白色矩形与页头抢层级。表格去掉了 border 属性——
+      竖线把 6 列切成一格一格，与全站「只用横线分信息」的表格语言不一致。
+    -->
+    <section class="da-panel">
+      <header class="da-panel__head">
+        <span class="da-panel__title">账号列表</span>
+        <span class="da-panel__hint">
+          「来源」是事实记录不是开关：自动建的影子账号一眼可辨；改角色 / 启停 / 放行即时生效
+        </span>
+      </header>
+      <div class="da-panel__body da-panel__body--flush">
+        <el-table v-loading="loading" :data="users" size="small" data-test="users-table">
+          <el-table-column prop="username" label="用户名" min-width="140" />
+          <el-table-column label="显示名" min-width="140">
+            <template #default="{ row }">{{ row.displayName || row.username }}</template>
+          </el-table-column>
+          <el-table-column label="角色" min-width="130">
+            <template #default="{ row }">
+              <el-select
+                :model-value="row.role"
+                :disabled="saving"
+                data-test="user-role"
+                @change="(value: string) => onRoleChange(row, value)"
+              >
+                <el-option v-for="(label, value) in ROLE_LABELS" :key="value" :label="label" :value="value" />
+              </el-select>
+            </template>
+          </el-table-column>
+          <el-table-column label="启用" width="90">
+            <template #default="{ row }">
+              <el-switch
+                :model-value="row.enabled"
+                :disabled="saving"
+                data-test="user-enabled"
+                @change="(value: boolean) => onToggleEnabled(row, value)"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column label="来源" width="120">
+            <template #default="{ row }">
+              <el-tag :type="row.source === 'sso' ? 'warning' : 'info'" data-test="user-source" effect="plain">
+                {{ SOURCE_LABELS[row.source ?? 'password'] }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="允许统一登录" width="150">
+            <template #default="{ row }">
+              <el-switch
+                :model-value="row.ssoLoginAllowed === true"
+                :disabled="saving"
+                data-test="user-sso-allowed"
+                @change="(value: boolean) => onSsoChange(row, value)"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column label="最近登录" min-width="170">
+            <template #default="{ row }">{{ row.lastLoginAt || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="120">
+            <template #default="{ row }">
+              <el-button link type="primary" :disabled="saving" data-test="reset-password" @click="openReset(row)">
+                重置密码
+              </el-button>
+            </template>
+          </el-table-column>
+          <template #empty>
+            <p data-test="users-empty">
+              还没有其他账号。可以在这里新建，或开启「允许统一登录」让免登用户自动建成只读账号。
+            </p>
+          </template>
+        </el-table>
+      </div>
+    </section>
 
     <el-dialog v-model="createVisible" title="新建用户" width="480px">
-      <el-form label-position="top">
+      <el-form class="dialog-form" label-position="top">
         <el-form-item label="用户名（登录名，创建后不可改）">
           <el-input v-model="createForm.username" data-test="create-username" />
         </el-form-item>
         <el-form-item label="显示名">
           <el-input v-model="createForm.displayName" data-test="create-display-name" />
+          <p class="da-hint">留空时列表按用户名显示；显示名随时可改，用户名不能。</p>
         </el-form-item>
         <el-form-item label="初始密码（至少 8 位）">
           <el-input v-model="createForm.password" type="password" show-password data-test="create-password" />
@@ -263,6 +285,7 @@ async function submitReset() {
           <el-select v-model="createForm.role" data-test="create-role">
             <el-option v-for="(label, value) in ROLE_LABELS" :key="value" :label="label" :value="value" />
           </el-select>
+          <p class="da-hint">新建账号默认「只读」；管理员权限请按需授予，并注意至少保留一位可用管理员。</p>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -274,7 +297,7 @@ async function submitReset() {
     </el-dialog>
 
     <el-dialog v-model="resetVisible" title="重置密码" width="420px">
-      <p class="hint">为「{{ resetTarget?.username }}」设置新密码，成功后其全部会话立即失效。</p>
+      <p class="da-hint dialog-lead">为「{{ resetTarget?.username }}」设置新密码，成功后其全部会话立即失效。</p>
       <el-input
         v-model="resetForm.newPassword"
         type="password"
@@ -294,35 +317,58 @@ async function submitReset() {
 
 <style scoped>
 .page {
-  padding: 1.5rem 2rem 3rem;
-}
-
-.page-header {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 1rem;
-  margin: 1rem 0;
+  flex-direction: column;
+  gap: var(--da-gap-block);
+  /* App.vue 的 .app-main 已给页面级内边距，这里不再叠加（原来 1.5rem/2rem 等于双层留白） */
+  padding: 0;
 }
 
-h1 {
-  margin: 0 0 0.35rem;
-  font-size: 1.25rem;
+.head-text {
+  min-width: 0;
 }
 
-.subtitle {
-  margin: 0;
-  color: #64748b;
-  font-size: 0.9rem;
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  flex-wrap: wrap;
 }
 
 .page-error {
-  margin-bottom: 1rem;
+  flex: none;
+  margin: 0;
 }
 
-.hint {
-  margin: 0 0 0.75rem;
-  color: #64748b;
-  font-size: 0.9rem;
+/* 面板要裁掉表格四角，否则表格的直角会顶破 12px 圆角 */
+.da-panel {
+  overflow: hidden;
+}
+
+/* 表单：标签在上、控件在下、说明再下一行；说明与控件左对齐，读起来是一条竖线 */
+.dialog-form :deep(.el-form-item__content) {
+  display: block;
+}
+
+.dialog-form :deep(.el-select) {
+  width: 100%;
+}
+
+.dialog-form :deep(.el-input) {
+  width: 100%;
+}
+
+.dialog-form .da-hint {
+  margin-top: 3px;
+}
+
+.dialog-lead {
+  margin: 0 0 var(--da-space-3);
+}
+
+@media (max-width: 720px) {
+  .da-panel__hint {
+    display: none;
+  }
 }
 </style>

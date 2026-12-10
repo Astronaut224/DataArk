@@ -307,11 +307,14 @@ onMounted(reload)
 
 <template>
   <section class="datasource-page da-fill">
-    <div class="da-page-head">
+    <header class="da-page-head">
       <div class="head-text">
+        <!-- 眉标说「这一页是什么」，标题说「在这里做什么」：英文只出现在眉标里，避免与左侧导航重复读一遍 -->
+        <p class="da-eyebrow">数据源 · Data Sources</p>
         <div class="title-row">
           <h2>数据源管理</h2>
           <span class="da-count" data-test="ds-total">共 {{ items.length }} 个</span>
+          <!-- 「可用 N」原本自己复制了一份浅绿底样式，与 base.css 的 .da-count.ok 打架（暗色下尤其明显），现在直接用全局那一个 -->
           <span v-if="availableCount > 0" class="da-count ok">可用 {{ availableCount }}</span>
         </div>
         <p class="da-page-sub">登记 MySQL 与 Doris 连接。密码加密保存、只写不读，页面与接口都不会回显明文。</p>
@@ -320,7 +323,7 @@ onMounted(reload)
         <el-button :loading="loading" data-test="ds-refresh" @click="reload">刷新</el-button>
         <el-button type="primary" data-test="ds-create" @click="openCreate">新建数据源</el-button>
       </div>
-    </div>
+    </header>
 
     <el-table
       v-loading="loading"
@@ -330,15 +333,16 @@ onMounted(reload)
       data-test="ds-table"
       empty-text="暂无数据源，请先新建"
     >
-      <el-table-column prop="name" label="名称" min-width="160">
+      <el-table-column prop="name" label="名称" min-width="180">
         <template #default="{ row }">
           <div class="ds-name">{{ row.name }}</div>
           <div v-if="row.description" class="ds-desc" :title="row.description">{{ row.description }}</div>
         </template>
       </el-table-column>
-      <el-table-column label="类型" width="88">
+      <el-table-column label="类型" width="92">
         <template #default="{ row }">
-          <el-tag size="small" effect="plain">{{ DATA_SOURCE_TYPE_LABELS[row.type as DataSourceType] }}</el-tag>
+          <!-- 类型是「分类」不是「状态」：用中性 chip，不参与红黄绿语义，一屏也不会出现一排彩色标签 -->
+          <span class="da-chip">{{ DATA_SOURCE_TYPE_LABELS[row.type as DataSourceType] }}</span>
         </template>
       </el-table-column>
       <el-table-column label="地址" min-width="200">
@@ -350,56 +354,66 @@ onMounted(reload)
           </span>
         </template>
       </el-table-column>
-      <el-table-column label="库 / 账号" min-width="150">
+      <el-table-column label="库 / 账号" min-width="160">
         <template #default="{ row }">
-          <span class="db-account">{{ row.database || '—' }} / {{ row.username }}</span>
+          <!-- 库名与账号是「要逐个字符对着看」的内容，改等宽 + 次要色，避免与名称列抢注意力 -->
+          <span class="db-account da-mono">{{ row.database || '—' }} / {{ row.username }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="状态与能力" width="188">
+      <el-table-column label="状态与能力" width="200">
         <template #default="{ row }">
           <div class="status-cell">
-            <el-tag :type="statusTagType(row.status)" size="small">
-              {{ statusLabel(row.status) }}
-            </el-tag>
+            <!--
+              主状态改成「圆点 + 文字」而不是实心标签：整张表每行都挂标签时，
+              真正异常的那一行反而埋进同一片彩色块里；状态色只落在 7px 的圆点上（见 base.css .da-dot 的注释）。
+              ds-state--/cap-- 的色调后缀直接复用 statusTagType / capabilityTag 的结果，
+              状态 → 颜色的映射只有 types/datasource.ts 一处，不在这里再抄一份。
+            -->
+            <span class="ds-state" :class="`ds-state--${statusTagType(row.status)}`">
+              <i class="da-dot" aria-hidden="true" />{{ statusLabel(row.status) }}
+            </span>
             <!--
               能力分项：CDC 已由「权限预检 + binlog 预检」真实探测（2026-12-03），
               未跑过/旧明细才是「未检测」；不要把 NOT_TESTED 画成可用。
+              三项排成可换行的一行「点 + 名 + 结论」：三个等宽标签并排时会把列顶宽，
+              竖排三行又会把行高从 34px 抬到 70px 以上。
             -->
             <div v-if="row.capabilities" class="caps" :data-test="`ds-caps-${row.id}`">
-              <el-tag
-                size="small"
-                effect="plain"
-                :type="capabilityTag(row.capabilities.jdbc)"
+              <span
+                class="cap"
+                :class="`cap--${capabilityTag(row.capabilities.jdbc)}`"
                 :data-test="`ds-cap-jdbc-${row.id}`"
-              >JDBC {{ capabilityLabel(row.capabilities.jdbc) }}</el-tag>
-              <el-tag
-                size="small"
-                effect="plain"
-                :type="capabilityTag(row.capabilities.cdc)"
+              >
+                <i class="da-dot" aria-hidden="true" />JDBC {{ capabilityLabel(row.capabilities.jdbc) }}
+              </span>
+              <span
+                class="cap"
+                :class="`cap--${capabilityTag(row.capabilities.cdc)}`"
                 :data-test="`ds-cap-cdc-${row.id}`"
-              >CDC {{ capabilityLabel(row.capabilities.cdc) }}</el-tag>
-              <el-tag
+              >
+                <i class="da-dot" aria-hidden="true" />CDC {{ capabilityLabel(row.capabilities.cdc) }}
+              </span>
+              <span
                 v-if="row.type === 'DORIS'"
-                size="small"
-                effect="plain"
-                :type="capabilityTag(row.capabilities.streamLoad)"
+                class="cap"
+                :class="`cap--${capabilityTag(row.capabilities.streamLoad)}`"
                 :data-test="`ds-cap-stream-${row.id}`"
-              >StreamLoad {{ capabilityLabel(row.capabilities.streamLoad) }}</el-tag>
+              >
+                <i class="da-dot" aria-hidden="true" />StreamLoad {{ capabilityLabel(row.capabilities.streamLoad) }}
+              </span>
             </div>
-            <!-- 快照不加锁是权限受限现场的常见配置，列表里要能一眼看出来 -->
-            <el-tag
+            <!-- 快照不加锁是权限受限现场的常见配置，列表里要能一眼看出来；用浅琥珀 badge 而不是警告标签，避免与「失败」同色 -->
+            <span
               v-if="row.snapshotLockingMode === 'NONE'"
-              size="small"
-              effect="plain"
-              type="warning"
+              class="da-chip no-lock"
               :data-test="`ds-no-lock-${row.id}`"
-            >快照不加锁</el-tag>
+            >快照不加锁</span>
           </div>
         </template>
       </el-table-column>
       <el-table-column label="最近检测" width="150">
         <template #default="{ row }">
-          <span class="num" :title="row.lastCheckedAt">{{ formatTime(row.lastCheckedAt) }}</span>
+          <span class="da-num last-check" :title="row.lastCheckedAt">{{ formatTime(row.lastCheckedAt) }}</span>
         </template>
       </el-table-column>
       <el-table-column label="操作" width="210" fixed="right">
@@ -483,7 +497,7 @@ onMounted(reload)
             placeholder="留空=提交时自动探测，例如 GMT+08:00"
             data-test="ds-timezone"
           />
-          <el-text size="small" type="info">
+          <el-text size="small" type="info" class="field-note">
             必须与源库一致；填 GMT+08:00 或 Asia/Shanghai，不要用 CST 这类有歧义的缩写
           </el-text>
         </el-form-item>
@@ -500,7 +514,7 @@ onMounted(reload)
             data-test="ds-snapshot-locking"
             @update:model-value="onSnapshotLockingChange"
           />
-          <el-text size="small" type="info">
+          <el-text size="small" type="info" class="field-note">
             打开后不再需要 RELOAD / FLUSH_TABLES 权限；代价是初始快照不保证时间点一致
           </el-text>
         </el-form-item>
@@ -544,40 +558,15 @@ onMounted(reload)
   flex-wrap: wrap;
 }
 
-.da-count.ok {
-  background: var(--el-color-success-light-9);
-  color: var(--el-color-success);
-}
-
-.ds-table {
-  background: var(--da-surface);
-  border-radius: 8px;
-}
-
+/*
+ * 名称两行：主名 + 备注。
+ * 备注单行省略（title 兜底全文）：不省略时一条长备注会把整行从 34px 撑到 60px，
+ * 一屏少看两行数据，而多数备注只是「XX 库的只读副本」这类可推断信息。
+ */
 .ds-name {
-  font-weight: 600;
+  font-weight: var(--da-weight-semibold);
   line-height: 1.4;
-}
-
-.status-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  align-items: flex-start;
-}
-
-/* 能力 chip 比状态标签弱一档：主次分明，但都可读（12px 起） */
-.caps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-}
-
-.caps :deep(.el-tag) {
-  /* 12px 是正文下限，不再往下压；靠高度收紧换取密度 */
-  font-size: var(--da-font-sm);
-  height: 20px;
-  padding: 0 6px;
+  color: var(--da-text-strong);
 }
 
 .ds-desc {
@@ -590,6 +579,73 @@ onMounted(reload)
   text-overflow: ellipsis;
 }
 
+/*
+ * 状态区纵向三行（主状态 / 能力 / 不加锁），而不是并排三个标签：
+ * 并排时「JDBC 未检测」这种最长文案会把列顶到 260px 以上，且换行后各行高度不齐。
+ */
+.status-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  align-items: flex-start;
+  line-height: 1.35;
+}
+
+.ds-state,
+.cap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.ds-state {
+  font-weight: var(--da-weight-medium);
+  color: var(--da-text-strong);
+}
+
+/* 能力项比主状态弱一档；12px 是正文下限，不再往下压 */
+.cap {
+  font-size: var(--da-font-sm);
+  color: var(--da-text-muted);
+}
+
+/*
+ * 状态色只染 7px 圆点，文字保持正文色：
+ * 整行都上色时（原来的三枚 plain 标签），几十行里真正的失败行反而看不出差别。
+ * 这里的 success / danger / info 后缀直接来自 statusTagType()、capabilityTag()，
+ * 状态 → 颜色的映射仍只有 types/datasource.ts 一处，不在样式里另立一套判断。
+ */
+.ds-state--success .da-dot,
+.cap--success .da-dot {
+  background: var(--da-success);
+}
+
+.ds-state--danger .da-dot,
+.cap--danger .da-dot {
+  background: var(--da-danger);
+}
+
+.ds-state--info .da-dot,
+.cap--info .da-dot {
+  background: var(--da-text-faint);
+}
+
+.caps {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 2px var(--da-space-3);
+}
+
+/* 「快照不加锁」是代价提示而不是失败：浅琥珀底，不与 danger 抢色 */
+.no-lock {
+  height: 18px;
+  border-color: transparent;
+  background: var(--da-warning-soft);
+  color: var(--da-warning);
+}
+
 .addr {
   display: inline-flex;
   align-items: baseline;
@@ -597,12 +653,24 @@ onMounted(reload)
   white-space: nowrap;
 }
 
-.http-port {
-  font-size: var(--da-font-sm);
+/* 地址与端口是逐个字符核对的次要信息：等宽 + 次要色，把视线留给名称列 */
+.addr .da-mono {
   color: var(--da-text-muted);
 }
 
+.http-port {
+  font-size: var(--da-font-sm);
+  color: var(--da-text-faint);
+}
+
 .db-account {
+  white-space: nowrap;
+  color: var(--da-text-muted);
+}
+
+.last-check {
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
   white-space: nowrap;
 }
 
@@ -622,16 +690,30 @@ onMounted(reload)
 }
 
 .field-hint {
-  margin-left: 10px;
+  margin-left: var(--da-space-3);
   font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
+  color: var(--da-text-muted);
+}
+
+/*
+ * 表单里的第二行说明（el-text）。
+ * 原来它与输入框同处一个 flex 行：输入框短时说明被挤到右侧、折成两行还紧贴输入框，
+ * 看上去像输入框的一部分。这里强制独占一行，与字段标签左对齐。
+ */
+.field-note {
+  flex: 0 0 100%;
+  margin-top: var(--da-space-1);
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
   color: var(--da-text-muted);
 }
 
 /* 「临时测试不写状态」的说明：必须看起来是提示，不是错误 */
 .test-hint {
-  margin: 8px 0 0;
+  margin: var(--da-space-2) 0 0;
   font-size: var(--da-font-sm);
-  line-height: 1.5;
+  line-height: var(--da-line-relaxed);
   color: var(--da-text-muted);
 }
 
@@ -639,10 +721,25 @@ onMounted(reload)
   width: 100%;
 }
 
+/*
+ * 弹窗页脚：左「测试连接」/ 右「取消 + 保存」。
+ * EP 给相邻按钮固定 12px 左边距，与这里 gap 叠加后右侧两钮间距会变成 20px；
+ * 统一清零再用 gap 控制，左右两组才对齐得稳。
+ */
 .dialog-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--da-space-3);
+}
+
+.dialog-footer > div {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+}
+
+.dialog-footer :deep(.el-button) {
+  margin-left: 0;
 }
 </style>

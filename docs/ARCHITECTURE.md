@@ -44,7 +44,7 @@ Vite dev / Nginx       └──────────────┬───
 
 | 工程标识 | 目录 | 语言/技术 | 里程碑 |
 |---|---|---|---|
-| `dataark-web` | `frontend/` | Vue 3 + TS + Vite + Element Plus | T001 起 |
+| `dataark-web` | `frontend/`（样式入口 `src/styles/base.css`） | Vue 3 + TS + Vite + Element Plus | T001 起 |
 | `dataark-server` | `backend/dataark-server/` | Spring Boot 3 + Java 21 + Maven | T002 数据源；T003 元数据；T005 任务与版本 |
 | `dataark-engine` | `backend/dataark-engine/` | Java 21（无 Spring） | T004 引擎核心：TaskSpec / YAML 生成 / CLI 与 REST 适配 |
 | `dataark-migrator` | `backend/dataark-migrator/`（待建） | Java（KJB/KTR 只读解析） | T009 |
@@ -68,6 +68,8 @@ Vite dev / Nginx       └──────────────┬───
 | 前端框架 | Vue 3.5.13 / vue-router 4.5.0 | Composition API + `<script setup>` |
 | 构建/测试 | Vite 5.4.11 / Vitest 2.1.8 / vue-tsc 2.2.0 / TypeScript 5.7.2 | Node ≥ 20.19，pnpm 11.7.0 |
 | UI | Element Plus 2.9.1 | 中文 locale；`unplugin-vue-components` 28.8.0 编译期按需引入（ADR-0005） |
+| 样式体系 | `frontend/src/styles/base.css` | 设计 token（石墨 · 暖白 · 琥珀）+ EP 变量映射 + 布局原语；
+页面只写布局，跨页样式集中在此（[ADR-0059](ADR/ADR-0059-visual-design-system.md)） |
 | CDC 引擎 | Flink CDC 3.7.0 + Flink 1.20.x | T004 起验证，见 ADR-0002 |
 | 元数据 | SQLite（单节点） | T002 起引入 |
 

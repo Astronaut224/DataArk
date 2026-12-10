@@ -149,11 +149,10 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="page da-fill" data-test="audit-page">
-    <!-- V0.3.0：审计降为运维中心子页，保留子导航；页面标题由标题行承担 -->
-    <OpsTabs />
+  <section class="page" data-test="audit-page">
     <header class="da-page-head">
       <div class="head-text">
+        <p class="da-eyebrow">运维中心 · Audit</p>
         <div class="title-row">
           <h2>审计日志</h2>
           <span class="da-count" data-test="audit-total">
@@ -170,12 +169,18 @@ onMounted(async () => {
       </div>
     </header>
 
+    <!-- V0.3.0：审计降为运维中心子页，保留子导航 -->
+    <OpsTabs />
+
     <!--
       筛选区从「inline 自动换行」改成显式栅格：inline 模式下 Element Plus 的
       form-item 有 18px 下边距 + 不定宽控件，8 个条件稳定折成 3 行、白吃 150px 高度。
       栅格下 1280 屏 2 行、1680 屏 1~2 行，且控件随列宽自适应（不再出现 180px 固定宽）。
+
+      视觉上再包一层 .da-toolbar（浅底 + 发丝线 + 圆角）：8 个条件现在读作「一组筛选」，
+      而不是散在页面顶部的一堆输入框。栅格布局由 .audit-filters 覆盖 toolbar 的默认 flex。
     -->
-    <el-form class="audit-filters" @submit.prevent>
+    <el-form class="da-toolbar audit-filters" @submit.prevent>
       <el-form-item label="操作者">
         <el-input
           v-model="filters.actor"
@@ -262,77 +267,121 @@ onMounted(async () => {
       data-test="audit-error"
     />
 
-    <el-table
-      v-loading="loading"
-      size="small"
-      :data="items"
-      class="audit-table"
-      data-test="audit-table"
-      empty-text="没有符合条件的审计记录"
-    >
-      <el-table-column label="时间" width="150">
-        <template #default="{ row }">
-          <span class="num" :title="row.createdAt">{{ formatTime(row.createdAt) }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="操作者" width="110">
-        <template #default="{ row }">
-          <span data-test="audit-row-actor">{{ actorLabel(row.actor) }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="动作" width="180">
-        <template #default="{ row }">
-          <span>{{ actionLabel(row.action) }}</span>
-          <span v-if="row.result === 'FAILED' && row.action === 'ACCESS_DENIED'" class="denied-flag">
-            越权
-          </span>
-        </template>
-      </el-table-column>
-      <el-table-column prop="objectType" label="对象类型" width="110" />
-      <el-table-column label="对象 id" width="190">
-        <template #default="{ row }">
-          <span class="da-mono" :title="row.objectId">{{ row.objectId || '—' }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="结果" width="84">
-        <template #default="{ row }">
-          <el-tag :type="resultTagType(row.result)" size="small" effect="plain">
-            {{ AUDIT_RESULT_LABELS[row.result as AuditResult] }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <!--
-        详情原来是 show-overflow-tooltip：追责时「谁改了哪个字段」正是必读信息，
-        却必须 hover 才能看全，键盘用户更是完全拿不到。改成整格换行，宁可这一行高一点也不藏。
-      -->
-      <el-table-column label="详情摘要" min-width="260">
-        <template #default="{ row }">
-          <!-- 列表只放单行摘要：完整内容在抽屉里看，避免一行动辄 80px 把表格撑散 -->
-          <span class="detail-summary" :data-test="`audit-summary-${row.id}`">
-            {{ maskSummary(row.detail) || '—' }}
-          </span>
-        </template>
-      </el-table-column>
-      <el-table-column label="操作" width="82">
-        <template #default="{ row }">
-          <el-button link type="primary" :data-test="`audit-detail-${row.id}`" @click.stop="openDetail(row)">
-            详情
-          </el-button>
-        </template>
-      </el-table-column>
-    </el-table>
+    <section class="da-panel">
+      <header class="da-panel__head">
+        <span class="da-panel__title">审计记录</span>
+        <span class="da-panel__hint">只读；敏感字段在详情里打码展示</span>
+      </header>
+      <div class="da-panel__body da-panel__body--flush">
+        <el-table
+          v-loading="loading"
+          size="small"
+          :data="items"
+          class="audit-table"
+          data-test="audit-table"
+          empty-text="没有符合条件的审计记录"
+        >
+          <el-table-column label="时间" width="150">
+            <template #default="{ row }">
+              <span class="da-num" :title="row.createdAt">{{ formatTime(row.createdAt) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作者" width="110">
+            <template #default="{ row }">
+              <span data-test="audit-row-actor">{{ actorLabel(row.actor) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="动作" width="180">
+            <template #default="{ row }">
+              <span>{{ actionLabel(row.action) }}</span>
+              <!--
+                越权标记：原来是句尾一段 12px 的红色文字「越权」，混在动作名后像动作名的一部分，
+                混在整行文本里很难一眼挑出来。改成 danger 底/描边的极简 tag，
+                既与同列的 el-tag（结果列）同一个视觉语言，也还是「一小块红」，不抢整行。
+              -->
+              <el-tag
+                v-if="row.result === 'FAILED' && row.action === 'ACCESS_DENIED'"
+                class="denied-flag"
+                type="danger"
+                size="small"
+                effect="plain"
+              >
+                越权
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="objectType" label="对象类型" width="110" />
+          <el-table-column label="对象 id" width="190">
+            <template #default="{ row }">
+              <span class="da-mono" :title="row.objectId">{{ row.objectId || '—' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="结果" width="84">
+            <template #default="{ row }">
+              <el-tag :type="resultTagType(row.result)" size="small" effect="plain">
+                {{ AUDIT_RESULT_LABELS[row.result as AuditResult] }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <!--
+            详情原来是 show-overflow-tooltip：追责时「谁改了哪个字段」正是必读信息，
+            却必须 hover 才能看全，键盘用户更是完全拿不到。改成整格换行，宁可这一行高一点也不藏。
+          -->
+          <el-table-column label="详情摘要" min-width="260">
+            <template #default="{ row }">
+              <!-- 列表只放单行摘要：完整内容在抽屉里看，避免一行动辄 80px 把表格撑散 -->
+              <span class="detail-summary" :data-test="`audit-summary-${row.id}`">
+                {{ maskSummary(row.detail) || '—' }}
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="82">
+            <template #default="{ row }">
+              <el-button link type="primary" :data-test="`audit-detail-${row.id}`" @click.stop="openDetail(row)">
+                详情
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+      <footer v-if="total > 0" class="da-panel__foot">
+        <el-pagination
+          class="audit-pagination"
+          data-test="audit-pagination"
+          background
+          size="small"
+          layout="total, sizes, prev, pager, next"
+          :total="total"
+          :current-page="page"
+          :page-size="size"
+          :page-sizes="[20, 50, 100, AUDIT_MAX_SIZE]"
+          @current-change="onPageChange"
+          @size-change="onSizeChange"
+        />
+      </footer>
+    </section>
 
     <el-drawer v-model="detailVisible" title="审计详情" size="520px" data-test="audit-detail-drawer">
       <template v-if="selected">
-        <dl class="detail-kv">
+        <!--
+          详情头改成两列定义列表（.da-kv）：原来是一张「左标签右值」的分隔线表格，
+          与抽屉外表格的发丝线重复，读起来像第二张表。定义列表只剩标签/值的对齐，
+          时间、id、对象这类「标识符」一律等宽，便于跨记录比对与复制。
+        -->
+        <dl class="da-kv detail-kv">
           <dt>时间</dt>
-          <dd>{{ formatTime(selected.createdAt) }}</dd>
+          <dd class="da-num">{{ formatTime(selected.createdAt) }}</dd>
           <dt>操作者</dt>
           <dd>{{ actorLabel(selected.actor) }}</dd>
           <dt>动作</dt>
-          <dd>{{ actionLabel(selected.action) }}</dd>
+          <dd>
+            {{ actionLabel(selected.action) }}
+            <span class="da-mono detail-code">{{ selected.action }}</span>
+          </dd>
           <dt>对象</dt>
-          <dd>{{ selected.objectType }} · <span class="mono">{{ selected.objectId || '—' }}</span></dd>
+          <dd>
+            {{ selected.objectType }} · <span class="da-mono">{{ selected.objectId || '—' }}</span>
+          </dd>
           <dt>结果</dt>
           <dd>{{ AUDIT_RESULT_LABELS[selected.result] }}</dd>
         </dl>
@@ -343,31 +392,25 @@ onMounted(async () => {
         </p>
       </template>
     </el-drawer>
-
-    <el-pagination
-      v-if="total > 0"
-      class="audit-pagination"
-      data-test="audit-pagination"
-      background
-      size="small"
-      layout="total, sizes, prev, pager, next"
-      :total="total"
-      :current-page="page"
-      :page-size="size"
-      :page-sizes="[20, 50, 100, AUDIT_MAX_SIZE]"
-      @current-change="onPageChange"
-      @size-change="onSizeChange"
-    />
   </section>
 </template>
 
 <style scoped>
 .page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--da-gap-block);
+  /* App.vue 的 .app-main 已经给了页面级内边距，这里不再叠加第二层 padding */
   padding: 0;
 }
 
 .head-text {
   min-width: 0;
+}
+
+/* 面板要裁掉表格四角，否则表格的直角会顶破 12px 圆角 */
+.da-panel {
+  overflow: hidden;
 }
 
 .title-row {
@@ -377,6 +420,10 @@ onMounted(async () => {
   flex-wrap: wrap;
 }
 
+/*
+ * 筛选栅格。包在 .da-toolbar 里（浅底 + 发丝线 + 圆角），
+ * 这里用 grid 覆盖 toolbar 的默认 flex 排布：8 个条件在 1680 宽下只占 1~2 行。
+ */
 .audit-filters {
   display: grid;
   flex: none;
@@ -421,15 +468,14 @@ onMounted(async () => {
 }
 
 .audit-pagination {
-  flex: none;
   justify-content: flex-end;
   margin: 0;
 }
 
+/* 越权标记：只占 20px 高的一个小牌，不与动作名抢注意力 */
 .denied-flag {
-  margin-left: 6px;
-  color: var(--el-color-danger);
-  font-size: var(--da-font-sm);
+  margin-left: var(--da-space-1);
+  vertical-align: middle;
 }
 
 .detail-summary {
@@ -440,41 +486,43 @@ onMounted(async () => {
   text-overflow: ellipsis;
 }
 
+/* 详情抽屉：标签列固定宽度，值列可换行；行间距用 6px，比表格行更像"清单" */
 .detail-kv {
-  display: grid;
-  grid-template-columns: 84px minmax(0, 1fr);
-  margin: 0 0 var(--da-space-3);
-  border: 1px solid var(--da-border);
-  border-radius: 6px;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px var(--da-space-4);
+  margin: 0 0 var(--da-space-4);
 }
 
-.detail-kv dt,
-.detail-kv dd {
-  margin: 0;
-  padding: var(--da-space-2);
-  border-bottom: 1px solid var(--da-border);
-  font-size: var(--da-font-sm);
+/* 动作原始码：只在详情里给，排障时能直接对着后端日志/接口文案查 */
+.detail-code {
+  margin-left: var(--da-space-2);
+  color: var(--da-text-faint);
+  font-size: var(--da-font-2xs);
 }
 
-.detail-kv dt {
-  background: var(--el-fill-color-lighter);
-  color: var(--da-text-muted);
+h4 {
+  margin: 0 0 var(--da-space-2);
+  font-size: var(--da-font-base);
+  color: var(--da-text-strong);
 }
 
-.detail-kv dd {
-  overflow-wrap: anywhere;
-}
-
+/*
+ * 完整详情是「原样文本」：凹陷纸面 + 发丝线 + 等宽。
+ * 改之前是 el-fill-color-light 的浅灰块且没有边框，在白色抽屉里是一块没有边界的灰斑；
+ * 长 JSON 与连接串混排时也分不清是页面说明还是记录内容。
+ */
 .detail-full {
   margin: 0;
-  padding: var(--da-space-2);
+  padding: var(--da-space-3);
   max-height: 46vh;
   overflow: auto;
-  border-radius: 6px;
-  background: var(--el-fill-color-light);
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  background: var(--da-bg-sunken);
+  color: var(--da-text);
   font-family: var(--da-font-mono);
   font-size: var(--da-font-sm);
-  line-height: 1.5;
+  line-height: var(--da-line-relaxed);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
@@ -484,19 +532,11 @@ onMounted(async () => {
   margin: var(--da-space-2) 0 0;
   color: var(--da-text-muted);
   font-size: var(--da-font-sm);
-  line-height: 1.5;
-}
-
-.detail {
-  /* 详情是必读信息：允许换行，长 id/JSON 用 word-break 断开，不靠 hover 出 tooltip */
-  display: block;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  line-height: var(--da-line);
+  line-height: var(--da-line-relaxed);
 }
 
 .warn {
-  color: var(--el-color-warning);
+  color: var(--da-warning);
 }
 
 @media (max-width: 720px) {

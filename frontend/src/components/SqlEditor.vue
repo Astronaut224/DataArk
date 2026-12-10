@@ -174,13 +174,72 @@ defineExpose({
   display: block;
 }
 
+/*
+ * 边框与圆角对齐全站输入框（base.css 的 .el-input__wrapper：1px 发丝线 + --da-radius）。
+ * 原来写死「1px var(--el-border-color) + 4px 圆角」：比它旁边的输入框更方、更深、更灰，
+ * 同一列里看起来像另一种控件（2026-12 视觉走查）。
+ * 这里用更高优先级覆盖 CodeMirror 自己注入的 theme，不改编辑器脚本里的样式表。
+ */
 .sql-editor :deep(.cm-editor) {
   min-height: 140px;
   max-height: 320px;
   overflow: auto;
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  background: var(--da-surface);
+  transition: border-color var(--da-dur-fast) var(--da-ease), box-shadow var(--da-dur-fast) var(--da-ease);
 }
 
+.sql-editor :deep(.cm-editor:hover) {
+  border-color: var(--da-border-strong);
+}
+
+/* 聚焦与输入框同一套语言：琥珀描边 + 一圈极浅光晕；颜色全部走 token，暗色自动跟随 */
+.sql-editor :deep(.cm-editor.cm-focused) {
+  outline: none;
+  border-color: var(--da-accent-ink);
+  box-shadow: 0 0 0 3px var(--da-accent-soft);
+}
+
+/* 行号槽：凹陷底 + 右侧发丝线，把「代码区」和「行号区」分成两层，而不是一整块灰 */
+.sql-editor :deep(.cm-gutters) {
+  border-right: 1px solid var(--da-border);
+  background: var(--da-bg-sunken);
+  color: var(--da-text-faint);
+}
+
+.sql-editor :deep(.cm-activeLineGutter) {
+  background: transparent;
+  color: var(--da-text-muted);
+}
+
+.sql-editor :deep(.cm-activeLine) {
+  background: var(--da-surface-2);
+}
+
+.sql-editor :deep(.cm-content) {
+  color: var(--da-text);
+  font-size: var(--da-font-base);
+}
+
+/*
+ * 占位文案原来用 EP 的占位色变量，而这个颜色只对输入框生效，
+ * 在 CodeMirror 里落到继承色上、与真正的 SQL 分不开。这里显式给 faint。
+ */
 .sql-editor :deep(.cm-placeholder) {
-  color: var(--el-text-color-placeholder);
+  color: var(--da-text-faint);
+}
+
+/* 补全弹层与全站下拉同材质：白纸 + 发丝线 + 轻投影（EP 的 popper 皮肤管不到 CM 的 tooltip） */
+.sql-editor :deep(.cm-tooltip) {
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-sm);
+  background: var(--da-surface);
+  box-shadow: var(--da-shadow-md);
+}
+
+.sql-editor :deep(.cm-tooltip-autocomplete ul li[aria-selected]) {
+  background: var(--da-accent-soft);
+  color: var(--da-text-strong);
 }
 </style>

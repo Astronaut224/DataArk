@@ -99,7 +99,8 @@ defineExpose({ reload: load, sortBy: toggleSort })
 
 <template>
   <div class="data-panel">
-    <div class="toolbar">
+    <!-- 工具条用全站 .da-toolbar：浅底 + 发丝线，与下方结果表分开，避免按钮直接漂浮在表格上方 -->
+    <div class="toolbar da-toolbar">
       <el-button size="small" :loading="loading" data-test="rows-refresh" @click="load">刷新</el-button>
 
       <el-select
@@ -121,10 +122,13 @@ defineExpose({ reload: load, sortBy: toggleSort })
         </el-button>
       </el-button-group>
 
-      <span class="hint" data-test="rows-page-info">
+      <span class="hint da-num" data-test="rows-page-info">
         第 {{ pageNumber }} 页 · 偏移 {{ offset }}
         <template v-if="result">· 本页 {{ result.rowCount }} 行 · {{ result.elapsedMs }} ms</template>
       </span>
+
+      <!-- 排序是「对结果的再加工」，与左侧的翻页/页大小不是同一类动作：用 spacer 把它推到右侧 -->
+      <span class="da-toolbar__spacer" />
 
       <el-dropdown v-if="result && result.columns.length > 0" trigger="click" @command="toggleSort">
         <el-button size="small" data-test="rows-sort-menu">排序</el-button>
@@ -172,27 +176,34 @@ defineExpose({ reload: load, sortBy: toggleSort })
   min-height: 0;
 }
 
+/*
+ * .da-toolbar 负责底色/描边/内边距，这里只补它没有的排布。
+ * 工具条固定高度（flex: none），结果表吃满剩余空间并自己滚 —— 页面不再出现第二条滚动条。
+ */
 .toolbar {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--da-space-2);
   flex-wrap: wrap;
-  flex: none;
 }
 
 .page-size {
   width: 108px;
 }
 
+/* 页信息是「读数」而不是文案：等宽数字 + 次要色，翻页时数字不会左右跳 */
 .hint {
-  font-size: var(--da-font-sm);
   color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .sort-mark {
-  margin-left: 6px;
-  font-size: var(--da-font-sm);
-  color: var(--el-color-primary);
+  margin-left: var(--da-space-1);
+  color: var(--da-accent-ink);
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-2xs);
 }
 </style>

@@ -105,11 +105,32 @@ onMounted(async () => {
 
 <template>
   <section class="engine-settings" v-loading="loading">
+    <!--
+      页头：眉标 → 标题 + 覆盖项计数 → 一句话说明。
+      这一段是本次视觉改造新增的「页面锚点」：原来这块内容直接以一张卡片开头，
+      在一屏混排的「运维中心」里滚动时没有任何东西告诉你「现在看到的是引擎准入策略」。
+      标题只描述本块内容（准入 + 容量），不重复上级页面的「运维中心」。
+    -->
+    <header class="da-page-head">
+      <div class="head-text">
+        <p class="da-eyebrow">引擎配置 · Engine</p>
+        <div class="title-row">
+          <h2>准入策略与集群容量</h2>
+          <!-- 覆盖项计数：把「有几项不是配置文件里的值」提到标题行，不必滚到页面底部才知道 -->
+          <span v-if="overridden.size" class="da-count">{{ overridden.size }} 项已覆盖</span>
+        </div>
+        <p class="da-page-sub">
+          左侧是集群真实容量（只读），右侧是平台自己的准入门槛（可改）。
+          改门槛只影响「平台让不让任务提交」，不会改变 Flink 部署出来的 slot 数量。
+        </p>
+      </div>
+    </header>
+
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" data-test="engine-error" />
 
     <!--
       原来是「说明卡 → 容量卡 → 表单卡」竖着叠三块，1280×720 下一屏只能看到前两个输入框。
-      改成左窄栏（容量 + 说明）+ 右侧双列表单：三块内容同屏可见，纵向滚动基本消失。
+      改成左窄栏（容量 + 说明）+ 右侧字段卡：三块内容同屏可见，纵向滚动基本消失。
     -->
     <div class="settings-grid">
       <aside class="rail">
@@ -158,7 +179,7 @@ onMounted(async () => {
         </el-card>
 
         <el-card shadow="never" class="intro-card">
-          <!-- 页面级标题由「运维中心 → 运行环境」提供，这里只做主谓说明，避免双层 h2 -->
+          <!-- 页面级标题由本节页头与上级「运维中心」提供，这里只做主谓说明，避免第三层标题 -->
           <p class="hint">
             本页只调整<b>平台自己的准入门槛</b>：平台最多占用多少 slot、内存余量不足时是否排队、单任务并行度上限。
             这些改动下一次提交或排队推进即生效，<b>不需要重启</b>。
@@ -178,145 +199,186 @@ onMounted(async () => {
           </div>
         </template>
 
+        <!--
+          覆盖值清单放在字段之前：先说明「这几项已经不是配置文件里的值」，
+          再让用户改——原来它压在整个表单的最底部，改完保存后才发现「原来有 3 项是页面覆盖的」。
+        -->
+        <div v-if="overridden.size > 0" class="overridden-block">
+          <h4 class="block-title">覆盖值（已脱离配置文件）</h4>
+          <el-descriptions :column="2" border size="small" class="overridden">
+            <el-descriptions-item
+              v-for="key in settings?.overridden ?? []"
+              :key="key"
+              :label="ENGINE_SETTING_LABELS[key] ?? key"
+            >
+              <el-tag size="small" type="warning" effect="plain">已覆盖默认值</el-tag>
+            </el-descriptions-item>
+          </el-descriptions>
+        </div>
+
         <el-form label-width="168px" label-position="left" :disabled="!isAdmin" data-test="engine-form">
-          <div class="fields">
-            <el-form-item label="平台 slot 上限" class="field-item">
-              <div class="field">
-                <div class="control">
-                  <el-input-number
-                    v-model="form.slotBudget"
-                    :min="0"
-                    :max="100000"
-                    :step="1"
-                    controls-position="right"
-                    data-test="engine-slot-budget"
-                  />
-                  <el-tag v-if="overridden.has('slot-budget')" size="small" type="warning" effect="plain">已修改</el-tag>
-                </div>
-                <span class="field-hint">
-                  留空或 0 = 不限（只看集群实际可用）。默认：{{ defaults?.slotBudget ?? '不限' }}
-                </span>
+          <!--
+            字段分成三组（资源准入 / 排队控制 / 并行度），每组一个描边框 + 一条发丝线表头。
+            原来 6 个字段平铺在两列网格里，唯一的分组线索是「哪几个换行了」——
+            用户得自己猜「slot 上限」和「排队间隔」是不是同一类参数。
+          -->
+          <div class="field-groups">
+            <section class="field-group">
+              <div class="field-group__head">
+                <span class="field-group__title">资源准入</span>
+                <span class="field-group__hint">平台最多占用多少 slot、内存余量低于多少就不再接新作业</span>
               </div>
-            </el-form-item>
+              <div class="fields">
+                <el-form-item label="平台 slot 上限" class="field-item">
+                  <div class="field">
+                    <div class="control">
+                      <el-input-number
+                        v-model="form.slotBudget"
+                        :min="0"
+                        :max="100000"
+                        :step="1"
+                        controls-position="right"
+                        data-test="engine-slot-budget"
+                      />
+                      <el-tag v-if="overridden.has('slot-budget')" size="small" type="warning" effect="plain">已修改</el-tag>
+                    </div>
+                    <span class="field-hint">
+                      留空或 0 = 不限（只看集群实际可用）。默认：{{ defaults?.slotBudget ?? '不限' }}
+                    </span>
+                  </div>
+                </el-form-item>
 
-            <el-form-item label="内存余量下限（MiB）" class="field-item">
-              <div class="field">
-                <div class="control">
-                  <el-input-number
-                    v-model="form.minFreeMemoryMb"
-                    :min="0"
-                    :max="1048576"
-                    :step="128"
-                    controls-position="right"
-                    data-test="engine-min-free-memory"
-                  />
-                  <el-tag v-if="overridden.has('min-free-memory-mb')" size="small" type="warning" effect="plain">
-                    已修改
-                  </el-tag>
-                </div>
-                <span class="field-hint">
-                  集群未分配内存低于它就不再接入新作业；0 = 不按内存限制。默认：{{ defaults?.minFreeMemoryMb }}
-                </span>
+                <el-form-item label="内存余量下限（MiB）" class="field-item">
+                  <div class="field">
+                    <div class="control">
+                      <el-input-number
+                        v-model="form.minFreeMemoryMb"
+                        :min="0"
+                        :max="1048576"
+                        :step="128"
+                        controls-position="right"
+                        data-test="engine-min-free-memory"
+                      />
+                      <el-tag v-if="overridden.has('min-free-memory-mb')" size="small" type="warning" effect="plain">
+                        已修改
+                      </el-tag>
+                    </div>
+                    <span class="field-hint">
+                      集群未分配内存低于它就不再接入新作业；0 = 不按内存限制。默认：{{ defaults?.minFreeMemoryMb }}
+                    </span>
+                  </div>
+                </el-form-item>
               </div>
-            </el-form-item>
+            </section>
 
-            <el-form-item label="排队开关" class="field-item">
-              <div class="field">
-                <div class="control">
-                  <el-switch v-model="form.queueEnabled" data-test="engine-queue-enabled" />
-                  <el-tag v-if="overridden.has('queue-enabled')" size="small" type="warning" effect="plain">已修改</el-tag>
-                </div>
-                <span class="field-hint">
-                  关闭后 slot 不足会直接报错而不是排队。默认：{{ defaults?.queueEnabled ? '开启' : '关闭' }}
-                </span>
+            <section class="field-group">
+              <div class="field-group__head">
+                <span class="field-group__title">排队控制</span>
+                <span class="field-group__hint">slot 不足时先排队，而不是直接拒绝提交</span>
               </div>
-            </el-form-item>
+              <div class="fields">
+                <el-form-item label="排队开关" class="field-item">
+                  <div class="field">
+                    <div class="control">
+                      <el-switch v-model="form.queueEnabled" data-test="engine-queue-enabled" />
+                      <el-tag v-if="overridden.has('queue-enabled')" size="small" type="warning" effect="plain">已修改</el-tag>
+                    </div>
+                    <span class="field-hint">
+                      关闭后 slot 不足会直接报错而不是排队。默认：{{ defaults?.queueEnabled ? '开启' : '关闭' }}
+                    </span>
+                  </div>
+                </el-form-item>
 
-            <el-form-item label="排队推进间隔（秒）" class="field-item">
-              <div class="field">
-                <div class="control">
-                  <el-input-number
-                    v-model="form.queueIntervalSeconds"
-                    :min="1"
-                    :max="3600"
-                    :step="5"
-                    controls-position="right"
-                    data-test="engine-queue-interval"
-                  />
-                  <el-tag
-                    v-if="overridden.has('queue-interval-seconds')"
-                    size="small"
-                    type="warning"
-                    effect="plain"
-                  >已修改</el-tag>
-                </div>
-                <span class="field-hint">越小越灵敏，越大越省集群查询。默认：{{ defaults?.queueIntervalSeconds }} 秒</span>
-              </div>
-            </el-form-item>
+                <el-form-item label="排队推进间隔（秒）" class="field-item">
+                  <div class="field">
+                    <div class="control">
+                      <el-input-number
+                        v-model="form.queueIntervalSeconds"
+                        :min="1"
+                        :max="3600"
+                        :step="5"
+                        controls-position="right"
+                        data-test="engine-queue-interval"
+                      />
+                      <el-tag
+                        v-if="overridden.has('queue-interval-seconds')"
+                        size="small"
+                        type="warning"
+                        effect="plain"
+                      >已修改</el-tag>
+                    </div>
+                    <span class="field-hint">越小越灵敏，越大越省集群查询。默认：{{ defaults?.queueIntervalSeconds }} 秒</span>
+                  </div>
+                </el-form-item>
 
-            <el-form-item label="排队超时（秒）" class="field-item">
-              <div class="field">
-                <div class="control">
-                  <el-input-number
-                    v-model="form.queueTimeoutSeconds"
-                    :min="0"
-                    :max="86400"
-                    :step="600"
-                    controls-position="right"
-                    data-test="engine-queue-timeout"
-                  />
-                  <el-tag
-                    v-if="overridden.has('queue-timeout-seconds')"
-                    size="small"
-                    type="warning"
-                    effect="plain"
-                  >已修改</el-tag>
-                </div>
-                <span class="field-hint">排队超过它即判失败并写明原因；0 = 不超时。默认：{{ defaults?.queueTimeoutSeconds }} 秒</span>
+                <el-form-item label="排队超时（秒）" class="field-item field-item--wide">
+                  <div class="field">
+                    <div class="control">
+                      <el-input-number
+                        v-model="form.queueTimeoutSeconds"
+                        :min="0"
+                        :max="86400"
+                        :step="600"
+                        controls-position="right"
+                        data-test="engine-queue-timeout"
+                      />
+                      <el-tag
+                        v-if="overridden.has('queue-timeout-seconds')"
+                        size="small"
+                        type="warning"
+                        effect="plain"
+                      >已修改</el-tag>
+                    </div>
+                    <span class="field-hint">排队超过它即判失败并写明原因；0 = 不超时。默认：{{ defaults?.queueTimeoutSeconds }} 秒</span>
+                  </div>
+                </el-form-item>
               </div>
-            </el-form-item>
+            </section>
 
-            <el-form-item label="单任务并行度上限" class="field-item">
-              <div class="field">
-                <div class="control">
-                  <el-input-number
-                    v-model="form.maxParallelismPerTask"
-                    :min="1"
-                    :max="1024"
-                    :step="1"
-                    controls-position="right"
-                    data-test="engine-max-parallelism"
-                  />
-                  <el-tag
-                    v-if="overridden.has('max-parallelism-per-task')"
-                    size="small"
-                    type="warning"
-                    effect="plain"
-                  >已修改</el-tag>
-                </div>
-                <span class="field-hint">
-                  防单个任务吃满集群（它占的 slot = 并行度）。默认：{{ defaults?.maxParallelismPerTask }}
-                </span>
+            <section class="field-group">
+              <div class="field-group__head">
+                <span class="field-group__title">单任务并行度</span>
+                <span class="field-group__hint">防单个任务吃满整个集群（它占的 slot 数 = 并行度）</span>
               </div>
-            </el-form-item>
+              <div class="fields">
+                <el-form-item label="单任务并行度上限" class="field-item field-item--wide">
+                  <div class="field">
+                    <div class="control">
+                      <el-input-number
+                        v-model="form.maxParallelismPerTask"
+                        :min="1"
+                        :max="1024"
+                        :step="1"
+                        controls-position="right"
+                        data-test="engine-max-parallelism"
+                      />
+                      <el-tag
+                        v-if="overridden.has('max-parallelism-per-task')"
+                        size="small"
+                        type="warning"
+                        effect="plain"
+                      >已修改</el-tag>
+                    </div>
+                    <span class="field-hint">
+                      防单个任务吃满集群（它占的 slot = 并行度）。默认：{{ defaults?.maxParallelismPerTask }}
+                    </span>
+                  </div>
+                </el-form-item>
+              </div>
+            </section>
           </div>
-
-          <el-form-item v-if="isAdmin" class="submit-item">
-            <el-button type="primary" :loading="saving" data-test="engine-save" @click="onSave">保存</el-button>
-            <el-button data-test="engine-reset" @click="onResetToDefaults">填入默认值</el-button>
-            <span class="field-hint inline">保存后立即生效；与默认值相同的项会自动恢复为"跟随配置文件"。</span>
-          </el-form-item>
         </el-form>
 
-        <el-descriptions v-if="overridden.size > 0" :column="2" border size="small" class="overridden">
-          <el-descriptions-item
-            v-for="key in settings?.overridden ?? []"
-            :key="key"
-            :label="ENGINE_SETTING_LABELS[key] ?? key"
-          >
-            <el-tag size="small" type="warning" effect="plain">已覆盖默认值</el-tag>
-          </el-descriptions-item>
-        </el-descriptions>
+        <!--
+          提交条：卡片底部的通条，主按钮压在右下角。
+          原来是表单里最后一个 el-form-item（左边距被 label 宽度顶掉 168px），
+          「保存」落在栏中间，既不像结尾也不像主操作——用户滚到底还要找一下哪个是保存。
+        -->
+        <div v-if="isAdmin" class="submit-bar">
+          <span class="field-hint inline">保存后立即生效；与默认值相同的项会自动恢复为"跟随配置文件"。</span>
+          <el-button data-test="engine-reset" @click="onResetToDefaults">填入默认值</el-button>
+          <el-button type="primary" :loading="saving" data-test="engine-save" @click="onSave">保存</el-button>
+        </div>
       </el-card>
     </div>
   </section>
@@ -327,6 +389,17 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: var(--da-gap-block);
+}
+
+.head-text {
+  min-width: 0;
+}
+
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  flex-wrap: wrap;
 }
 
 /*
@@ -347,25 +420,26 @@ onMounted(async () => {
   min-width: 0;
 }
 
-.intro-card h2 {
-  margin: 0 0 var(--da-space-1);
-  font-size: 16px;
-  line-height: 1.35;
-}
-
 .hint {
   margin: 0 0 var(--da-space-1);
   color: var(--da-text-muted);
   font-size: var(--da-font-sm);
-  line-height: 1.6;
+  line-height: var(--da-line-relaxed);
 }
 
 .hint:last-child {
   margin-bottom: 0;
 }
 
+/*
+ * 「容量 ≠ 准入门槛」这段说明原来只是橙色文字，和上一段同样粗细，读起来像同一条要求的续写。
+ * 现在给左侧 2px 警示刻度 + 正文色：它是需要被读到的一条限定条件，不是报错。
+ */
 .hint.warn {
-  color: var(--el-color-warning-dark-2);
+  margin-top: var(--da-space-2);
+  padding-left: var(--da-space-2);
+  border-left: 2px solid var(--da-warning);
+  color: var(--da-text);
 }
 
 .card-header {
@@ -376,9 +450,11 @@ onMounted(async () => {
 }
 
 .card-title {
-  font-weight: 600;
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
 }
 
+/* ── 容量 ───────────────────────────────────────────────────── */
 .capacity-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
@@ -392,42 +468,137 @@ onMounted(async () => {
   min-width: 0;
 }
 
+/* message 一行独占整行：它是引擎给的原文，折行比截断有用 */
 .capacity-item.wide {
   grid-column: 1 / -1;
+  padding-top: var(--da-space-2);
+  border-top: 1px solid var(--da-border);
 }
 
 .capacity-item .label {
-  font-size: var(--da-font-sm);
   color: var(--da-text-muted);
+  font-size: var(--da-font-2xs);
+  line-height: 1.4;
 }
 
+/* 等宽数字：五个容量事实纵向比对时不会跳列 */
 .capacity-item .value {
-  font-size: 17px;
-  font-weight: 600;
+  color: var(--da-text-strong);
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-lg);
+  font-weight: var(--da-weight-semibold);
   line-height: 1.3;
+  font-variant-numeric: tabular-nums;
 }
 
 .capacity-item .value.strong {
-  color: var(--el-color-success-dark-2);
+  color: var(--da-success);
 }
 
-.mono {
-  font-family: var(--da-font-mono);
+.capacity-item .value.mono {
   font-size: var(--da-font-sm);
-  font-weight: 400;
+  font-weight: var(--da-weight-normal);
+  color: var(--da-text);
   overflow-wrap: anywhere;
 }
 
-/* 6 个字段两列排：1280 下从 6 行压到 3 行，一屏可见全部策略项 */
+/* ── 覆盖值 ─────────────────────────────────────────────────── */
+.overridden-block {
+  margin-bottom: var(--da-space-3);
+}
+
+.block-title {
+  margin: 0 0 var(--da-space-1);
+  color: var(--da-text-muted);
+  font-size: var(--da-font-2xs);
+  font-weight: var(--da-weight-semibold);
+  letter-spacing: var(--da-tracking-wide);
+  line-height: 1.4;
+}
+
+.overridden {
+  margin: 0;
+}
+
+/* ── 字段组 ─────────────────────────────────────────────────── */
+.field-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--da-space-3);
+}
+
+/*
+ * 每组 = 一条描边 + 一个浅底表头 + 内部两列字段。
+ * 组与组之间靠间距分开，组内靠表头那条发丝线分开；不再给每个字段单独描边，
+ * 否则一屏会出现 6 个框，边界比内容还多。
+ */
+.field-group {
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  overflow: hidden;
+}
+
+.field-group__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--da-space-2);
+  padding: 5px var(--da-space-3);
+  border-bottom: 1px solid var(--da-border);
+  background: var(--da-surface-2);
+  flex-wrap: wrap;
+}
+
+.field-group__title {
+  color: var(--da-text-muted);
+  font-size: var(--da-font-2xs);
+  font-weight: var(--da-weight-semibold);
+  letter-spacing: var(--da-tracking-wide);
+  line-height: 1.5;
+}
+
+.field-group__hint {
+  color: var(--da-text-muted);
+  font-size: var(--da-font-2xs);
+  line-height: 1.5;
+}
+
+/*
+ * 两列：1280 下 6 个字段从 6 行压到 3 行（组内 2 列），一屏可见全部策略项。
+ * 列宽取 1fr 而不是 auto：这样左右两列的标签起点、控件起点在每个组里都对齐成同一竖直线。
+ */
 .fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
-  gap: 0 var(--da-space-5);
+  gap: 0 var(--da-space-4);
+  padding: var(--da-space-3) var(--da-space-3) 0;
 }
 
-.field-item {
+/* 0,4,0：压过 base.css 的 .el-form-item.el-form-item 默认 16px 下边距，否则组内会多出一截空白 */
+.fields :deep(.el-form-item.field-item) {
+  margin-bottom: var(--da-space-3);
   min-width: 0;
-  margin-bottom: var(--da-space-2);
+}
+
+/*
+ * 组内落单的字段（排队超时、单任务并行度）占满整行，并且把说明文字放到控件右侧。
+ * 不改的话网格第二行只在左列有一个控件、右列空白——一屏出现两块「半个格子」的空白，
+ * 看起来像内容没加载完。整行排布 + 行内说明把这个洞填掉，行高不变。
+ */
+.fields :deep(.el-form-item.field-item--wide) {
+  grid-column: 1 / -1;
+}
+
+.field-item--wide .field {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px var(--da-space-3);
+}
+
+.field-item--wide .field-hint {
+  flex: 1 1 240px;
+  min-width: 0;
 }
 
 .field {
@@ -443,24 +614,50 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: var(--da-space-2);
+  /* 「已修改」标签在窄列里允许掉到下一行：宁可多一行，也不要让它挤出容器 */
+  flex-wrap: wrap;
+  min-height: var(--da-control-h);
+}
+
+/* 控件统一宽度：一列里 150px 与 190px 两种宽度的数字框会让「严格网格」失效 */
+.control :deep(.el-input-number) {
+  width: 168px;
+}
+
+/* 数字用等宽字体：改 slot 上限这类操作要能一眼数清位数（10000 / 100000 差一位） */
+.control :deep(.el-input__inner) {
+  font-family: var(--da-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .field-hint {
   color: var(--da-text-muted);
-  font-size: var(--da-font-sm);
-  line-height: 1.45;
+  font-size: var(--da-font-2xs);
+  line-height: 1.5;
 }
 
 .field-hint.inline {
-  margin-left: var(--da-space-2);
+  flex: 1 1 240px;
+  min-width: 0;
+  font-size: var(--da-font-sm);
 }
 
-.submit-item {
-  margin: var(--da-space-1) 0 0;
-}
-
-.overridden {
-  margin-top: var(--da-space-2);
+/* ── 提交条 ─────────────────────────────────────────────────── */
+/*
+ * 负边距把这条拉满卡片宽度：el-card__body 有 16px 内边距，
+ * 不抵消的话「通条」两侧会缩进去，看起来仍是一块浮在中间的表单项。
+ */
+.submit-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--da-space-2);
+  flex-wrap: wrap;
+  margin: 0 calc(var(--da-space-4) * -1) calc(var(--da-space-4) * -1);
+  padding: 9px var(--da-space-4);
+  border-top: 1px solid var(--da-border);
+  border-radius: 0 0 var(--da-radius-lg) var(--da-radius-lg);
+  background: var(--da-surface-2);
 }
 
 /*

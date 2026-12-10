@@ -144,7 +144,10 @@ watch(
         />
         <div v-if="tablesError" class="pane-error" data-test="schema-tables-error">{{ tablesError }}</div>
         <el-skeleton v-else-if="tablesLoading" :rows="6" animated />
-        <el-empty v-else-if="filteredTables.length === 0" description="没有匹配的表" :image-size="60" />
+        <div v-else-if="filteredTables.length === 0" class="da-empty">
+          <p class="da-empty__title">没有匹配的表</p>
+          <p class="da-empty__hint">换个关键字，或清空搜索框看全部表。</p>
+        </div>
         <el-table
           v-else
           :data="filteredTables"
@@ -167,33 +170,33 @@ watch(
           <el-alert type="error" :closable="false" show-icon title="读取表结构失败" :description="schemaError" />
         </div>
         <el-skeleton v-else-if="schemaLoading" :rows="6" animated />
-        <el-empty v-else-if="!schema" description="请选择左侧的表" :image-size="70" />
+        <div v-else-if="!schema" class="da-empty">
+          <p class="da-empty__title">请选择左侧的表</p>
+          <p class="da-empty__hint">选中后会在这里显示列、索引与建表语句。</p>
+        </div>
         <template v-else>
           <div class="schema-head">
             <div>
               <h3 data-test="schema-table-name">{{ schema.table }}</h3>
               <p class="schema-meta">
                 <span>{{ schema.database }}</span>
-                <span v-if="schema.engine">· {{ schema.engine }}</span>
+                <span v-if="schema.engine">{{ schema.engine }}</span>
                 <span>{{ totalRows }} 列</span>
-                <span v-if="schema.tableComment">· {{ schema.tableComment }}</span>
+                <span v-if="schema.tableComment">{{ schema.tableComment }}</span>
               </p>
             </div>
-            <el-tag v-if="schema.tableType === 'VIEW'" type="info" size="small">视图</el-tag>
+            <el-tag v-if="schema.tableType === 'VIEW'" type="info" size="small" effect="plain">视图</el-tag>
           </div>
 
-          <el-alert
-            v-if="schema.truncated"
-            type="warning"
-            :closable="false"
-            show-icon
-            title="列数超过上限，仅展示前 500 列"
-            class="truncated-alert"
-          />
+          <!-- 截断提示：一条原则性说明，用发丝线上的通知行而不是黄色告警块——它不影响「能不能看」，只影响「看全没看全」 -->
+          <p v-if="schema.truncated" class="schema-note">
+            <i class="da-dot da-dot--warn" aria-hidden="true" />
+            列数超过上限，仅展示前 500 列
+          </p>
 
           <div v-if="schema.keyModel" class="key-model" data-test="schema-key-model">
             <div class="key-model-line">
-              <el-tag :type="schema.keyModel.type === 'UNIQUE' ? 'warning' : 'info'" size="small">
+              <el-tag :type="schema.keyModel.type === 'UNIQUE' ? 'warning' : 'info'" size="small" effect="plain">
                 {{ schema.keyModel.type }} KEY
               </el-tag>
               <span class="mono">{{ schema.keyModel.keyColumns.join(', ') || '—' }}</span>
@@ -228,7 +231,7 @@ watch(
                 <el-table-column prop="name" label="索引名" min-width="140" />
                 <el-table-column label="唯一" width="80">
                   <template #default="{ row }">
-                    <el-tag :type="row.unique ? 'success' : 'info'" size="small">
+                    <el-tag :type="row.unique ? 'success' : 'info'" size="small" effect="plain">
                       {{ row.unique ? '唯一' : '普通' }}
                     </el-tag>
                   </template>
@@ -256,104 +259,162 @@ watch(
 </template>
 
 <style scoped>
+/*
+ * 两栏：左表列表 / 右结构。
+ * 原来是「border-right + 16px gap」：竖线落在列表左内边距之外，看起来像把列表切掉了一条边，
+ * 而 16px 的 gap 又在竖线右侧多出一段谁也不属于的空白。
+ * 改成无 gap + 右内边距 + 竖线，竖线正好落在两栏的分界上。
+ */
 .schema-layout {
   display: grid;
-  grid-template-columns: 300px 1fr;
-  gap: 16px;
+  grid-template-columns: 296px minmax(0, 1fr);
+  gap: 0;
   min-height: 460px;
 }
 
 .table-pane {
+  min-width: 0;
+  padding-right: var(--da-space-4);
   border-right: 1px solid var(--da-border);
-  padding-right: 12px;
+}
+
+.schema-pane {
+  min-width: 0;
+  padding-left: var(--da-space-4);
 }
 
 .table-search {
-  margin-bottom: 10px;
+  margin-bottom: var(--da-space-2);
 }
 
 .pane-error {
-  padding: 12px;
-  font-size: 13px;
-  color: var(--el-color-danger);
+  padding: var(--da-space-3);
+  color: var(--da-danger);
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
 }
 
+/* 表名是这一屏的主标识：等宽 + 加粗，只到 17px，不与弹窗标题抢层级 */
 .schema-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 10px;
+  gap: var(--da-space-3);
+  margin-bottom: var(--da-space-2);
 }
 
 .schema-head h3 {
   margin: 0;
-  font-size: 16px;
+  overflow-wrap: anywhere;
   color: var(--da-text-strong);
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-lg);
+  font-weight: var(--da-weight-semibold);
 }
 
 .schema-meta {
-  margin: 4px 0 0;
   display: flex;
-  gap: 8px;
-  font-size: 12px;
+  flex-wrap: wrap;
+  gap: 0;
+  margin: var(--da-space-1) 0 0;
   color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
 }
 
+/*
+ * 分隔符交给 CSS：原来模板里手写「· 」，再叠加 flex 的 8px gap 后，
+ * 每个「·」两侧的空隙一宽一窄，读起来像几个人名挂在同一行却分了组。
+ */
+.schema-meta span + span::before {
+  content: '·';
+  margin: 0 var(--da-space-2);
+  color: var(--da-text-faint);
+}
+
+/*
+ * Doris Key 模型：原来是一整块浅黄底 + 黄边框，第一眼像「出错了」。
+ * 它其实只是模型说明，真正要人注意的只有 UNIQUE 模型覆盖旧值那一条；
+ * 改成白底 + 发丝线 + 2px 琥珀竖轨后仍是「被标注的区域」，但不再是告警。
+ */
 .key-model {
-  padding: 10px 12px;
-  margin-bottom: 10px;
-  border-radius: 8px;
-  background: var(--el-color-warning-light-9);
-  border: 1px solid var(--el-color-warning-light-7);
+  margin-bottom: var(--da-space-2);
+  padding: var(--da-space-2) var(--da-space-3);
+  border: 1px solid var(--da-border);
+  border-left: 2px solid var(--da-accent);
+  border-radius: var(--da-radius-sm);
+  background: var(--da-surface);
 }
 
 .key-model-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  font-size: 13px;
+  gap: var(--da-space-2);
+  font-size: var(--da-font-base);
 }
 
-.key-model-hint {
-  margin: 8px 0 0;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--el-color-warning-dark-2);
+/* 键列是标识符：等宽，且允许任意位置断行（Doris 的复合键列名常常很长） */
+.mono {
+  overflow-wrap: anywhere;
+  color: var(--da-text);
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-sm);
 }
 
 .distribution {
-  font-size: 12px;
   color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
 }
 
-.mono {
-  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
-  font-size: 12px;
+/* 覆盖旧值这类「会导致数据看起来不对」的提示用警告色文字，而不是整块底色 */
+.key-model-hint {
+  margin: var(--da-space-2) 0 0;
+  color: var(--da-warning);
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
 }
 
-.truncated-alert {
-  margin-bottom: 10px;
+/* 截断说明：一条原则性提示，占一行，不另起一个带边框的告警块 */
+.schema-note {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  margin: 0 0 var(--da-space-2);
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
 }
 
 .index-collapse,
 .ddl-collapse {
-  margin-top: 10px;
+  margin-top: var(--da-space-2);
 }
 
+/* DDL：凹陷底 + 等宽 + 发丝线，与上面的白色表格形成「工具区 / 阅读区」的材质差别 */
 .ddl {
   margin: 0;
-  padding: 10px;
+  padding: var(--da-space-3);
   max-height: 260px;
   overflow: auto;
-  border-radius: 6px;
-  background: var(--el-fill-color-light);
-  font-size: 12px;
-  line-height: 1.5;
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-sm);
+  background: var(--da-bg-sunken);
+  color: var(--da-text);
+  font-family: var(--da-font-mono);
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
+  tab-size: 4;
 }
 
-:deep(.table-row-active) {
-  background: var(--el-color-primary-light-9);
+/*
+ * 选中表：琥珀浅底 + 左刻度。
+ * 原来只染浅底，而 EP 的 highlight-current-row 又叠了一层自己的底色，
+ * 两套颜色混在一起，暗色下几乎看不出选中行（2026-12 视觉走查）。
+ */
+:deep(.el-table__body tr.table-row-active > td.el-table__cell) {
+  background: var(--da-accent-soft);
+}
+
+:deep(.el-table__body tr.table-row-active > td.el-table__cell:first-child) {
+  box-shadow: inset 2px 0 0 var(--da-accent);
 }
 </style>

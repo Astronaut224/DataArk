@@ -61,30 +61,83 @@ const active = computed(() => {
 </template>
 
 <style scoped>
+/*
+ * 子导航做成「分段条」而不是一排按钮。
+ *
+ * 改之前：每个页签是一块 6px 圆角的浅琥珀底块，六个页签并排时像六个按钮，
+ * 与上方页头、下方白色面板抢层级——它只是「同一组视图」的切换器，不该看起来可提交。
+ *
+ * 改之后：一条贴地的基线 + 激活项 2px 琥珀下划线（与顶栏完全同一种激活语言），
+ * 只靠字重与颜色变化表达选中。高度压到 30px，紧贴页头，不额外吃掉纵向空间。
+ */
 .ops-tabs {
   display: flex;
   flex: none;
+  align-items: stretch;
   gap: 2px;
-  padding-bottom: var(--da-space-1);
-  border-bottom: 1px solid var(--da-border);
+  /*
+   * 基线用 inset box-shadow 而不是 border-bottom：
+   * 这里是横向滚动容器（overflow-y: hidden 会裁掉溢出到盒子外的子元素），
+   * 用 border 时激活态那 2px 琥珀条必须 `bottom: -1px` 才能压住它，正好被裁掉一半。
+   * inset 阴影画在 padding box 内侧、且不随内容滚动，激活条 `bottom: 0` 就能完整覆盖它。
+   */
+  box-shadow: inset 0 -1px 0 var(--da-border);
+  /* 窄屏横向滚动而不是换行：换行会把这条「一条线」的导航折成两行，破坏基线 */
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+
+/* 隐藏滚动条：页签本身已经是可点的指示器，再挂一条滚动条反而让页头变重 */
+.ops-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .ops-tab {
-  padding: var(--da-space-1) var(--da-space-3);
-  border-radius: 6px;
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 30px;
+  padding: 0 var(--da-space-3);
+  border-radius: var(--da-radius-sm) var(--da-radius-sm) 0 0;
   color: var(--da-text-muted);
   font-size: var(--da-font-base);
+  font-weight: var(--da-weight-medium);
   text-decoration: none;
+  white-space: nowrap;
+  transition: color var(--da-dur-fast) var(--da-ease),
+    background-color var(--da-dur-fast) var(--da-ease);
 }
 
 .ops-tab:hover {
-  background: var(--el-fill-color-light);
+  background: var(--da-surface-2);
   color: var(--da-text-strong);
 }
 
 .ops-tab.is-active {
-  background: var(--el-color-primary-light-9);
-  color: var(--el-color-primary);
-  font-weight: 600;
+  color: var(--da-text-strong);
+  font-weight: var(--da-weight-semibold);
+}
+
+/*
+ * 激活下划线盖住基线：激活项底边 2px 琥珀条正好覆盖那条 1px 发丝线，
+ * 视觉上「这条线在这一格变成了琥珀」，与顶栏导航的激活态一致。
+ */
+.ops-tab.is-active::after {
+  content: '';
+  position: absolute;
+  right: var(--da-space-1);
+  bottom: 0;
+  left: var(--da-space-1);
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--da-accent);
+}
+
+.ops-tab:focus-visible {
+  outline-offset: -2px;
 }
 </style>

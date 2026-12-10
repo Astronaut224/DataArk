@@ -119,19 +119,22 @@ function applyResult(data: SsoSetting) {
 
 <template>
   <section class="page">
-    <OpsTabs />
-
-    <header class="page-header">
-      <div>
-        <h1>统一登录</h1>
-        <p class="subtitle">
+    <header class="da-page-head">
+      <div class="head-text">
+        <p class="da-eyebrow">运维中心 · SSO</p>
+        <h2>统一登录</h2>
+        <p class="da-page-sub">
           配置后，用户在 znws 顶栏点本系统的入口即可免密进入。保存立即生效，不需要重启。
         </p>
       </div>
-      <el-tag v-if="setting" :type="fromUi ? 'success' : 'info'" data-test="sso-source">
-        {{ fromUi ? '界面配置生效' : '环境变量生效' }}
-      </el-tag>
+      <div class="da-page-actions">
+        <el-tag v-if="setting" :type="fromUi ? 'success' : 'info'" data-test="sso-source" effect="plain">
+          {{ fromUi ? '界面配置生效' : '环境变量生效' }}
+        </el-tag>
+      </div>
     </header>
+
+    <OpsTabs />
 
     <el-alert
       v-if="error"
@@ -152,72 +155,97 @@ function applyResult(data: SsoSetting) {
       data-test="sso-decrypt-failed"
     />
 
-    <el-card v-loading="loading" class="sso-card" shadow="never">
-      <el-form label-position="top">
-        <el-form-item>
-          <template #label>
-            <span class="label-strong">启用统一登录</span>
-          </template>
-          <el-checkbox v-model="form.enabled" data-test="sso-enabled">
-            允许用户从 znws 免登进入本系统
-          </el-checkbox>
-        </el-form-item>
+    <div v-loading="loading" class="sso-body">
+      <!--
+        面板一：开关。两个勾选框各自是一句完整的话，不需要额外标签——
+        改之前它们挂在 el-form-item 的 label 槽里，标签与说明各占一行，纵向白吃 60px。
+      -->
+      <section class="da-panel">
+        <header class="da-panel__head">
+          <span class="da-panel__title">接入开关</span>
+          <span class="da-panel__hint">保存立即生效；「允许统一登录」仍须在用户管理里逐个放行</span>
+        </header>
+        <div class="da-panel__body">
+          <el-form class="switch-form" label-position="top">
+            <el-form-item>
+              <template #label>
+                <span class="label-strong">启用统一登录</span>
+              </template>
+              <el-checkbox v-model="form.enabled" data-test="sso-enabled">
+                允许用户从 znws 免登进入本系统
+              </el-checkbox>
+            </el-form-item>
 
-        <div class="grid">
-          <el-form-item label="znws 验票地址">
-            <el-input
-              v-model="form.verifyUrl"
-              placeholder="http://<身份源地址>/api/sso/verify"
-              data-test="sso-verify-url"
-            />
-            <p class="hint">
-              从 znws「设置 → 外部系统接入」里本系统条目的「接入信息」复制；改完保存立即生效。
-            </p>
-          </el-form-item>
-
-          <el-form-item label="默认落地页">
-            <el-input v-model="form.defaultLandingPath" placeholder="/overview" data-test="sso-landing" />
-            <p class="hint">票据里带了落地路径时以票据为准；这里只做兜底。必须是以 / 开头的站内路径。</p>
-          </el-form-item>
+            <el-form-item>
+              <el-checkbox v-model="form.autoProvision" data-test="sso-auto-provision">
+                本地没有账号时，自动创建普通用户（只读；绝不自动创建管理员）
+              </el-checkbox>
+            </el-form-item>
+          </el-form>
         </div>
+      </section>
 
-        <el-form-item label="共享密钥（PSK）">
-          <el-input
-            v-model="form.psk"
-            type="password"
-            show-password
-            :placeholder="configured ? '已配置（留空保持）' : '尚未配置，请粘贴 znws 生成的共享密钥'"
-            data-test="sso-psk"
-          />
-          <p class="hint">
-            密钥只写不读，保存后不会再显示。轮换时在 znws 重新生成，把新值粘贴到这里保存即可。
-          </p>
-        </el-form-item>
+      <!--
+        面板二：验票地址 / 落地页 / 密钥。前两项两列并排（窄屏折成一列），
+        密钥独占整行——它是页面上唯一「只写不读」的字段，独占一行更不容易被当成可回显的普通输入。
+      -->
+      <section class="da-panel">
+        <header class="da-panel__head">
+          <span class="da-panel__title">验票与密钥</span>
+          <span class="da-panel__hint">密钥只写不读；留空保存表示保持不变</span>
+        </header>
+        <el-form class="config-form" label-position="top">
+          <div class="da-panel__body config-body">
+            <div class="grid">
+              <el-form-item label="znws 验票地址">
+                <el-input
+                  v-model="form.verifyUrl"
+                  placeholder="http://<身份源地址>/api/sso/verify"
+                  data-test="sso-verify-url"
+                />
+                <p class="da-hint">
+                  从 znws「设置 → 外部系统接入」里本系统条目的「接入信息」复制；改完保存立即生效。
+                </p>
+              </el-form-item>
 
-        <el-form-item>
-          <el-checkbox v-model="form.autoProvision" data-test="sso-auto-provision">
-            本地没有账号时，自动创建普通用户（只读；绝不自动创建管理员）
-          </el-checkbox>
-        </el-form-item>
+              <el-form-item label="默认落地页">
+                <el-input v-model="form.defaultLandingPath" placeholder="/overview" data-test="sso-landing" />
+                <p class="da-hint">票据里带了落地路径时以票据为准；这里只做兜底。必须是以 / 开头的站内路径。</p>
+              </el-form-item>
+            </div>
 
-        <div class="actions">
-          <el-button type="primary" :loading="saving" data-test="sso-save" @click="save">保存配置</el-button>
-          <el-button
-            :disabled="!configured || saving"
-            data-test="sso-clear-psk"
-            @click="clearSecret"
-          >
-            清除密钥
-          </el-button>
-          <span v-if="setting?.updatedAt" class="saved-at" data-test="sso-updated-at">
-            最近保存：{{ setting.updatedAt }}{{ setting.updatedBy ? `（${setting.updatedBy}）` : '' }}
-          </span>
-        </div>
-      </el-form>
-    </el-card>
+            <el-form-item label="共享密钥（PSK）">
+              <el-input
+                v-model="form.psk"
+                type="password"
+                show-password
+                :placeholder="configured ? '已配置（留空保持）' : '尚未配置，请粘贴 znws 生成的共享密钥'"
+                data-test="sso-psk"
+              />
+              <p class="da-hint">
+                密钥只写不读，保存后不会再显示。轮换时在 znws 重新生成，把新值粘贴到这里保存即可。
+              </p>
+            </el-form-item>
+          </div>
+          <footer class="da-panel__foot actions">
+            <el-button type="primary" :loading="saving" data-test="sso-save" @click="save">保存配置</el-button>
+            <el-button
+              :disabled="!configured || saving"
+              data-test="sso-clear-psk"
+              @click="clearSecret"
+            >
+              清除密钥
+            </el-button>
+            <span v-if="setting?.updatedAt" class="saved-at" data-test="sso-updated-at">
+              最近保存：{{ setting.updatedAt }}{{ setting.updatedBy ? `（${setting.updatedBy}）` : '' }}
+            </span>
+          </footer>
+        </el-form>
+      </section>
+    </div>
 
-    <p class="footnote">
-      「允许统一登录」是**账号级**开关，在「用户管理」里逐个勾选。未放行的账号即使 znws 认了身份也会被拒绝——
+    <p class="da-hint footnote">
+      「允许统一登录」是<strong>账号级</strong>开关，在「用户管理」里逐个勾选。未放行的账号即使 znws 认了身份也会被拒绝——
       这是为了防止两个系统里同名账号被互相认领。
     </p>
   </section>
@@ -225,70 +253,98 @@ function applyResult(data: SsoSetting) {
 
 <style scoped>
 .page {
-  padding: 1.5rem 2rem 3rem;
-}
-
-.page-header {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 1rem;
-  margin: 1rem 0;
+  flex-direction: column;
+  gap: var(--da-gap-block);
+  /* App.vue 的 .app-main 已给页面级内边距，这里不再叠加（原来 1.5rem/2rem 等于双层留白） */
+  padding: 0;
 }
 
-h1 {
-  margin: 0 0 0.35rem;
-  font-size: 1.25rem;
-}
-
-.subtitle {
-  margin: 0;
-  color: #64748b;
-  font-size: 0.9rem;
+.head-text {
+  min-width: 0;
 }
 
 .page-error {
-  margin-bottom: 1rem;
+  flex: none;
+  margin: 0;
 }
 
-.sso-card {
-  max-width: 60rem;
+.sso-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--da-gap-block);
+  max-width: 62rem;
 }
 
+/* 面板要裁掉表单四角，否则内容会顶破 12px 圆角 */
+.da-panel {
+  overflow: hidden;
+}
+
+/* 两个开关各占一行、行距 12px：比 el-form-item 默认的 16px 下边距更紧凑 */
+.switch-form :deep(.el-form-item) {
+  margin-bottom: var(--da-space-3);
+}
+
+.switch-form :deep(.el-form-item:last-child) {
+  margin-bottom: 0;
+}
+
+.switch-form :deep(.el-form-item__label) {
+  padding-bottom: 2px;
+}
+
+/* 验证地址 / 落地页两列并排；1680 宽下不会各拉成 800px 的长条 */
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
-  gap: 0 1.5rem;
+  gap: 0 var(--da-space-4);
+}
+
+.config-body :deep(.el-input) {
+  width: 100%;
+}
+
+/* 说明文字紧跟控件，去掉 form-item 默认下边距造成的"说明与下一个控件一样远" */
+.config-form :deep(.el-form-item) {
+  margin-bottom: var(--da-space-3);
+}
+
+.config-form .da-hint {
+  margin-top: 3px;
 }
 
 .label-strong {
-  font-weight: 600;
-}
-
-.hint {
-  margin: 0.35rem 0 0;
-  color: #94a3b8;
-  font-size: 0.8rem;
-  line-height: 1.6;
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
 }
 
 .actions {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  margin-top: 0.5rem;
+  gap: var(--da-space-2);
+  flex-wrap: wrap;
 }
 
 .saved-at {
-  color: #94a3b8;
-  font-size: 0.8rem;
+  margin-left: auto;
+  color: var(--da-text-muted);
+  font-size: var(--da-font-2xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .footnote {
-  max-width: 60rem;
-  margin: 1rem 0 0;
-  color: #64748b;
-  font-size: 0.85rem;
-  line-height: 1.7;
+  max-width: 76ch;
+  margin: 0;
+}
+
+.footnote strong {
+  color: var(--da-text);
+}
+
+@media (max-width: 900px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

@@ -95,8 +95,9 @@ onMounted(load)
 <template>
   <section class="ops-page">
     <header class="da-page-head">
-      <div>
-        <h2>运维中心</h2>
+      <div class="head-text">
+        <p class="da-eyebrow">运维中心 · Logs</p>
+        <h2>运行日志</h2>
         <p class="da-page-sub">任务执行记录与错误摘要，用于定位失败原因。完整 Flink 作业日志尚未接入。</p>
       </div>
     </header>
@@ -111,8 +112,20 @@ onMounted(load)
       data-test="ops-logs-notice"
     />
 
-    <div class="toolbar">
-      <el-select v-model="status" placeholder="全部状态" clearable class="status-select" data-test="ops-logs-status" @change="() => load('manual')">
+    <!--
+      筛选与刷新收进 .da-toolbar：原来它们是裸放在页面上的几件控件，
+      与下方表格之间没有任何「这是一组筛选」的视觉分组；工具条给一层浅底 + 发丝线即可。
+      计数与实时徽标用 spacer 推到右端，保持在同一条视平线上。
+    -->
+    <div class="da-toolbar">
+      <el-select
+        v-model="status"
+        placeholder="全部状态"
+        clearable
+        class="status-select"
+        data-test="ops-logs-status"
+        @change="() => load('manual')"
+      >
         <el-option v-for="s in STATUS_OPTIONS" :key="s" :label="RUN_STATUS_LABEL[s]" :value="s" />
       </el-select>
       <el-select v-model="limit" class="limit-select" data-test="ops-logs-limit" @change="() => load('manual')">
@@ -121,7 +134,8 @@ onMounted(load)
         <el-option :value="100" label="最近 100 条" />
       </el-select>
       <el-button :loading="manualRefreshing" data-test="ops-logs-refresh" @click="refreshNow">刷新</el-button>
-      <span class="hint">共 {{ items.length }} 条</span>
+      <span class="da-toolbar__spacer" />
+      <span class="da-count">共 {{ items.length }} 条</span>
       <LiveBadge
         :last-updated-at="lastUpdatedAt"
         :interval-ms="15_000"
@@ -134,47 +148,62 @@ onMounted(load)
 
     <el-alert v-if="error" type="error" show-icon :closable="false" :title="error" data-test="ops-logs-error" />
 
-    <el-table
-      v-loading="loading"
-      :data="items"
-      size="small"
-      data-test="ops-logs-table"
-      empty-text="没有运行记录：提交任务后这里会出现记录"
-      @row-click="(row: OverviewRunItem) => openDetail(row)"
-    >
-      <el-table-column label="时间" width="160">
-        <template #default="{ row }"><span class="da-num">{{ formatTime(row.createdAt) }}</span></template>
-      </el-table-column>
-      <el-table-column label="任务" min-width="180">
-        <template #default="{ row }">
-          <el-button link type="primary" @click.stop="toTask(row.taskId)">{{ row.taskName }}</el-button>
-        </template>
-      </el-table-column>
-      <el-table-column label="状态" width="110">
-        <template #default="{ row }">
-          <el-tag size="small" :type="RUN_STATUS_TAG[row.status as RunStatus] ?? 'info'">
-            {{ RUN_STATUS_LABEL[row.status as RunStatus] ?? row.status }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column label="触发" width="90">
-        <template #default="{ row }">{{ row.trigger === 'RESUME' ? '恢复' : '提交' }}</template>
-      </el-table-column>
-      <el-table-column label="摘要" min-width="300">
-        <template #default="{ row }">
-          <span class="message">{{ row.message || '—' }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="操作" width="90">
-        <template #default="{ row }">
-          <el-button link type="primary" data-test="ops-logs-detail" @click.stop="openDetail(row)">详情</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
+    <!--
+      运行记录列表：整块放进 .da-panel（标题 + 计数 + 无内边距表体），
+      与页面其它卡片共用同一条发丝线与圆角，表格不再是"贴在页面上的白矩形"。
+    -->
+    <section class="da-panel">
+      <header class="da-panel__head">
+        <span class="da-panel__title">
+          运行记录
+          <span class="da-count">{{ items.length }}</span>
+        </span>
+        <span class="da-panel__hint">点击任意一行查看错误摘要与耗时</span>
+      </header>
+      <div class="da-panel__body da-panel__body--flush">
+        <el-table
+          v-loading="loading"
+          :data="items"
+          size="small"
+          data-test="ops-logs-table"
+          empty-text="没有运行记录：提交任务后这里会出现记录"
+          @row-click="(row: OverviewRunItem) => openDetail(row)"
+        >
+          <el-table-column label="时间" width="160">
+            <template #default="{ row }"><span class="da-num">{{ formatTime(row.createdAt) }}</span></template>
+          </el-table-column>
+          <el-table-column label="任务" min-width="180">
+            <template #default="{ row }">
+              <el-button link type="primary" @click.stop="toTask(row.taskId)">{{ row.taskName }}</el-button>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="110">
+            <template #default="{ row }">
+              <el-tag size="small" :type="RUN_STATUS_TAG[row.status as RunStatus] ?? 'info'">
+                {{ RUN_STATUS_LABEL[row.status as RunStatus] ?? row.status }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="触发" width="90">
+            <template #default="{ row }">{{ row.trigger === 'RESUME' ? '恢复' : '提交' }}</template>
+          </el-table-column>
+          <el-table-column label="摘要" min-width="300">
+            <template #default="{ row }">
+              <span class="message">{{ row.message || '—' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="90">
+            <template #default="{ row }">
+              <el-button link type="primary" data-test="ops-logs-detail" @click.stop="openDetail(row)">详情</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+    </section>
 
     <el-drawer v-model="drawerVisible" title="运行记录详情" size="480px" data-test="ops-logs-drawer">
       <template v-if="selected">
-        <dl class="kv">
+        <dl class="da-kv">
           <dt>任务</dt>
           <dd>{{ selected.taskName }}</dd>
           <dt>运行 ID</dt>
@@ -207,12 +236,13 @@ onMounted(load)
   gap: var(--da-gap-block);
 }
 
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--da-space-2);
-  flex-wrap: wrap;
-  flex: none;
+.head-text {
+  min-width: 0;
+}
+
+/* 面板要裁掉表格四角，否则表格的直角会顶破 12px 圆角 */
+.da-panel {
+  overflow: hidden;
 }
 
 .status-select {
@@ -223,12 +253,6 @@ onMounted(load)
   width: 130px;
 }
 
-.hint {
-  margin: 0;
-  color: var(--da-text-muted);
-  font-size: var(--da-font-sm);
-}
-
 .message {
   display: block;
   overflow: hidden;
@@ -236,47 +260,30 @@ onMounted(load)
   text-overflow: ellipsis;
 }
 
-.kv {
-  display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  gap: 0;
-  margin: 0;
-  border: 1px solid var(--da-border);
-  border-radius: 6px;
-}
-
-.kv dt,
-.kv dd {
-  margin: 0;
-  padding: var(--da-space-2);
-  border-bottom: 1px solid var(--da-border);
-  font-size: var(--da-font-sm);
-}
-
-.kv dt {
-  background: var(--el-fill-color-lighter);
-  color: var(--da-text-muted);
-}
-
-.kv dd {
-  overflow-wrap: anywhere;
-}
-
 h4 {
   margin: var(--da-space-4) 0 var(--da-space-2);
   font-size: var(--da-font-base);
+  color: var(--da-text-strong);
 }
 
+/*
+ * 摘要是「原样文本」，不是正文段落：凹陷纸面 + 发丝线 + 等宽，
+ * 与上方 .da-kv 的白色抽屉面分开层次，长错误栈也能整段复制。
+ * 改之前用的是 el-fill-color-light（浅冷灰、无边框），
+ * 在暖白抽屉里像一块没有边界的灰斑。
+ */
 .message-block {
   margin: 0 0 var(--da-space-3);
-  padding: var(--da-space-2);
+  padding: var(--da-space-3);
   max-height: 40vh;
   overflow: auto;
-  background: var(--el-fill-color-light);
-  border-radius: 6px;
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  background: var(--da-bg-sunken);
+  color: var(--da-text);
   font-family: var(--da-font-mono);
   font-size: var(--da-font-sm);
-  line-height: 1.5;
+  line-height: var(--da-line-relaxed);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

@@ -57,8 +57,9 @@ pnpm install
 pnpm dev
 ```
 
-浏览器访问 <http://127.0.0.1:5173/>，页面顶部显示「后端服务健康检查」卡片，
-成功时展示 `UP`、后端版本、profile、Java 版本、traceId。
+浏览器访问 <http://127.0.0.1:5173/>，用管理员账号登录后默认进入**运行总览**；
+后端健康信息在「运维中心 → 运行环境」，成功时展示 `UP`、后端版本、profile、Java 版本、traceId
+（V0.3.0 起首页已改为运行总览，健康检查页不再是落地页）。
 
 `pnpm dev` 将 `/api` 代理到 `DATAARK_WEB_PROXY_TARGET`（默认 `http://127.0.0.1:8080`）。
 
@@ -1210,7 +1211,7 @@ curl -s -X POST localhost:8080/api/v1/datasources/<id>/test | jq '.data.success'
 启动自检要点：
 - 日志出现 `Started DataArkServerApplication` 且无 `ERROR`；
 - `sync_schema_history` 的 `MAX(version)` 等于构建里最新的迁移版本；
-- 首页「环境自检」显示引擎/集群/存储三项状态。
+- 「运维中心 → 运行环境」显示引擎/集群/存储与后端健康状态（首页是运行总览）。
 
 ### 10.3 升级步骤
 
@@ -1368,7 +1369,7 @@ dataark:
 
 ### 10.8 审计查询与保留期（B11）/ 越权留痕（B42）
 
-**查什么、在哪查**：页面「审计日志」（仅 ADMIN 可见，`/audit`），或直接调
+**查什么、在哪查**：页面「审计日志」（仅 ADMIN 可见，「运维中心 → 审计日志」，`/ops/audit`；旧地址 `/audit` 会重定向），或直接调
 `GET /api/v1/audit-logs`（见 `docs/API.md` §13）。
 
 常用排查路径：

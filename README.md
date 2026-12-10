@@ -23,6 +23,9 @@ KJB/KTR 只做配置解析并转换为平台 TaskSpec，**不在平台内运行 
 - 历史补数：时间/主键分片、Doris Stream Load、label 幂等、断点续跑。
 - 数据核对：月/日计数、组合键缺失/多余/字段差异、分片核对、表结构对比、差异直接补数。
 - 编排与治理：暂停实时 → 补数 → 恢复、配置升级「先起后停」、多余键修复、三角色鉴权与审计。
+- 界面与设计体系：一套设计 token（石墨 · 暖白 · 琥珀）驱动全站与深色主题，
+  布局原语与组件皮肤集中在 `frontend/src/styles/base.css`；决策见
+  [ADR-0059](docs/ADR/ADR-0059-visual-design-system.md)，实景截图见 [docs/ui-upgrade/](docs/ui-upgrade/README.md)。
 
 ## 目录结构
 
@@ -135,8 +138,9 @@ pnpm install
 pnpm dev
 ```
 
-浏览器访问 <http://127.0.0.1:5173/>，首页「后端服务健康检查」卡片应显示 `UP`、后端版本、
-profile、Java 版本与本次请求的 traceId；后端未启动时显示失败原因与重试按钮。
+浏览器访问 <http://127.0.0.1:5173/>，用管理员账号登录后默认进入**运行总览**；
+后端健康信息在「运维中心 → 运行环境」，应显示 `UP`、后端版本、profile、Java 版本与本次请求的 traceId，
+后端未启动时显示失败原因与重试按钮。
 
 前端通过 Vite 代理把 `/api` 转发到 `DATAARK_WEB_PROXY_TARGET`（默认 `http://127.0.0.1:8080`），
 因此后端不需要开启 CORS。
@@ -265,7 +269,8 @@ slot 怎么定、各档位对应什么规模，见 [docs/RUNBOOK.md](docs/RUNBOO
 - [docs/PERF.md](docs/PERF.md) — 性能基线与实测数据
 - [docs/DEPLOY-CROSS-NET.md](docs/DEPLOY-CROSS-NET.md) — 跨网测试环境部署手册
 - [docs/DEPLOY-ONSITE.md](docs/DEPLOY-ONSITE.md) — 现场离线部署手册
-- [docs/ADR/](docs/ADR/) — 架构决策记录
+- [docs/ADR/](docs/ADR/) — 架构决策记录（视觉体系见 [ADR-0059](docs/ADR/ADR-0059-visual-design-system.md)）
+- [docs/ui-upgrade/](docs/ui-upgrade/README.md) — 视觉升级证据：生产镜像 + 真实后端截图、前后对比
 
 ## 许可证
 

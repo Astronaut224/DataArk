@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { getOverviewSummary } from '@/api/overview'
 import { useAutoRefresh, type RefreshSource } from '@/composables/useAutoRefresh'
@@ -15,6 +15,12 @@ import { errorMessage } from '@/utils/feedback'
  *    这里显示"未接入 + 原因"，绝不填 0 或估算值；
  * 2. **先给判断，再给明细**：第一屏回答"现在正常吗"，第二屏才是趋势与资源，第三屏是待办；
  * 3. **每个数字都可下钻**：卡片、异常项、运行项都能点到任务详情，不停在"看一眼"。
+ *
+ * 视觉（2026-12 升级）：
+ * - 「一句话结论」做成状态条，而不是又一个提示框；
+ * - 6 个 KPI 用同一套 `.da-metric` 度量卡：左侧 3px 刻度表达状态，数值用等宽数字；
+ * - 趋势图补了基线、网格刻度与面积填充——原来只有一条悬空的折线，读不出量级；
+ * - 容量区把 slot / 内存换成两条占用条，比例比两列数字更快读懂。
  */
 const router = useRouter()
 
@@ -203,6 +209,31 @@ const kpis = computed(() => {
 const capacity = computed(() => summary.value?.capacity ?? null)
 
 /**
+ * slot 占用条：分母为 0（未上报）时不给比例，返回 null 由模板显示「未上报」，
+ * 避免画出 0% 或 100% 这种「看起来有结论」的错误图形。
+ */
+const slotRatio = computed(() => {
+  const cap = capacity.value
+  if (!cap || !cap.slotsTotal) return null
+  const used = Math.max(0, Math.min(cap.slotsTotal, cap.slotsInUse))
+  return { used, total: cap.slotsTotal, percent: Math.round((used / cap.slotsTotal) * 100) }
+})
+
+const memoryRatio = computed(() => {
+  const cap = capacity.value
+  if (!cap || !cap.memoryKnown || !cap.physicalMemoryMb) return null
+  const free = Math.max(0, cap.freeMemoryMb)
+  const total = cap.physicalMemoryMb
+  const usedMb = Math.max(0, total - free)
+  return {
+    usedGb: (usedMb / 1024).toFixed(1),
+    totalGb: (total / 1024).toFixed(0),
+    freeGb: (free / 1024).toFixed(1),
+    percent: Math.round((usedMb / total) * 100),
+  }
+})
+
+/**
  * 吞吐趋势点（真实采样，按小时聚合）。
  *
  * 用内联 SVG 折线而不是引图表库：这里只需要一条 24 点以内的折线，
@@ -217,25 +248,77 @@ const trendPoints = computed(() => summary.value?.metrics.throughputTrend.points
 const checkpointMs = computed(() => summary.value?.metrics.checkpointDuration?.value ?? null)
 const backpressureMs = computed(() => summary.value?.metrics.backpressure?.value ?? null)
 
+/**
+ * 折线几何：留出上（12）/下（16）边距，横向满铺。
+ *
+ * - `scaleMax` 只用于坐标刻度（全 0 时避免除零）；展示的峰值必须是真实最大值，
+ *   否则作业空闲时会显示「峰值 1 行/小时」，让人以为有流量（V0.3.0 修过的真缺陷）。
+ * - 同时输出 3 条刻度线的 y 坐标与数值，让读者不靠 tooltip 也能判断量级。
+ *
+ * 宽度是**实测像素**而不是靠 viewBox 拉伸：
+ * 之前用 `preserveAspectRatio="none"` 让图随容器拉伸，代价是数据点被横向拉成椭圆、
+ * 描边粗细也跟着变形（只能用 non-scaling-stroke 打补丁）。
+ * 现在用 ResizeObserver 拿真实宽度，SVG 与容器 1:1，圆点就是圆点。
+ */
+const chartWidth = ref(720)
+const chartHost = ref<HTMLElement | null>(null)
+let chartObserver: ResizeObserver | null = null
+
+watch(chartHost, (el) => {
+  chartObserver?.disconnect()
+  chartObserver = null
+  // jsdom 没有 ResizeObserver：用例环境退化为固定宽度，不影响断言
+  if (!el || typeof ResizeObserver === 'undefined') {
+    return
+  }
+  chartObserver = new ResizeObserver((entries) => {
+    const width = Math.round(entries[0]?.contentRect.width ?? 0)
+    if (width > 0) {
+      chartWidth.value = Math.max(320, width)
+    }
+  })
+  chartObserver.observe(el)
+})
+
+onBeforeUnmount(() => {
+  chartObserver?.disconnect()
+  chartObserver = null
+})
+
 const trendGeometry = computed(() => {
   const points = trendPoints.value
   if (points.length === 0) {
     return null
   }
-  const width = 640
-  const height = 120
-  const pad = 6
-  // scaleMax 只用于坐标刻度（全 0 时避免除零）；展示的峰值必须是真实最大值
+  const width = chartWidth.value
+  const height = 148
+  const padTop = 12
+  const padBottom = 16
+  const padX = 2
+  const plotH = height - padTop - padBottom
   const scaleMax = Math.max(...points.map((point) => point.rows), 1)
   const peak = Math.max(...points.map((point) => point.rows))
-  // 单点时无法按 x 均分，直接画在中间
-  const stepX = points.length > 1 ? (width - pad * 2) / (points.length - 1) : 0
+  const stepX = points.length > 1 ? (width - padX * 2) / (points.length - 1) : 0
   const coords = points.map((point, index) => {
-    const x = points.length > 1 ? pad + index * stepX : width / 2
-    const y = height - pad - (point.rows / scaleMax) * (height - pad * 2)
+    const x = points.length > 1 ? padX + index * stepX : width / 2
+    const y = padTop + (1 - point.rows / scaleMax) * plotH
     return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, rows: point.rows, at: point.at }
   })
-  return { width, height, coords, peak, path: coords.map((c) => `${c.x},${c.y}`).join(' ') }
+  const ticks = [0, 0.5, 1].map((ratio) => ({
+    y: Math.round((padTop + ratio * plotH) * 10) / 10,
+    value: Math.round(scaleMax * (1 - ratio)),
+  }))
+  const baseline = height - padBottom
+  return {
+    width,
+    height,
+    coords,
+    peak,
+    ticks,
+    baseline,
+    path: coords.map((c) => `${c.x},${c.y}`).join(' '),
+    areaPath: `${padX},${baseline} ${coords.map((c) => `${c.x},${c.y}`).join(' ')} ${coords[coords.length - 1].x},${baseline}`,
+  }
 })
 
 const trendTotal = computed(() => trendPoints.value.reduce((sum, point) => sum + point.rows, 0))
@@ -254,6 +337,7 @@ onMounted(() => {
   <section class="overview da-fill">
     <header class="da-page-head">
       <div>
+        <p class="da-eyebrow">运行总览 · Overview</p>
         <div class="title-row">
           <h2>运行总览</h2>
           <LiveBadge
@@ -292,9 +376,11 @@ onMounted(() => {
 
     <template v-else-if="summary">
       <!-- 一句话结论：进页面先知道"要不要动手" -->
-      <div v-if="health" class="health-line" :class="health.level" data-test="overview-health">
-        <strong>{{ health.text }}</strong>
-        <span class="hint">{{ health.hint }}</span>
+      <div v-if="health" class="health-strip" :class="health.level" data-test="overview-health">
+        <span class="health-mark" aria-hidden="true" />
+        <strong class="health-text">{{ health.text }}</strong>
+        <span class="health-hint">{{ health.hint }}</span>
+        <span class="health-meta da-num">采集于 {{ formatTime(summary.dataAsOf) }}</span>
       </div>
 
       <!-- 采集异常：指标停更比"没有指标"更危险——用户会以为最后那个数字还是当前的 -->
@@ -323,25 +409,29 @@ onMounted(() => {
       />
 
       <!-- 第一屏：6 个 KPI -->
-      <div class="kpi-grid" data-test="overview-kpis">
+      <div class="kpi-grid da-metric-grid" data-test="overview-kpis">
         <component
           :is="kpi.to ? 'button' : 'div'"
           v-for="kpi in kpis"
           :key="kpi.key"
-          class="kpi"
-          :class="{ clickable: !!kpi.to, alarm: kpi.alarm, empty: kpi.value === null }"
+          class="da-metric"
+          :class="{
+            'da-metric--link': !!kpi.to,
+            'da-metric--alarm': kpi.alarm,
+            'da-metric--muted': kpi.value === null,
+          }"
           :type="kpi.to ? 'button' : undefined"
           :data-test="`kpi-${kpi.key}`"
           @click="kpi.to ? router.push(kpi.to) : undefined"
         >
-          <div class="kpi-label">{{ kpi.label }}</div>
-          <div class="kpi-value">
+          <div class="da-metric__label">{{ kpi.label }}</div>
+          <div class="da-metric__value">
             <template v-if="kpi.value !== null">
-              {{ kpi.value }}<span class="kpi-unit">{{ kpi.unit }}</span>
+              {{ kpi.value }}<span class="da-metric__unit">{{ kpi.unit }}</span>
             </template>
-            <span v-else class="kpi-na">未接入</span>
+            <span v-else class="da-metric__na">未接入</span>
           </div>
-          <div class="kpi-sub" :title="kpi.sub">{{ kpi.sub }}</div>
+          <div class="da-metric__sub" :title="kpi.sub">{{ kpi.sub }}</div>
         </component>
       </div>
 
@@ -351,36 +441,65 @@ onMounted(() => {
           <template #header>
             <div class="card-header">
               <span class="card-title">同步吞吐趋势</span>
+              <span class="card-hint">按小时聚合 · 只画有采样的整点</span>
               <el-tag v-if="summary.metrics.throughputTrend.state !== 'OK'" size="small" type="info" effect="plain">
                 未接入
               </el-tag>
             </div>
           </template>
-          <div v-if="trendGeometry" class="trend" data-test="overview-trend">
+          <div v-if="trendGeometry" ref="chartHost" class="trend" data-test="overview-trend">
             <svg
               class="trend-svg"
+              :width="trendGeometry.width"
+              :height="trendGeometry.height"
               :viewBox="`0 0 ${trendGeometry.width} ${trendGeometry.height}`"
               role="img"
-              :aria-label="`近 ${window === '1h' ? '1 小时' : window === '7d' ? '7 天' : '24 小时'}吞吐趋势，合计 ${trendTotal} 行`"
+              :aria-label="`近 ${window === '1h' ? '1 小时' : window === '7d' ? '7 天' : '24 小时'}吞吐趋势，合计 ${trendTotal} 行，峰值 ${trendGeometry.peak} 行/小时`"
             >
-              <polyline class="trend-area" :points="`0,${trendGeometry.height} ${trendGeometry.path} ${trendGeometry.width},${trendGeometry.height}`" />
+              <defs>
+                <linearGradient id="da-trend-fill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="var(--da-chart-line)" stop-opacity="0.22" />
+                  <stop offset="100%" stop-color="var(--da-chart-line)" stop-opacity="0.02" />
+                </linearGradient>
+              </defs>
+              <!-- 网格：3 条横线 + 基线，量级可读 -->
+              <g class="trend-grid">
+                <line
+                  v-for="tick in trendGeometry.ticks"
+                  :key="`t-${tick.y}`"
+                  :x1="0"
+                  :x2="trendGeometry.width"
+                  :y1="tick.y"
+                  :y2="tick.y"
+                  :class="{ 'is-base': tick.y === trendGeometry.ticks[trendGeometry.ticks.length - 1].y }"
+                />
+              </g>
+              <polygon class="trend-area" :points="trendGeometry.areaPath" fill="url(#da-trend-fill)" />
               <polyline class="trend-line" :points="trendGeometry.path" />
-              <circle v-for="(c, i) in trendGeometry.coords" :key="i" :cx="c.x" :cy="c.y" r="2.4" class="trend-dot">
+              <circle
+                v-for="(c, i) in trendGeometry.coords"
+                :key="i"
+                :cx="c.x"
+                :cy="c.y"
+                :r="trendGeometry.coords.length > 40 ? 1.8 : 2.6"
+                class="trend-dot"
+              >
                 <title>{{ formatHour(c.at) }}：{{ c.rows }} 行</title>
               </circle>
             </svg>
             <div class="trend-meta">
-              <span>合计 <b class="da-num">{{ trendTotal }}</b> 行</span>
-              <span class="hint">峰值 {{ trendGeometry.peak }} 行/小时 · {{ summary.metrics.throughputTrend.reason }}</span>
-              <span class="hint">
+              <span class="trend-figure">合计 <b class="da-num">{{ trendTotal }}</b> 行</span>
+              <span class="trend-figure">峰值 <b class="da-num">{{ trendGeometry.peak }}</b> 行/小时</span>
+              <span class="hint">{{ summary.metrics.throughputTrend.reason }}</span>
+              <span class="hint da-num">
                 {{ formatHour(trendPoints[0].at) }} → {{ formatHour(trendPoints[trendPoints.length - 1].at) }}
               </span>
             </div>
           </div>
-          <div v-else class="empty-block" data-test="overview-trend-empty">
-            <p class="empty-title">暂无吞吐采样</p>
-            <p class="hint">{{ summary.metrics.throughputTrend.reason }}</p>
-            <p class="hint">作业运行时每 30 秒采样一次，至少两次采样后这里会显示按小时聚合的曲线。</p>
+          <div v-else class="da-empty" data-test="overview-trend-empty">
+            <p class="da-empty__title">暂无吞吐采样</p>
+            <p class="da-empty__hint">{{ summary.metrics.throughputTrend.reason }}</p>
+            <p class="da-empty__hint">作业运行时每 30 秒采样一次，至少两次采样后这里会显示按小时聚合的曲线。</p>
           </div>
         </el-card>
 
@@ -400,45 +519,59 @@ onMounted(() => {
             </div>
           </template>
           <div v-if="capacity && summary.capacityState === 'OK'" class="capacity" data-test="overview-capacity">
-            <div class="cap-item">
-              <span class="cap-label">slot 可用 / 总数</span>
-              <span class="cap-value da-num">{{ capacity.slotsAvailable }} / {{ capacity.slotsTotal }}</span>
+            <!-- 占用条：比例比两列数字更快读懂「还剩多少」 -->
+            <div v-if="slotRatio" class="meter">
+              <div class="meter-head">
+                <span class="meter-label">平台已占用 slot</span>
+                <span class="meter-value da-num">{{ slotRatio.used }} / {{ slotRatio.total }}</span>
+              </div>
+              <div class="meter-track">
+                <div class="meter-fill" :style="{ width: `${slotRatio.percent}%` }" />
+              </div>
+              <div class="meter-foot">
+                <span>可用 {{ capacity.slotsAvailable }} 个</span>
+                <span>排队 {{ capacity.queuedRuns }}</span>
+              </div>
             </div>
-            <div class="cap-item">
-              <span class="cap-label">平台已占用</span>
-              <span class="cap-value da-num">{{ capacity.slotsInUse }}</span>
+
+            <div v-if="memoryRatio" class="meter">
+              <div class="meter-head">
+                <span class="meter-label">集群内存占用</span>
+                <span class="meter-value da-num">{{ memoryRatio.usedGb }} / {{ memoryRatio.totalGb }} GB</span>
+              </div>
+              <div class="meter-track">
+                <div class="meter-fill" :style="{ width: `${memoryRatio.percent}%` }" />
+              </div>
+              <div class="meter-foot">
+                <span>未分配 {{ memoryRatio.freeGb }} GB</span>
+                <span>下限 {{ Math.round(capacity.minFreeMemoryMb / 1024) }} GB</span>
+              </div>
             </div>
-            <div class="cap-item">
-              <span class="cap-label">排队中</span>
-              <span class="cap-value da-num">{{ capacity.queuedRuns }}</span>
+
+            <div class="cap-grid">
+              <div class="cap-item">
+                <span class="cap-label">最近 checkpoint</span>
+                <span class="cap-value da-num" data-test="overview-checkpoint">
+                  {{ checkpointMs === null ? '尚无数据' : `${checkpointMs} ms` }}
+                </span>
+              </div>
+              <div class="cap-item">
+                <span class="cap-label">源算子背压</span>
+                <span class="cap-value da-num" data-test="overview-backpressure">
+                  {{ backpressureMs === null ? '未接入' : `${backpressureMs} ms` }}
+                </span>
+              </div>
             </div>
-            <div class="cap-item">
-              <span class="cap-label">集群未分配内存</span>
-              <span class="cap-value da-num">
-                {{ capacity.memoryKnown ? `${Math.round(capacity.freeMemoryMb / 1024)} GB` : '未评估' }}
-              </span>
-            </div>
-            <div class="cap-item">
-              <span class="cap-label">最近 checkpoint</span>
-              <span class="cap-value da-num" data-test="overview-checkpoint">
-                {{ checkpointMs === null ? '尚无数据' : `${checkpointMs} ms` }}
-              </span>
-            </div>
-            <div class="cap-item">
-              <span class="cap-label">源算子背压</span>
-              <span class="cap-value da-num" data-test="overview-backpressure">
-                {{ backpressureMs === null ? '未接入' : `${backpressureMs} ms` }}
-              </span>
-            </div>
+
             <p class="hint cap-hint">
               这是 Flink 集群真实容量；「平台准入上限」只是提交闸门，调大它不会增加 slot。
             </p>
           </div>
-          <div v-else class="empty-block">
-            <p class="empty-title">
+          <div v-else class="da-empty">
+            <p class="da-empty__title">
               {{ summary.capacityState === 'NOT_CONFIGURED' ? '引擎未配置' : '容量信息不可用' }}
             </p>
-            <p class="hint">配置 Flink CDC 引擎后可在这里看到 slot 与内存余量。</p>
+            <p class="da-empty__hint">配置 Flink CDC 引擎后可在这里看到 slot 与内存余量。</p>
           </div>
         </el-card>
       </div>
@@ -447,8 +580,11 @@ onMounted(() => {
       <el-card shadow="never" class="table-card">
         <template #header>
           <div class="card-header">
-            <span class="card-title">异常任务</span>
-            <span v-if="summary.abnormalTaskCount > 0" class="hint">
+            <span class="card-title">
+              异常任务
+              <span v-if="summary.abnormalTaskCount > 0" class="card-badge da-num">{{ summary.abnormalTaskCount }}</span>
+            </span>
+            <span v-if="summary.abnormalTaskCount > 0" class="card-hint">
               最近一次运行失败的任务，点击进入详情定位原因
             </span>
           </div>
@@ -470,16 +606,16 @@ onMounted(() => {
               <el-tag size="small" type="danger" effect="plain">{{ row.lastRunStatus }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="时间" width="160">
+          <el-table-column label="时间" width="170">
             <template #default="{ row }"><span class="da-num">{{ formatTime(row.lastRunAt) }}</span></template>
           </el-table-column>
           <el-table-column label="失败原因" min-width="280">
             <template #default="{ row }"><span class="reason">{{ row.message || '（无错误信息）' }}</span></template>
           </el-table-column>
         </el-table>
-        <div v-else class="empty-block" data-test="overview-abnormal-empty">
-          <p class="empty-title">没有异常任务</p>
-          <p class="hint">最近一次运行均未失败；有失败时会出现在这里并可一键进入详情。</p>
+        <div v-else class="da-empty" data-test="overview-abnormal-empty">
+          <p class="da-empty__title">没有异常任务</p>
+          <p class="da-empty__hint">最近一次运行均未失败；有失败时会出现在这里并可一键进入详情。</p>
         </div>
       </el-card>
 
@@ -492,25 +628,25 @@ onMounted(() => {
                 <el-button link type="primary" @click.stop="toTask(row.taskId)">{{ row.taskName }}</el-button>
               </template>
             </el-table-column>
-            <el-table-column label="状态" width="96">
+            <el-table-column label="状态" width="104">
               <template #default="{ row }">
                 <el-tag size="small" :type="row.status === 'FAILED' ? 'danger' : row.status === 'RUNNING' ? 'success' : 'info'">
                   {{ row.status }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="时间" width="150">
+            <el-table-column label="时间" width="160">
               <template #default="{ row }"><span class="da-num">{{ formatTime(row.createdAt) }}</span></template>
             </el-table-column>
           </el-table>
-          <div v-else class="empty-block"><p class="empty-title">暂无运行记录</p></div>
+          <div v-else class="da-empty"><p class="da-empty__title">暂无运行记录</p></div>
         </el-card>
 
         <el-card shadow="never" class="table-card">
           <template #header>
             <div class="card-header">
               <span class="card-title">最近核对</span>
-              <span class="hint" data-test="overview-reconcile-summary">
+              <span class="card-hint" data-test="overview-reconcile-summary">
                 窗口内已核对 {{ summary.reconciliation.checked ?? '—' }} · 通过 {{ summary.reconciliation.passed ?? '—' }}
               </span>
             </div>
@@ -521,20 +657,20 @@ onMounted(() => {
                 <el-button link type="primary" @click.stop="toTask(row.taskId)">{{ row.taskName }}</el-button>
               </template>
             </el-table-column>
-            <el-table-column label="结果" width="110">
+            <el-table-column label="结果" width="120">
               <template #default="{ row }">
                 <el-tag size="small" :type="row.status === 'SUCCEEDED' ? 'success' : row.status === 'DIFF_FOUND' ? 'warning' : 'info'">
                   {{ row.status }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="完成时间" width="150">
+            <el-table-column label="完成时间" width="160">
               <template #default="{ row }"><span class="da-num">{{ formatTime(row.finishedAt) }}</span></template>
             </el-table-column>
           </el-table>
-          <div v-else class="empty-block">
-            <p class="empty-title">暂无核对记录</p>
-            <p class="hint">在任务详情里发起数据核对后，结果会汇总到这里。</p>
+          <div v-else class="da-empty">
+            <p class="da-empty__title">暂无核对记录</p>
+            <p class="da-empty__hint">在任务详情里发起数据核对后，结果会汇总到这里。</p>
           </div>
         </el-card>
       </div>
@@ -554,111 +690,125 @@ onMounted(() => {
   flex-wrap: wrap;
 }
 
-.health-line {
+/* ── 一句话结论：状态条 ───────────────────────────────────────── */
+/*
+ * 原来是一个带边框的浅灰块，和 el-alert 长得几乎一样，读起来像"又一条提示"。
+ * 现在做成左侧粗刻度 + 状态点的「状态条」：它是判断，不是提示。
+ */
+.health-strip {
   display: flex;
   flex: none;
   align-items: center;
   gap: var(--da-space-2);
-  padding: var(--da-space-2) var(--da-space-3);
-  border-radius: 8px;
+  padding: 9px var(--da-space-3) 9px var(--da-space-4);
   border: 1px solid var(--da-border);
-  background: var(--el-fill-color-lighter);
-  font-size: var(--da-font-base);
-}
-
-.health-line.ok {
-  border-color: var(--el-color-success-light-7);
-  background: var(--el-color-success-light-9);
-}
-
-.health-line.bad {
-  border-color: var(--el-color-danger-light-7);
-  background: var(--el-color-danger-light-9);
-}
-
-.health-line.idle {
-  border-color: var(--el-color-info-light-7);
-  background: var(--el-color-info-light-9);
-}
-
-.health-line .hint {
-  color: var(--da-text-muted);
-  font-size: var(--da-font-sm);
-}
-
-/* 6 个 KPI：1280 下 3 列，1680+ 6 列；不为了塞满而缩字号 */
-.kpi-grid {
-  display: grid;
-  flex: none;
-  grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
-  gap: var(--da-space-2);
-}
-
-.kpi {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: var(--da-space-3);
-  border: 1px solid var(--da-border);
-  border-radius: 8px;
+  border-left: 3px solid var(--da-text-faint);
+  border-radius: var(--da-radius);
   background: var(--da-surface);
-  text-align: left;
-  font: inherit;
-  color: inherit;
+  font-size: var(--da-font-base);
+  box-shadow: var(--da-shadow-xs);
 }
 
-.kpi.clickable {
-  cursor: pointer;
+.health-mark {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--da-text-faint);
 }
 
-.kpi.clickable:hover {
-  border-color: var(--el-color-primary);
-}
-
-.kpi.alarm {
-  border-color: var(--el-color-danger-light-7);
-}
-
-.kpi-label {
-  color: var(--da-text-muted);
-  font-size: var(--da-font-sm);
-}
-
-.kpi-value {
-  font-size: 24px;
-  font-weight: 600;
-  line-height: 1.2;
-  font-variant-numeric: tabular-nums;
+.health-text {
+  font-weight: var(--da-weight-semibold);
   color: var(--da-text-strong);
 }
 
-.kpi-unit {
-  margin-left: 2px;
-  font-size: var(--da-font-sm);
-  font-weight: 400;
-  color: var(--da-text-muted);
-}
-
-.kpi-na {
-  font-size: 15px;
-  font-weight: 500;
-  color: var(--da-text-muted);
-}
-
-.kpi-sub {
-  overflow: hidden;
+.health-hint {
   color: var(--da-text-muted);
   font-size: var(--da-font-sm);
-  line-height: 1.4;
+}
+
+/* 数据时间推到右端：它是判断的"有效期"，天然属于右对齐的元信息 */
+.health-meta {
+  margin-left: auto;
+  color: var(--da-text-faint);
+  font-size: var(--da-font-2xs);
   white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
+.health-strip.ok {
+  border-left-color: var(--da-success);
+  background: linear-gradient(90deg, var(--da-success-soft), var(--da-surface) 42%);
+}
+
+.health-strip.ok .health-mark {
+  background: var(--da-success);
+}
+
+.health-strip.bad {
+  border-left-color: var(--da-danger);
+  background: linear-gradient(90deg, var(--da-danger-soft), var(--da-surface) 42%);
+}
+
+.health-strip.bad .health-mark {
+  background: var(--da-danger);
+}
+
+.health-strip.idle {
+  border-left-color: var(--da-border-strong);
+  background: var(--da-surface-2);
+}
+
+/* ── KPI ───────────────────────────────────────────────────────── */
+/* 6 个 KPI：自动填充，1280 下 3 列，1680+ 6 列；不为了塞满而缩字号 */
+.kpi-grid {
+  flex: none;
+}
+
+/* ── 卡片头 ───────────────────────────────────────────────────── */
+.card-header {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  flex-wrap: wrap;
+}
+
+.card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: var(--da-weight-semibold);
+}
+
+/* 异常数量徽标：红点式计数，比把数字写进标题更醒目 */
+.card-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--da-radius-pill);
+  background: var(--da-danger-soft);
+  color: var(--da-danger);
+  font-size: var(--da-font-2xs);
+  font-weight: var(--da-weight-semibold);
+  line-height: 18px;
+  text-align: center;
+}
+
+.card-hint {
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  font-weight: var(--da-weight-normal);
+}
+
+.card-header .card-hint:last-child {
+  margin-left: auto;
+}
+
+/* ── 布局网格 ─────────────────────────────────────────────────── */
 .mid-grid,
 .bottom-grid {
   display: grid;
   /* minmax(0, 1fr)：不加 0，卡片里的表格会把整行顶宽 */
-  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
   gap: var(--da-space-2);
   min-height: 0;
 }
@@ -667,99 +817,170 @@ onMounted(() => {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
-.card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--da-space-2);
-}
-
-.card-title {
-  font-weight: 600;
-}
-
 .table-card,
 .trend-card,
 .resource-card {
   min-width: 0;
 }
 
-.empty-block {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  min-height: 120px;
-  padding: var(--da-space-3);
-  text-align: center;
+/* 卡片里的表格贴边：避免「表格被塞进一个框」的双层边界 */
+.table-card :deep(.el-card__body) {
+  padding: 0;
 }
 
-.empty-title {
+.empty-title,
+.hint {
   margin: 0;
-  font-size: var(--da-font-base);
-  font-weight: 600;
-  color: var(--da-text);
 }
 
 .hint {
-  margin: 0;
   color: var(--da-text-muted);
   font-size: var(--da-font-sm);
   line-height: 1.5;
 }
 
+/* ── 趋势图 ───────────────────────────────────────────────────── */
 .trend {
   display: flex;
   flex-direction: column;
   gap: var(--da-space-2);
+  padding: var(--da-space-3) var(--da-space-4) var(--da-space-4);
 }
 
+/* 宽度由 ResizeObserver 实测（写在 width 属性上），这里只让它填满并保持比例 */
 .trend-svg {
+  display: block;
   width: 100%;
-  height: 132px;
+  height: auto;
   overflow: visible;
 }
 
+/* preserveAspectRatio="none" 会把描边拉变形，用 non-scaling-stroke 保住 2px */
 .trend-line {
   fill: none;
-  stroke: var(--el-color-primary);
+  stroke: var(--da-chart-line);
   stroke-width: 2;
   stroke-linejoin: round;
   stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
 }
 
 .trend-area {
-  fill: var(--el-color-primary-light-9);
   stroke: none;
 }
 
 .trend-dot {
-  fill: var(--el-color-primary);
+  fill: var(--da-surface);
+  stroke: var(--da-chart-line);
+  stroke-width: 1.6;
+  vector-effect: non-scaling-stroke;
+}
+
+.trend-grid line {
+  stroke: var(--da-chart-grid);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.trend-grid line.is-base {
+  stroke-dasharray: none;
+  stroke: var(--da-border-strong);
 }
 
 .trend-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--da-space-2) var(--da-space-3);
+  align-items: baseline;
+  gap: var(--da-space-1) var(--da-space-4);
   font-size: var(--da-font-sm);
   color: var(--da-text-muted);
 }
 
-.trend-meta b {
+.trend-figure {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.trend-figure b {
+  font-size: var(--da-font-md);
+  font-weight: var(--da-weight-semibold);
   color: var(--da-text-strong);
 }
 
+.trend-meta .hint:last-child {
+  margin-left: auto;
+}
+
+/* ── 容量 ─────────────────────────────────────────────────────── */
 .capacity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--da-space-3);
+  padding: var(--da-space-3) var(--da-space-4) var(--da-space-4);
+}
+
+/* 占用条：轨迹 + 琥珀填充，数字用等宽 */
+.meter {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.meter-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--da-space-2);
+}
+
+.meter-label {
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+}
+
+.meter-value {
+  font-size: var(--da-font-md);
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
+}
+
+.meter-track {
+  height: 6px;
+  border-radius: var(--da-radius-pill);
+  background: var(--da-surface-3);
+  overflow: hidden;
+}
+
+.meter-fill {
+  height: 100%;
+  border-radius: var(--da-radius-pill);
+  background: linear-gradient(90deg, var(--da-chart-line), var(--da-accent));
+  transition: width var(--da-dur-slow) var(--da-ease-out);
+}
+
+.meter-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--da-space-2);
+  color: var(--da-text-faint);
+  font-size: var(--da-font-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.cap-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: var(--da-space-2) var(--da-space-3);
+  padding-top: var(--da-space-3);
+  border-top: 1px solid var(--da-border);
 }
 
 .cap-item {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 
 .cap-label {
@@ -768,13 +989,13 @@ onMounted(() => {
 }
 
 .cap-value {
-  font-size: 17px;
-  font-weight: 600;
+  font-size: var(--da-font-lg);
+  font-weight: var(--da-weight-semibold);
   color: var(--da-text-strong);
 }
 
 .cap-hint {
-  grid-column: 1 / -1;
+  padding-top: 2px;
 }
 
 .reason {
@@ -787,6 +1008,10 @@ onMounted(() => {
   .mid-grid,
   .bottom-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .health-meta {
+    display: none;
   }
 }
 </style>
