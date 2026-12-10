@@ -23,6 +23,10 @@ const tabs = computed(() => [
   // B69：JM 重建后作业不会自己回来，这个页签是那个场景的入口
   { name: 'ops-recovery', label: '作业恢复' },
   ...(isAdmin.value ? [{ name: 'ops-audit', label: '审计日志' }] : []),
+  // 用户管理只有 ADMIN 能进（后端强制 403）：非管理员不显示页签，
+  // 显示了却点进去 403 比不显示更糟（与审计日志同一条约定）
+  ...(isAdmin.value ? [{ name: 'ops-users', label: '用户管理' }] : []),
+  ...(isAdmin.value ? [{ name: 'ops-sso', label: '统一登录' }] : []),
 ])
 
 /**

@@ -87,6 +87,21 @@ describe('鉴权拦截器（B12）', () => {
     expect(sessionStorage.getItem('dataark.token')).toBe('tok-abc')
   })
 
+  it('换票接口的 401 同样不清登录态（票据过期 ≠ 当前会话失效）', async () => {
+    // 真实故障场景：用户本来已登录，点了身份源里一个过期的入口 →
+    // 若把这次 401 当成掉线处理，用户会被登出，而且落地页的错误提示被跳转盖掉。
+    sessionStorage.setItem('dataark.token', 'tok-valid')
+    const { http, registerUnauthorizedHandler } = await import('@/api/http')
+    const handle = vi.fn()
+    registerUnauthorizedHandler(handle)
+    http.defaults.adapter = respondWith(401)
+
+    await expect(http.post('/v1/auth/sso/exchange', { ticket: 'expired' })).rejects.toBeTruthy()
+
+    expect(handle).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('dataark.token')).toBe('tok-valid')
+  })
+
   it('非 401 错误不触发跳转（避免网络抖动就把人踢出去）', async () => {
     const { http, registerUnauthorizedHandler } = await import('@/api/http')
     const handle = vi.fn()

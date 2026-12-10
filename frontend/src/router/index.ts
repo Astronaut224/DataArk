@@ -24,6 +24,14 @@ const router = createRouter({
       meta: { title: '登录', public: true },
     },
     {
+      // 统一登录落地：身份源把浏览器带到这里，本页换票后跳转。
+      // 必须 public——此时还没有 token，若走默认守卫会立刻被踢回登录页
+      path: '/sso/landing',
+      name: 'sso-landing',
+      component: () => import('@/views/SsoLandingView.vue'),
+      meta: { title: '统一登录', public: true },
+    },
+    {
       path: '/',
       redirect: { name: 'overview' },
     },
@@ -97,6 +105,20 @@ const router = createRouter({
       name: 'ops-audit',
       component: () => import('@/views/AuditLogView.vue'),
       meta: { title: '审计日志', adminOnly: true },
+    },
+    {
+      // 用户管理（P0b）：统一登录的白名单闸门就在这里勾，所以这一页不是可选项
+      path: '/ops/users',
+      name: 'ops-users',
+      component: () => import('@/views/UserManagementView.vue'),
+      meta: { title: '用户管理', adminOnly: true },
+    },
+    {
+      // 统一登录配置（P1）：验票地址/密钥/自动建号，保存即生效
+      path: '/ops/sso',
+      name: 'ops-sso',
+      component: () => import('@/views/SsoSettingsView.vue'),
+      meta: { title: '统一登录', adminOnly: true },
     },
     {
       // 旧路径兼容：原「引擎设置」一级入口

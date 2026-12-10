@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import { fetchMe, login as loginApi, logout as logoutApi } from '@/api/auth'
+import { fetchMe, exchangeSsoTicket, login as loginApi, logout as logoutApi } from '@/api/auth'
 import type { AuthUser } from '@/types/auth'
 
 /**
@@ -63,6 +63,17 @@ export function useAuth() {
     return result
   }
 
+  /**
+   * 统一登录换票：拿到 token 后与账号密码登录走**同一条**持久化路径。
+   *
+   * 返回结果里的 `landingPath` 由服务端归一化，调用方直接用它跳转（不要信任 URL 参数）。
+   */
+  async function loginWithSsoTicket(ticket: string) {
+    const result = await exchangeSsoTicket(ticket)
+    persist(result.token, result.user)
+    return result
+  }
+
   /** 登出：即使服务端调用失败也要清本地，避免卡在「登不出去」的状态。 */
   async function logout() {
     try {
@@ -89,7 +100,7 @@ export function useAuth() {
     }
   }
 
-  return { token, currentUser, isAuthenticated, canWrite, isAdmin, login, logout, refresh }
+  return { token, currentUser, isAuthenticated, canWrite, isAdmin, login, loginWithSsoTicket, logout, refresh }
 }
 
 /** 供 axios 拦截器读取（不进响应式，避免循环依赖）。 */
