@@ -37,7 +37,11 @@ public class AuthFilter extends OncePerRequestFilter {
     /** 无需登录即可访问的路径（前缀匹配）。 */
     private static final List<String> PUBLIC_PATHS = List.of(
             "/api/v1/health",
-            "/api/v1/auth/login");
+            "/api/v1/auth/login",
+            // 统一登录换票：票据本身就是凭据，验票由服务端用 PSK 完成。
+            // **只加这一条精确路径**——不能放行 /api/v1/auth/sso 整段，
+            // 因为 isPublic 是前缀匹配，那样会把同前缀下的管理接口一并放开。
+            "/api/v1/auth/sso/exchange");
 
     /** 写操作需要的 HTTP 方法。 */
     private static final List<String> WRITE_METHODS = List.of("POST", "PUT", "PATCH", "DELETE");

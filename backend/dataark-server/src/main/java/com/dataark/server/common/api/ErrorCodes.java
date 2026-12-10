@@ -27,6 +27,28 @@ public final class ErrorCodes {
     public static final String ENGINE_CALL_FAILED = "ENGINE_CALL_FAILED";
     public static final String INTERNAL_ERROR = "INTERNAL_ERROR";
 
+    /* ---------- 统一登录（SSO，docs/SSO-INTEGRATION-PLAN.md） ---------- */
+    /** 功能未启用或配置不完整（缺验票地址/共享密钥）。 */
+    public static final String SSO_DISABLED = "SSO_DISABLED";
+    public static final String SSO_TICKET_MISSING = "SSO_TICKET_MISSING";
+    /** 票据无效/过期/已消费。 */
+    public static final String SSO_TICKET_INVALID = "SSO_TICKET_INVALID";
+    /** 身份源不可达、超时或返回无法解析的数据。 */
+    public static final String SSO_UPSTREAM_UNAVAILABLE = "SSO_UPSTREAM_UNAVAILABLE";
+    /** 公开接口被刷时的明确拒绝（不做排队）。 */
+    public static final String SSO_RATE_LIMITED = "SSO_RATE_LIMITED";
+    public static final String SSO_USER_NOT_PROVISIONED = "SSO_USER_NOT_PROVISIONED";
+    public static final String SSO_USER_DISABLED = "SSO_USER_DISABLED";
+    /** 账号存在但**未放行**统一登录（白名单未勾）。这是防撞名冒名的关键一条。 */
+    public static final String SSO_LOGIN_NOT_ALLOWED = "SSO_LOGIN_NOT_ALLOWED";
+    public static final String SSO_USERNAME_INVALID = "SSO_USERNAME_INVALID";
+    public static final String SSO_USERNAME_CONFLICT = "SSO_USERNAME_CONFLICT";
+
+    /* ---------- 用户管理 ---------- */
+    public static final String USER_NOT_FOUND = "USER_NOT_FOUND";
+    /** 不能停用/降级最后一个可用管理员（否则没人能再管理系统）。 */
+    public static final String LAST_ADMIN_PROTECTED = "LAST_ADMIN_PROTECTED";
+
     private ErrorCodes() {
     }
 }

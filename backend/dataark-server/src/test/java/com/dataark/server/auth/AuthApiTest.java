@@ -2,6 +2,7 @@ package com.dataark.server.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -289,5 +290,219 @@ class AuthApiTest {
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE '%session%'",
                 Integer.class);
         assertThat(tables).isZero();
+    }
+
+    /* ==================== 用户管理（P0b） ==================== */
+
+    @Test
+    @DisplayName("新建账号默认：来源 password、不允许统一登录、响应带新字段")
+    void createdUserDefaultsToPasswordSourceAndNotSsoAllowed() throws Exception {
+        String token = login(ADMIN, PASSWORD);
+        String username = "mgmt-default-" + System.nanoTime();
+
+        MvcResult result = mockMvc.perform(post("/api/v1/auth/users")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "username", username,
+                                "displayName", "默认用户",
+                                "password", "Default-Pass-9",
+                                "role", "VIEWER"))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.source").value("password"))
+                .andExpect(jsonPath("$.data.ssoLoginAllowed").value(false))
+                .andReturn();
+        // 用户管理页要靠 id 做行内操作
+        assertThat(objectMapper.readTree(result.getResponse().getContentAsString())
+                .path("data").path("id").asText()).isNotBlank();
+    }
+
+    @Test
+    @DisplayName("改角色：200 + 审计；改放行标记也留痕")
+    void updateUserRoleAndSsoAllowance() throws Exception {
+        String token = login(ADMIN, PASSWORD);
+        String id = createUser(token, "mgmt-role-" + System.nanoTime(), "OPERATOR");
+
+        mockMvc.perform(patch("/api/v1/auth/users/" + id)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"role\":\"VIEWER\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.role").value("VIEWER"));
+
+        mockMvc.perform(patch("/api/v1/auth/users/" + id)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ssoLoginAllowed\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.ssoLoginAllowed").value(true));
+
+        assertThat(countAudit("USER_ROLE_CHANGED")).isGreaterThanOrEqualTo(1);
+        assertThat(countAudit("SSO_LOGIN_ALLOWED_CHANGED")).isGreaterThanOrEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("停用账号：已有会话**立即**失效（不是等 TTL）")
+    void disablingUserRevokesSessionsImmediately() throws Exception {
+        String adminToken = login(ADMIN, PASSWORD);
+        String username = "mgmt-disable-" + System.nanoTime();
+        String id = createUser(adminToken, username, "OPERATOR");
+        String victimToken = login(username, "Default-Pass-1");
+
+        mockMvc.perform(get("/api/v1/datasources").header("Authorization", "Bearer " + victimToken))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(patch("/api/v1/auth/users/" + id)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.enabled").value(false));
+
+        mockMvc.perform(get("/api/v1/datasources").header("Authorization", "Bearer " + victimToken))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @DisplayName("重置密码：旧会话失效、新密码可登录、弱密码拒绝")
+    void resetPasswordRevokesSessionsAndValidatesStrength() throws Exception {
+        String adminToken = login(ADMIN, PASSWORD);
+        String username = "mgmt-reset-" + System.nanoTime();
+        String id = createUser(adminToken, username, "VIEWER");
+        String victimToken = login(username, "Default-Pass-1");
+
+        // 弱密码必须拒绝（与"改自己密码"同一套强度规则）
+        mockMvc.perform(post("/api/v1/auth/users/" + id + "/password")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newPassword\":\"12345678\"}"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/v1/auth/users/" + id + "/password")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newPassword\":\"Reset-Pass-2026\"}"))
+                .andExpect(status().isOk());
+
+        // 旧会话被踢
+        mockMvc.perform(get("/api/v1/datasources").header("Authorization", "Bearer " + victimToken))
+                .andExpect(status().isUnauthorized());
+        // 新密码可用
+        assertThat(login(username, "Reset-Pass-2026")).isNotBlank();
+        assertThat(countAudit("USER_PASSWORD_RESET")).isGreaterThanOrEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("护栏：最后一个可用管理员不能被停用/降级（用例内自我还原状态）")
+    void lastAdminCannotBeDisabledOrDemoted() throws Exception {
+        String adminToken = login(ADMIN, PASSWORD);
+        String secondAdminName = "mgmt-admin2-" + System.nanoTime();
+        String secondAdminId = createAdmin(adminToken, secondAdminName);
+
+        // ① 有另一位管理员时，可以停用（不是"永远不能动管理员"）
+        mockMvc.perform(patch("/api/v1/auth/users/" + secondAdminId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":false}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(patch("/api/v1/auth/users/" + secondAdminId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":true}"))
+                .andExpect(status().isOk());
+
+        String secondAdminToken = login(secondAdminName, "Default-Pass-1");
+        String adminId = jdbcTemplate.queryForObject(
+                "SELECT id FROM sync_user WHERE username = ?", String.class, ADMIN);
+
+        // ② 停用唯一的管理员（admin）→ 允许，此时第二个管理员成为"最后一个"
+        mockMvc.perform(patch("/api/v1/auth/users/" + adminId)
+                        .header("Authorization", "Bearer " + secondAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":false}"))
+                .andExpect(status().isOk());
+
+        // ③ 现在第二个管理员是最后一个可用 ADMIN：停用/降级都必须 409
+        mockMvc.perform(patch("/api/v1/auth/users/" + secondAdminId)
+                        .header("Authorization", "Bearer " + secondAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":false}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("LAST_ADMIN_PROTECTED"));
+
+        mockMvc.perform(patch("/api/v1/auth/users/" + secondAdminId)
+                        .header("Authorization", "Bearer " + secondAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"role\":\"VIEWER\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("LAST_ADMIN_PROTECTED"));
+
+        // ④ 还原：把 admin 恢复可用，否则后续用例登不进来（这条很关键，别删）
+        mockMvc.perform(patch("/api/v1/auth/users/" + adminId)
+                        .header("Authorization", "Bearer " + secondAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":true}"))
+                .andExpect(status().isOk());
+        assertThat(login(ADMIN, PASSWORD)).isNotBlank();
+    }
+
+    @Test
+    @DisplayName("授权边界：OPERATOR/VIEWER 不能管理用户")
+    void nonAdminCannotManageUsers() throws Exception {
+        String adminToken = login(ADMIN, PASSWORD);
+        String operatorName = "mgmt-op-" + System.nanoTime();
+        String operatorId = createUser(adminToken, operatorName, "OPERATOR");
+        String operatorToken = login(operatorName, "Default-Pass-1");
+
+        // 改别人 / 改自己 / 重置密码，三条都要 403
+        mockMvc.perform(patch("/api/v1/auth/users/" + operatorId)
+                        .header("Authorization", "Bearer " + operatorToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"role\":\"ADMIN\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/auth/users/" + operatorId + "/password")
+                        .header("Authorization", "Bearer " + operatorToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newPassword\":\"Hacked-Pass-9\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/auth/users").header("Authorization", "Bearer " + operatorToken))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("用户不存在：404 USER_NOT_FOUND（而不是 500）")
+    void unknownUserIsNotFound() throws Exception {
+        String token = login(ADMIN, PASSWORD);
+        mockMvc.perform(patch("/api/v1/auth/users/usr_does_not_exist")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"role\":\"VIEWER\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("USER_NOT_FOUND"));
+    }
+
+    private String createUser(String adminToken, String username, String role) throws Exception {
+        MvcResult created = mockMvc.perform(post("/api/v1/auth/users")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "username", username,
+                                "displayName", username,
+                                "password", "Default-Pass-1",
+                                "role", role))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return objectMapper.readTree(created.getResponse().getContentAsString())
+                .path("data").path("id").asText();
+    }
+
+    private String createAdmin(String adminToken, String username) throws Exception {
+        return createUser(adminToken, username, "ADMIN");
+    }
+
+    private int countAudit(String action) {
+        Integer n = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sync_audit_log WHERE action = ?", Integer.class, action);
+        return n == null ? 0 : n;
     }
 }

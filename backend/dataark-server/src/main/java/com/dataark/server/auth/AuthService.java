@@ -1,6 +1,9 @@
 package com.dataark.server.auth;
 
+import com.dataark.server.auth.dto.UpdateUserRequest;
+import com.dataark.server.auth.sso.ExternalIdentity;
 import com.dataark.server.common.api.ApiException;
+import com.dataark.server.common.api.ErrorCodes;
 import com.dataark.server.common.audit.ActorContext;
 import com.dataark.server.common.audit.AuditLogRepository;
 import java.time.Duration;
@@ -9,6 +12,8 @@ import java.util.List;
 import java.util.Locale;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -40,6 +45,15 @@ public class AuthService {
     /** 用户不存在时也做一次 BCrypt 校验，让「账号不存在」与「密码错误」耗时接近。 */
     private static final String DUMMY_HASH =
             "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+
+    /**
+     * 统一登录自动建号允许的用户名格式：2–32 位小写字母/数字/`._-`。
+     *
+     * <p>比账号密码注册路径更严，因为这里的用户名**不是本人选的**，而是从外部系统带过来的；
+     * 收紧格式可以避免把奇怪字符（空格、引号、全角、emoji）写进审计与日志。
+     */
+    static final java.util.regex.Pattern SSO_USERNAME_PATTERN =
+            java.util.regex.Pattern.compile("^[a-z0-9_.-]{2,32}$");
 
     private final UserRepository userRepository;
     private final SessionStore sessionStore;
@@ -101,6 +115,111 @@ public class AuthService {
         return new LoginResult(session.token(), session.expiresAt(), user.toView());
     }
 
+    /**
+     * 统一登录（SSO）：身份源已认定「这个人是谁」，这里只解决「他在本系统是哪个账号」。
+     *
+     * <p>核心规则（顺序不能乱，见 docs/SSO-INTEGRATION-PLAN.md §6.6.1）：
+     * <ol>
+     *   <li>命中本地账号 → <b>必须</b>已放行统一登录，否则 403。这是防"两台系统用户名撞名 =
+     *       权限泄漏"的唯一闸门；</li>
+     *   <li>未命中 → 允许自动建号时只建 <b>VIEWER</b>（只读）、来源标记 sso、并同时放行自己；</li>
+     *   <li>无论哪条路径，会话一律走 {@link SessionStore#create}，与账号密码登录同构。</li>
+     * </ol>
+     *
+     * <p><b>绝不</b>因为身份源说"我是 admin"就把本地 admin 交出去——身份源与本地是两套命名空间。
+     *
+     * @param autoProvision 本地无账号时是否自动建只读账号
+     * @return 与账号密码登录完全同构的登录结果
+     */
+    public LoginResult loginBySso(ExternalIdentity identity, boolean autoProvision) {
+        String normalized = identity.username() == null
+                ? "" : identity.username().trim().toLowerCase(Locale.ROOT);
+        if (normalized.isEmpty()) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, ErrorCodes.SSO_USERNAME_INVALID,
+                    "统一登录未返回用户名，请联系管理员");
+        }
+
+        AuthUser existing = userRepository.findByUsernameIgnoreCase(normalized).orElse(null);
+        if (existing != null) {
+            return issueSessionForSso(existing, "existing");
+        }
+
+        if (!autoProvision) {
+            // 没有可信身份可归属：记成 anonymous，用户名脱敏进 detail（与 LOGIN_FAILED 一致）
+            auditLogRepository.recordFailure("SSO_LOGIN_FAILED", "user", null,
+                    "reason=NOT_PROVISIONED,username=" + mask(normalized));
+            throw new ApiException(HttpStatus.FORBIDDEN, ErrorCodes.SSO_USER_NOT_PROVISIONED,
+                    "本系统还没有你的账号，请联系管理员开通，或使用账号密码登录");
+        }
+
+        // 自动建号：用户名必须过本系统的规则（含审计保留字）
+        try {
+            validateUsername(normalized);
+        } catch (ApiException e) {
+            // validateUsername 抛的是 400（请求格式），但对 SSO 来说这是"身份不符合本系统规则"→ 403
+            auditLogRepository.recordFailure("SSO_LOGIN_FAILED", "user", null,
+                    "reason=USERNAME_INVALID,username=" + mask(normalized));
+            throw new ApiException(HttpStatus.FORBIDDEN, ErrorCodes.SSO_USERNAME_INVALID,
+                    "统一登录返回的用户名不符合本系统规则，请联系管理员");
+        }
+        if (!SSO_USERNAME_PATTERN.matcher(normalized).matches()) {
+            auditLogRepository.recordFailure("SSO_LOGIN_FAILED", "user", null,
+                    "reason=USERNAME_PATTERN,username=" + mask(normalized));
+            throw new ApiException(HttpStatus.FORBIDDEN, ErrorCodes.SSO_USERNAME_INVALID,
+                    "统一登录返回的用户名不符合本系统规则（2–32 位字母/数字/._-），请联系管理员");
+        }
+
+        Instant now = Instant.now();
+        AuthUser created = new AuthUser(
+                "usr_" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 16),
+                normalized, normalized,
+                // 自动建号不设可登录密码：随机 64 位 hex 后立即丢弃，该账号只能从统一登录进入
+                encoder.encode(java.util.UUID.randomUUID().toString().replace("-", "")
+                        + java.util.UUID.randomUUID().toString().replace("-", "")),
+                Role.VIEWER, true, 0, null, null, now, now,
+                // 自己放行自己：否则"自动建完又被白名单挡住"，逻辑自相矛盾
+                true, AuthUser.SOURCE_SSO);
+        try {
+            userRepository.insert(created);
+            log.info("统一登录自动建号 username={} role=VIEWER", mask(normalized));
+        } catch (DuplicateKeyException e) {
+            // 两个人在同一瞬间首登：另一个人已经建好了，按"已存在"继续（幂等），
+            // 但仍然要过白名单，不能因为并发就跳过闸门
+            AuthUser raced = userRepository.findByUsernameIgnoreCase(normalized).orElse(null);
+            if (raced == null) {
+                auditLogRepository.recordFailure("SSO_LOGIN_FAILED", "user", null,
+                        "reason=USERNAME_CONFLICT,username=" + mask(normalized));
+                throw new ApiException(HttpStatus.CONFLICT, ErrorCodes.SSO_USERNAME_CONFLICT,
+                        "账号创建冲突，请重试；若持续出现请联系管理员");
+            }
+            return issueSessionForSso(raced, "existing");
+        }
+        return issueSessionForSso(created, "provisioned");
+    }
+
+    /** SSO 路径统一的「放行检查 → 签会话 → 审计」。 */
+    private LoginResult issueSessionForSso(AuthUser user, String path) {
+        if (!user.enabled()) {
+            recordAs(user, () -> auditLogRepository.recordFailure("SSO_LOGIN_FAILED", "user", user.id(),
+                    "reason=DISABLED"));
+            throw new ApiException(HttpStatus.FORBIDDEN, ErrorCodes.SSO_USER_DISABLED,
+                    "账号已被停用，请联系管理员");
+        }
+        if (!user.ssoLoginAllowed()) {
+            // 这条是白名单闸门：账号存在、密码登录可用，但**没有**被授权用免登进来
+            recordAs(user, () -> auditLogRepository.recordFailure("SSO_LOGIN_FAILED", "user", user.id(),
+                    "reason=NOT_ALLOWED"));
+            throw new ApiException(HttpStatus.FORBIDDEN, ErrorCodes.SSO_LOGIN_NOT_ALLOWED,
+                    "该账号未开通统一登录，请使用账号密码登录，或联系管理员开通");
+        }
+        userRepository.updateLoginSuccess(user.id(), Instant.now());
+        SessionStore.Session session = sessionStore.create(user);
+        recordAs(user, () -> auditLogRepository.record("SSO_LOGIN_SUCCESS", "user", user.id(),
+                "username=" + mask(user.username()) + ",role=" + user.role() + ",path=" + path));
+        log.info("统一登录成功 username={} role={} path={}", mask(user.username()), user.role(), path);
+        return new LoginResult(session.token(), session.expiresAt(), user.toView());
+    }
+
     public void logout(String token) {
         // 先取会话再撤销：撤销后就拿不到身份了，这条审计就会退化成 anonymous
         SessionStore.Session session = sessionStore.resolve(token).orElse(null);
@@ -157,7 +276,9 @@ public class AuthService {
         AuthUser user = new AuthUser(
                 "usr_" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 16),
                 normalized, displayName == null || displayName.isBlank() ? normalized : displayName.trim(),
-                encoder.encode(password), role, true, 0, null, null, now, now);
+                encoder.encode(password), role, true, 0, null, null, now, now,
+                // 新建账号默认不允许免登：放行是显式动作（用户管理页勾选）
+                false, AuthUser.SOURCE_PASSWORD);
         userRepository.insert(user);
         auditLogRepository.record("USER_CREATED", "user", user.id(), "username=" + mask(normalized)
                 + ",role=" + role);
@@ -166,6 +287,96 @@ public class AuthService {
 
     public List<AuthUser.UserView> listUsers() {
         return userRepository.findAll().stream().map(AuthUser::toView).toList();
+    }
+
+    /**
+     * 用户管理（ADMIN）：改显示名 / 角色 / 启停 / 统一登录放行。
+     *
+     * <p>PATCH 语义：只改传进来的字段，null 表示不动（所以 DTO 用包装类型）。
+     *
+     * <p><b>最后一个管理员护栏</b>：停用或降级某个 ADMIN 之前，先数一下"除他之外还有几个可用 ADMIN"，
+     * 为 0 就拒绝。否则一个误操作会让系统再也没人能管理用户——会话在进程内存里，
+     * 重启也不会自动长出一个管理员，只能去改库。
+     */
+    public AuthUser.UserView updateUser(String id, UpdateUserRequest patch, SessionStore.Session actor) {
+        AuthUser current = userRepository.findById(id)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, ErrorCodes.USER_NOT_FOUND,
+                        "用户不存在：" + id));
+
+        String displayName = patch.displayName() == null ? current.displayName() : patch.displayName().trim();
+        if (displayName.isEmpty()) {
+            throw ApiException.badRequest("显示名不能为空");
+        }
+        Role role = current.role();
+        if (patch.role() != null) {
+            try {
+                role = Role.valueOf(patch.role().trim().toUpperCase(Locale.ROOT));
+            } catch (RuntimeException e) {
+                throw ApiException.badRequest("角色只支持 ADMIN / OPERATOR / VIEWER");
+            }
+        }
+        boolean enabled = patch.enabled() == null ? current.enabled() : patch.enabled();
+        boolean ssoLoginAllowed = patch.ssoLoginAllowed() == null
+                ? current.ssoLoginAllowed() : patch.ssoLoginAllowed();
+
+        boolean dropsAdmin = current.role() == Role.ADMIN && (role != Role.ADMIN || !enabled);
+        if (dropsAdmin && userRepository.countOtherEnabledAdmins(id) == 0) {
+            throw new ApiException(HttpStatus.CONFLICT, ErrorCodes.LAST_ADMIN_PROTECTED,
+                    "不能停用或降级最后一个可用的管理员，请先指定另一位管理员");
+        }
+
+        Instant now = Instant.now();
+        boolean changed = !displayName.equals(current.displayName())
+                || role != current.role()
+                || enabled != current.enabled()
+                || ssoLoginAllowed != current.ssoLoginAllowed();
+        if (!changed) {
+            return current.toView();
+        }
+
+        userRepository.updateProfile(id, displayName, role, enabled, ssoLoginAllowed, now);
+
+        // 停用要**立即**踢下线，而不是等 12 小时会话自然过期
+        if (current.enabled() && !enabled) {
+            int revoked = sessionStore.revokeAllOf(id);
+            log.info("用户被停用 username={}，撤销会话 {} 个", mask(current.username()), revoked);
+        }
+        // 逐项审计：谁把谁能写数据的开关拨了，必须能回答
+        if (role != current.role()) {
+            auditLogRepository.record("USER_ROLE_CHANGED", "user", id,
+                    "username=" + mask(current.username()) + ",from=" + current.role() + ",to=" + role);
+        }
+        if (enabled != current.enabled()) {
+            auditLogRepository.record("USER_ENABLED_CHANGED", "user", id,
+                    "username=" + mask(current.username()) + ",from=" + current.enabled() + ",to=" + enabled);
+        }
+        if (ssoLoginAllowed != current.ssoLoginAllowed()) {
+            auditLogRepository.record("SSO_LOGIN_ALLOWED_CHANGED", "user", id,
+                    "username=" + mask(current.username())
+                            + ",from=" + current.ssoLoginAllowed() + ",to=" + ssoLoginAllowed);
+        }
+        if (!displayName.equals(current.displayName())) {
+            auditLogRepository.record("USER_DISPLAY_NAME_CHANGED", "user", id,
+                    "username=" + mask(current.username()));
+        }
+        return userRepository.findById(id).orElse(current).toView();
+    }
+
+    /**
+     * 管理员重置他人密码（ADMIN）：不需要原密码，成功后踢掉该用户全部会话。
+     *
+     * <p>为什么必须踢会话：重置密码的常见动机就是"原密码可能泄露"，不踢等于没处理。
+     */
+    public void resetPassword(String id, String newPassword, SessionStore.Session actor) {
+        AuthUser target = userRepository.findById(id)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, ErrorCodes.USER_NOT_FOUND,
+                        "用户不存在：" + id));
+        validatePasswordStrength(newPassword);
+        userRepository.updatePassword(id, encoder.encode(newPassword), Instant.now());
+        int revoked = sessionStore.revokeAllOf(id);
+        auditLogRepository.record("USER_PASSWORD_RESET", "user", id,
+                "username=" + mask(target.username()) + ",revokedSessions=" + revoked);
+        log.info("管理员重置了用户密码 username={}，已撤销 {} 个会话", mask(target.username()), revoked);
     }
 
     /**

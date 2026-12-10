@@ -83,10 +83,16 @@ class SchemaMigratorTest {
             // B69-A2：恢复会话与明细
             assertThat(tableExists(connection, "sync_recovery_job")).isTrue();
             assertThat(tableExists(connection, "sync_recovery_item")).isTrue();
+            // SSO（V033）：账号上的"是否允许免登"与"账号来源"两列。
+            // 只查版本号发现不了 ADD COLUMN 写错名字——那样 SSO 会在运行期才炸。
+            assertThat(columnExists(connection, "sync_user", "sso_login_allowed")).isTrue();
+            assertThat(columnExists(connection, "sync_user", "source")).isTrue();
+            // SSO 配置面（V034）：界面保存的单行配置
+            assertThat(tableExists(connection, "sso_setting")).isTrue();
             // 新增迁移时必须同步更新这两行：数字与版本号就是"迁移集合"的指纹，
             // 忘记改会立刻在这里失败，避免"迁移没被打进包"这类静默问题。
-            assertThat(count(connection, "SELECT COUNT(1) FROM sync_schema_history")).isEqualTo(32);
-            assertThat(queryVersion(connection)).isEqualTo("032");
+            assertThat(count(connection, "SELECT COUNT(1) FROM sync_schema_history")).isEqualTo(34);
+            assertThat(queryVersion(connection)).isEqualTo("034");
         }
     }
 
@@ -172,6 +178,18 @@ class SchemaMigratorTest {
         try (var statement = connection.prepareStatement(
                 "SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = ?")) {
             statement.setString(1, name);
+            try (var rs = statement.executeQuery()) {
+                return rs.getInt(1) > 0;
+            }
+        }
+    }
+
+    /** 列是否存在（ADD COLUMN 类迁移的指纹：列名写错时只查版本号是发现不了的）。 */
+    private static boolean columnExists(Connection connection, String table, String column) throws Exception {
+        try (var statement = connection.prepareStatement(
+                "SELECT COUNT(1) FROM pragma_table_info(?) WHERE name = ?")) {
+            statement.setString(1, table);
+            statement.setString(2, column);
             try (var rs = statement.executeQuery()) {
                 return rs.getInt(1) > 0;
             }

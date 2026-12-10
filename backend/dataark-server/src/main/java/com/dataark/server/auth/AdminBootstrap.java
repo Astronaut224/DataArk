@@ -80,7 +80,9 @@ public class AdminBootstrap implements ApplicationRunner {
         AuthUser admin = new AuthUser(
                 "usr_" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 16),
                 username, "管理员",
-                encoder.encode(password), Role.ADMIN, true, 0, null, null, now, now);
+                encoder.encode(password), Role.ADMIN, true, 0, null, null, now, now,
+                // 初始管理员**默认不允许免登**：避免身份源侧同名账号直接拿到 ADMIN（方案 §6.6.1）
+                false, AuthUser.SOURCE_PASSWORD);
         userRepository.insert(admin);
 
         if (generated) {

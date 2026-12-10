@@ -42,6 +42,22 @@ dataark:
     http-timeout-ms: ${DATAARK_PROBE_HTTP_TIMEOUT_MS:3000}
     # 非 TLS 下 caching_sha2_password 需要取服务端公钥；具备 TLS 时应关闭（ADR-0004）
     allow-public-key-retrieval: ${DATAARK_PROBE_ALLOW_PUBLIC_KEY_RETRIEVAL:true}
+  sso:
+    # 统一登录（znws ticket 模式）。默认关闭：未配置即 fail-closed，不影响本地账号密码登录。
+    # 详见 docs/SSO-INTEGRATION-PLAN.md 与 docs/SSO-P0-TASKS.md
+    enabled: ${DATAARK_SSO_ENABLED:false}
+    # 身份源「设置 → 外部系统接入」里本系统的「验票地址」
+    verify-url: ${DATAARK_SSO_VERIFY_URL:}
+    # 该系统的「共享密钥」：只在后端使用，绝不进前端/URL/日志
+    shared-secret: ${DATAARK_SSO_SHARED_SECRET:}
+    # 本地没有账号时是否自动建**只读**账号；关闭后必须管理员事先建号并放行
+    auto-provision: ${DATAARK_SSO_AUTO_PROVISION:true}
+    default-landing-path: ${DATAARK_SSO_DEFAULT_LANDING_PATH:/overview}
+    issuer: ${DATAARK_SSO_ISSUER:znws}
+    # 公开接口必须限流：全局令牌桶 + 在飞上限（见方案 S2，不用 per-IP——同源反代取不到真实 IP）
+    rate-limit-per-minute: ${DATAARK_SSO_RATE_LIMIT_PER_MINUTE:300}
+    rate-limit-burst: ${DATAARK_SSO_RATE_LIMIT_BURST:50}
+    max-inflight: ${DATAARK_SSO_MAX_INFLIGHT:8}
   engine:
     # 源库服务器时区（Debezium 强校验，不一致时 CDC 作业启动即失败并无限重启）。
     # 留空 = 提交时从源库探测（推荐）；显式配置如 Asia/Shanghai 则不再探测。
