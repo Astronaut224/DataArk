@@ -18,6 +18,9 @@ JAVA_BIN="${JAVA_HOME:+$JAVA_HOME/bin/java}"
 JAVA_BIN="${JAVA_BIN:-java}"
 ADMIN_USER="smoke-admin"
 ADMIN_PASS="Smoke-Admin-Pass-9"
+# 统一登录冒烟：起一个假身份源，让「真实进程 + 真实出站 HTTP」这条链路被真正跑一遍
+IDP_PORT="${AUTH_SMOKE_IDP_PORT:-18097}"
+SSO_PSK="smoke-psk-$(date +%s)-0123456789abcdef"
 FAILED=0
 
 log() { printf '\n\033[1;36m[auth] %s\033[0m\n' "$*"; }
@@ -35,6 +38,7 @@ cleanup() {
   local code=$?
   log "清理"
   [[ -n "${PLATFORM_PID:-}" ]] && { kill "$PLATFORM_PID" 2>/dev/null || true; wait "$PLATFORM_PID" 2>/dev/null || true; }
+  [[ -n "${IDP_PID:-}" ]] && { kill "$IDP_PID" 2>/dev/null || true; wait "$IDP_PID" 2>/dev/null || true; }
   rm -rf "$WORK"
   exit "$code"
 }
@@ -43,6 +47,17 @@ trap cleanup EXIT
 mkdir -p "$WORK"
 [[ -f "$JAR" ]] || { echo "缺少 jar：先 mvn -DskipTests package" >&2; exit 1; }
 
+log "启动假身份源（SSO 冒烟用）"
+# 注意：python 是 Windows 原生进程，必须传 Windows 路径（MSYS 的 /d/... 它会解析成 D:\d\...）
+"$PY" "$(to_native "$ROOT_DIR/tests/auth-smoke/fake-idp.py")" --port "$IDP_PORT" --psk "$SSO_PSK" \
+  > "$WORK/fake-idp.log" 2>&1 &
+IDP_PID=$!
+for i in $(seq 1 30); do
+  grep -q "listening" "$WORK/fake-idp.log" 2>/dev/null && break
+  [[ $i -eq 30 ]] && { cat "$WORK/fake-idp.log" >&2; exit 1; }
+  sleep 1
+done
+
 log "启动平台（空库 + 指定管理员密码）"
 DATAARK_ADMIN_USERNAME="$ADMIN_USER" DATAARK_ADMIN_PASSWORD="$ADMIN_PASS" \
 "$JAVA_BIN" -jar "$(to_native "$JAR")" \
@@ -50,6 +65,12 @@ DATAARK_ADMIN_USERNAME="$ADMIN_USER" DATAARK_ADMIN_PASSWORD="$ADMIN_PASS" \
   --dataark.storage.sqlite-path="$(to_native "$DB")" \
   --dataark.security.master-key="MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=" \
   --dataark.security.master-key-id=smoke-k1 \
+  --dataark.sso.enabled=true \
+  --dataark.sso.verify-url="http://127.0.0.1:$IDP_PORT/api/sso/verify" \
+  --dataark.sso.shared-secret="$SSO_PSK" \
+  --dataark.sso.auto-provision=true \
+  --dataark.sso.default-landing-path=/overview \
+  --dataark.sso.rate-limit-burst=200 \
   > "$WORK/platform.log" 2>&1 &
 PLATFORM_PID=$!
 for i in $(seq 1 90); do
@@ -174,6 +195,69 @@ check "登出后原 token 失效" "$(curl -s -o /dev/null -w '%{http_code}' -H "
 log "日志里不得出现明文密码或 token"
 check "日志无明文密码" "$(grep -c "$ADMIN_PASS" "$WORK/platform.log" || true)" "0"
 check "日志无 token 明文" "$(grep -c "$TOKEN" "$WORK/platform.log" || true)" "0"
+
+log "统一登录（SSO）换票"
+# 一次性票据由假身份源按约定签发：ok:<username>
+exchange() {
+  curl -s -o "$WORK/sso.json" -w '%{http_code}' -X POST "$API/auth/sso/exchange" \
+    -H 'Content-Type: application/json' -d "{\"ticket\":\"$1\"}"
+}
+code1() { "$PY" -c 'import json,sys;print(json.load(open(sys.argv[1])).get("code",""))' "$WORK/sso.json"; }
+field1() { "$PY" -c 'import json,sys
+d=json.load(open(sys.argv[1]))["data"]["user"]
+print(d[sys.argv[2]])' "$WORK/sso.json" "$1"; }
+
+check "未知用户免登：200" "$(exchange ok:smoke-sso-user)" "200"
+check "自动建号角色为 VIEWER" "$(field1 role)" "VIEWER"
+check "自动建号来源标记为 sso" "$(field1 source)" "sso"
+SSO_TOKEN=$("$PY" -c 'import json,sys;print(json.load(open(sys.argv[1]))["data"]["token"])' "$WORK/sso.json")
+SSO_USER="$("$PY" -c 'import json,sys;print(json.load(open(sys.argv[1]))["data"]["user"]["username"])' "$WORK/sso.json")"
+check "换来的 token 与密码登录同构（可访问受保护接口）" \
+  "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $SSO_TOKEN" "$API/datasources")" "200"
+check "只读角色不能写（与密码登录的 VIEWER 行为一致）" \
+  "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/tasks" -H "Authorization: Bearer $SSO_TOKEN")" "403"
+
+check "伪造票据被拒：401" "$(exchange forged-ticket)" "401"
+check "伪造票据的业务码" "$(code1)" "SSO_TICKET_INVALID"
+check "上游超时：502（我方 5 秒整请求截止）" "$(exchange slow)" "502"
+check "超时错误码" "$(code1)" "SSO_UPSTREAM_UNAVAILABLE"
+
+# 白名单闸门：本地已有账号（smoke-admin）默认**不**允许免登
+check "本地已有账号未放行：403" "$(exchange ok:$ADMIN_USER)" "403"
+check "未放行业务码（白名单生效的铁证）" "$(code1)" "SSO_LOGIN_NOT_ALLOWED"
+
+# 放行后按原角色进入
+ADMIN_TOKEN=$(curl -s -X POST "$API/auth/login" -H 'Content-Type: application/json' \
+  -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}" \
+  | "$PY" -c 'import json,sys;print(json.load(sys.stdin)["data"]["token"])')
+ADMIN_ID=$(sql1 "SELECT id FROM sync_user WHERE username='$ADMIN_USER'")
+curl -s -o /dev/null -X PATCH "$API/auth/users/$ADMIN_ID" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"ssoLoginAllowed":true}'
+check "管理员放行后免登成功：200" "$(exchange ok:$ADMIN_USER)" "200"
+check "放行后仍是 ADMIN（角色来自本地，不来自身份源）" \
+  "$("$PY" -c 'import json,sys;print(json.load(open(sys.argv[1]))["data"]["user"]["role"])' "$WORK/sso.json")" "ADMIN"
+check "放行动作留审计" \
+  "$(sql1 "SELECT COUNT(*) FROM sync_audit_log WHERE action='SSO_LOGIN_ALLOWED_CHANGED'")" "1"
+
+# 停用后即使放行也进不来。
+# 注意：**不能拿 smoke-admin 来试**——它是唯一管理员，停用会被"最后一个管理员"护栏 409 挡掉
+# （那正是护栏该干的事）。这里停用自动建出来的只读账号。
+SSO_USER_ID=$(sql1 "SELECT id FROM sync_user WHERE username='$SSO_USER'")
+curl -s -o /dev/null -X PATCH "$API/auth/users/$SSO_USER_ID" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"enabled":false}'
+check "停用账号走免登：403" "$(exchange ok:$SSO_USER)" "403"
+check "停用账号业务码" "$(code1)" "SSO_USER_DISABLED"
+check "护栏：唯一管理员不能被停用（409）" \
+  "$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "$API/auth/users/$ADMIN_ID" \
+      -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{"enabled":false}')" \
+  "409"
+
+check "免登成功留审计" \
+  "$(sql1 "SELECT COUNT(*) FROM sync_audit_log WHERE action='SSO_LOGIN_SUCCESS'")" "2"
+check "账号侧失败留审计（停用那次）" \
+  "$(sql1 "SELECT COUNT(*) FROM sync_audit_log WHERE action='SSO_LOGIN_FAILED' AND detail LIKE '%reason=DISABLED%'")" "1"
+check "审计里不出现完整票据" \
+  "$(sql1 "SELECT COUNT(*) FROM sync_audit_log WHERE detail LIKE '%ok:%'")" "0"
 
 log "汇总"
 if [[ $FAILED -eq 0 ]]; then

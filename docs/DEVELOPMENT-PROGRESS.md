@@ -121,6 +121,7 @@ KJB/KTR 仅做安全解析并生成 TaskSpec，**不在平台内运行 Kettle**�
 | 升级切换 | 先起后停双跑、settle 窗口、失败回退、界面入口 | B04/B64 | 已交付（真实双跑未验证） |
 | 多余键修复 | 两步确认、执行前复核、删除前快照、审计、界面入口 | B29/B64 | 已交付（真实 DELETE 2026-12-08 已实测语法/影响行数/分块上限，B68 修复统计口径；删除与实时写入并发未验证） |
 | 鉴权与审计 | 三角色最小授权、审计查询、越权拒绝留痕 | B11/B12/B41/B42 | 已交付 |
+| 统一登录与用户管理 | 票据免登（白名单放行）、自动建只读账号、用户管理页、最后一个管理员护栏 | B70/B71（ADR-0058） | 已交付；**2026-12-09 真机联调通过**（真实身份源，见 §3.1 该日记录） |
 
 当前已形成的闭环：数据源（AES-256-GCM 加密 + 分级探测）→ 元数据只读 → 任务与不可变版本 →
 CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提交准入与排队 →
@@ -133,10 +134,10 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 
 | 范围 | 数量 | 说明 |
 |---|---|---|
-| 后端 | 699 | server 612 + engine 52 + migrator 35 |
-| 前端 | 267（27 个文件） | Vitest 组件与工具函数用例 |
+| 后端 | 737 | server 650 + engine 52 + migrator 35 |
+| 前端 | 284（30 个文件） | Vitest 组件与工具函数用例 |
 | 浏览器 E2E | 8 条断言 | 真实浏览器 + 真实后端 + 假引擎（不证明真实同步） |
-| 鉴权冒烟 | 30 项断言 | 真实进程 |
+| 鉴权冒烟 | 45 项断言 | 真实进程；含 20 项 SSO 断言（假身份源） |
 | 真实 MySQL→Doris E2E | 83 项断言 | 需 Doris 环境 |
 
 > 用例数量随迭代变化，以当次 `mvn verify` / `pnpm test` 输出为准。
@@ -148,12 +149,12 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 
 | 检查 | 命令 | 结果 |
 |---|---|---|
-| 后端测试 + 打包 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS，`Tests run: 699, Failures: 0`（server 612 / engine 52 / migrator 35） |
+| 后端测试 + 打包 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS，`Tests run: 737, Failures: 0`（server 650 / engine 52 / migrator 35） |
 | 前端类型检查 | `cd frontend && pnpm typecheck` | 通过（无错误输出） |
-| 前端单元测试 | `cd frontend && pnpm test` | 27 个文件 / 267 个用例通过 |
+| 前端单元测试 | `cd frontend && pnpm test` | 30 个文件 / 284 个用例通过 |
 | 前端生产构建 | `cd frontend && pnpm build` | 通过 |
 | 浏览器 E2E | `bash tests/e2e-browser/run.sh` | 登录→启动→RUNNING→停止→STOPPED + 截图（需 Docker） |
-| 鉴权冒烟 | `bash tests/auth-smoke/run.sh` | 30 项断言 |
+| 鉴权冒烟 | `bash tests/auth-smoke/run.sh` | 45 项断言（含 20 项 SSO：假身份源 + 真实出站 HTTP） |
 | 契约一致性 | `mvn -f backend/pom.xml -pl dataark-server -am -Dtest=OpenApiContractTest test` | 双向零漂移 |
 | 仓库完整性 | `bash tests/ci/check-repo-completeness.sh` | 未跟踪/被忽略源码 + `.gitignore` 裸目录规则 |
 | 干净克隆构建 | `bash tests/ci/clean-clone-build.sh` | 克隆到临时目录后跑后端 verify + 前端 typecheck/test/build |
@@ -406,6 +407,176 @@ Flink 加 `state.checkpoints.num-retained: 3`（配 3 是因为平台每 30 秒�
 
 **仍未做**：B1（实测 `external_path` 是否非空）。也就是说「checkpoint 优先」这一级目前**没有被验证过
 真的可用**，界面会在有 checkpoint 时显示为恢复源，但能否真接上要等实测。
+
+### 2026-12-09 统一登录（SSO）+ 用户管理（B70/B71）：P0+P0b 交付
+
+外部身份源（znws）的「外部系统接入」测的是**私有票据协议**：点入口 → 铸一次性 ticket →
+浏览器 302 到本系统 → 本系统**后端**持 PSK 向身份源验票换 identity。分析与通用性评估见
+[SSO-INTEGRATION-PLAN.md](SSO-INTEGRATION-PLAN.md)，实施清单见 [SSO-P0-TASKS.md](SSO-P0-TASKS.md)，
+决策见 [ADR-0058](ADR/ADR-0058-sso-ticket-integration.md)。
+
+**为什么没有照抄上游参照实现**（它用的 Cookie + 302）：本系统明确「不读 Cookie」（ADR-0020），
+token 走 Bearer + sessionStorage。硬抄会推翻既有鉴权验收并重开 CSRF 面，因此改成
+**前端落地路由 + 换票接口**：`/sso/landing` 取 ticket → `POST /api/v1/auth/sso/exchange`
+→ 拿到与密码登录**同构**的 token → 立刻把票据从地址栏抹掉。
+
+**最关键的一处设计**：上游参照实现按用户名匹配本地账号并**沿用其角色**。而两个系统的用户名是
+两套命名空间——身份源里只要有个叫 `admin` 的账号（离职遗留/外包测试号），点一下就成管理员。
+本系统写操作面比"只有管理员能写"宽（`canWrite()` 覆盖绝大多数写接口，`POST /repairs/{id}/confirm`
+会删生产数据且无 ADMIN 门），所以"只禁止绑定 ADMIN"挡错了一半。改为**显式放行白名单**：
+`sync_user.sso_login_allowed`，未放行一律 403 `SSO_LOGIN_NOT_ALLOWED`；自动建号只能建 `VIEWER`。
+
+**连带补上的前提功能（B71）**：实施前发现本平台**没有用户管理页面**
+（`listUsers`/`createUser` 前端从未调用，后端只有列表与新建），而白名单必须有个地方勾。
+因此同轮交付 `PATCH /users/{id}`、`POST /users/{id}/password`、用户管理页，以及
+**「最后一个可用 ADMIN 不能被停用/降级」**护栏（409）——否则一次误操作会让系统再也没人能管理用户。
+
+**证据（本次实跑）**：
+
+| 门禁 | 命令 | 结果 |
+|---|---|---|
+| 后端全量 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS，server **640** 例（基线 612 + 28） |
+| 契约 | `-Dtest=OpenApiContractTest` | 双向零漂移（新增 3 个 path，公开接口带 `security: []`） |
+| 前端 | `pnpm typecheck` + `pnpm test` + `pnpm build` | 通过；**29 文件 / 277 例**（基线 267 + 10） |
+| 鉴权冒烟 | `bash tests/auth-smoke/run.sh` | **全部断言通过**（25 项基线 + 20 项 SSO 新增，真实进程 + 真实出站 HTTP） |
+
+SSO 专项用例 21 例（`SsoApiTest` 15 / `SsoDisabledTest` 4 / `SsoNoProvisionApiTest` 2），
+用 JDK 自带 `com.sun.net.httpserver` 起真 HTTP 假身份源，覆盖 200/401/500/超时/无限流/白名单/
+停用/保留字/大小写/落地页归一/审计脱敏。
+
+**四个实测发现**（都不是从文档推的）：
+
+1. `@Autowired` 必须显式标注：`ZnwsTicketVerifier` 有两个构造器时 Spring 报
+   "No default constructor found"（误导性文案，实际是"选不出构造器"）；
+2. 限流器是单例 Bean，**测试方法之间共享状态**——不 `reset()` 会让后续用例莫名 429，
+   测试变成顺序相关；同理审计表不按用例清理，断言会随执行顺序漂移；
+3. **匿名票据失败不写审计**是对的（公开接口被人刷会灌满表），与 `AuthFilter` 不记录匿名 401 一致；
+   账号侧失败可归属，必须写；
+4. 上游超时必须用 `HttpRequest.timeout`（整请求），只设连接超时会「浏览器已超时、会话已签发、
+   票据已被消费」——冒烟里专门断言了耗时 < 6 秒。
+
+**未验证**（不得写成结论）：
+
+- **U1** 身份源 claims 的完整字段：本地身份源仓库（`D:\workspace\zproject\znws`）**不含该功能实现**
+  （只有反方向的 `POST /api/sso/ticket`，`git log -S "api/sso/verify"` 为空），代码只在部署实例上；
+- **U4** 票据是否绑定目标系统；**U5** 票据 TTL 与单次性——均按保守假设（单次、短时）实现；
+- **真实身份源的端到端免登未联调**：本轮全部证据来自假身份源 + 接口/冒烟测试。
+
+#### 2026-12-09（同日续）真机联调：U1/U3/U5 闭环，核心安全断言实测通过
+
+环境：身份源 `<idp-host>:19119`；DataArk `0.3.0` 以容器跑在同一测试服
+（`18100` 后端 + `18102` 前端静态与 `/api` 同源反代，独立数据目录），
+**未触碰该机原有 `0.2.x` 部署**（`18098/18099`）。测试工具留在 `tests/sso-live/`。
+
+**真实 claims（U1 闭环）**：
+
+```json
+{"claims":{"username":"admin","email":"admin@nous.local",
+           "display_name":"Admin","role":"admin","user_id":"usr_admin"}}
+```
+
+**三条实测发现**（都改变了结论，不是复述设计）：
+
+1. **claims 里没有 `landing_path`**。参照实现与本文初版都假设它存在；实测**不下发**。
+   所以落地页只能走 `default-landing-path` 兜底——那个兜底是**唯一路径**，不是"以防万一"。
+   条目界面上的「落地页」（`/tagging/dashboard`）在 ticket 模式下不随 claims 传给对方系统。
+2. **身份源下发 `role: "admin"`（小写），且 `username` 就叫 `admin`**，与本地管理员同名。
+   这不是构造的测试数据，是真实撞名。本实现忽略 `role`、只认本地角色 + 白名单，
+   于是这条链路的结果是**被拒绝**，而不是"IdP 的 admin 直接变成平台管理员"。
+3. **`user_id` 存在**（`usr_admin`）⇒ P1 的「主体绑定」有依据可行，不必一直靠用户名。
+
+**白名单闸门实测（核心安全断言）**：
+
+| 步骤 | 实测结果 |
+|---|---|
+| 未放行点入口 | 403，页面「该账号未开通统一登录…」 |
+| 审计 | `SSO_LOGIN_FAILED / reason=NOT_ALLOWED`，`actor=admin`（可归属，非 `system`/匿名） |
+| 放行 | `PATCH /auth/users/{id}` → `SSO_LOGIN_ALLOWED_CHANGED from=false,to=true` |
+| 放行后再点 | **直接进入运行总览**（未输密码） |
+| 审计 | `SSO_LOGIN_SUCCESS / role=ADMIN,path=existing`；`last_login_at` 刷新；`source` 仍 `password` |
+| 同一票据重放 | 401 `invalid or expired ticket` → 单次性成立 |
+| 错 PSK | 401，与票据无效**同一文案**（不泄漏"密钥对不对"） |
+| 空 body | 400 `ticket required` |
+
+**自动建号（换身份源的普通账号 `zhangsan` 再走一遍）**：直接进入，本系统自动建出
+`role=VIEWER / source=sso / sso_login_allowed=1`，审计 `path=provisioned`。
+至此**四条账号路径全部在真机验证**：未放行→403、已放行→原角色（ADMIN）、
+无账号→自动建只读、无账号且关闭建号→403（仅接口测试与冒烟覆盖）。
+
+**联调后已清理**：删容器、停两个 python 进程、删 `/opt/sso-live`；三端口释放；
+该机原有 4 个服务（含 `0.2.x` 的 dataark 与 Flink）**未受任何影响**（复核仍 `Up 7 days`）。
+
+#### 2026-12-10 部署到现场实例（`18098`/`18099`）：0.2.0 → 0.3.0
+
+现场反馈「znws 点入口只跳到登录页」。核实到**两个独立原因**，都不是代码缺陷：
+
+1. **现场跑的是 0.2.0 旧构建**：`dataark-web:0.2.0` 的前端产物里**没有** `SsoLandingView` 分块，
+   后端也没有 `/api/v1/auth/sso/exchange`（未带 token 请求返回 `UNAUTHORIZED` 而非业务码）。
+   所以即使回调路径填对，也只能落到登录页。
+2. **回调路径填成了 `/overview`**：`ticket` 落在受保护路由上，前端守卫按未登录处理，
+   变成 `/login?redirect=/overview?ticket=...`，票据随之丢失。
+
+**处置**：用「薄镜像」升级——以现有 `dataark-server:0.2.0-cdc`（内含 Temurin 21 jlink，已确认有
+`java.net.http`）与 `dataark-web:0.2.0` 为基座，只 `COPY` 新 jar 与新 dist，打 `0.3.0-sso` tag；
+`.env` 改 `DATAARK_TAG` / `DATAARK_SERVER_IMAGE` 两行；`compose.images.yml` 补 SSO 变量透传；
+`docker compose up -d --no-build`（同项目名同数据卷）。
+
+**升级结果（已验证）**：
+
+| 检查 | 结果 |
+|---|---|
+| 版本 | `0.3.0`，两个容器均 `0.3.0-sso`，healthy |
+| 迁移 | 启动时依次应用 `V031` / `V032` / `V033`（现场库原停在 V030） |
+| 前端路由 | `GET /sso/landing` → `200 text/html` |
+| 公开白名单 | `POST /auth/sso/exchange` 无 token → `401 SSO_TICKET_INVALID`（旧版是 `UNAUTHORIZED`），说明请求真的打到了身份源 |
+| 数据保留 | `sync_datasource=3`、`sync_task=1`、`sync_audit_log=146`、`sync_user=1`（admin，`sso_login_allowed=0`） |
+| 回滚 | 旧镜像 tag 均未覆盖；`.env.bak-<ts>` / `compose.images.yml.bak-<ts>` 已留 |
+
+**新增的部署硬约束**（已写入 RUNBOOK §6.17.2.2 第 3 条）：`compose.images.yml` 的 `environment:`
+是白名单式的，**`.env` 里写 `DATAARK_SSO_*` 不会自动进容器**，必须在 compose 里显式透传——
+否则症状是"升级成功但功能未启用"，很容易误判成代码没生效。
+
+#### 2026-12-10（同日续）P1：统一登录配置搬上界面（B72）
+
+现场提的："配置项做成 UI 上可配置的"。于是把原先只走环境变量的 5 个开关搬到
+「运维中心 → 统一登录」：启用、验票地址、共享密钥、自动建号、默认落地页。保存即生效，不重启。
+
+**最关键的一处设计**：判定"界面与环境变量谁说了算"的判据是 `sso_setting.ui_saved_at`
+（界面是否保存过），**不是**"值是否等于默认值"。后者的坑很具体：`enabled` 默认 `false`，
+管理员在界面点关闭写入的也是 `false`，若按"非默认值才落库"就会把该行删掉，
+于是回落环境变量又把功能打开——**界面上的"关闭"变成假开关**。这也正是 `engine_setting`
+那条「只存与默认值不同的项」约定不能照搬的原因。
+
+| 决定 | 理由 |
+|---|---|
+| 非稀疏单行（固定 id `sso`，`ON CONFLICT DO UPDATE`） | 稀疏存法分不清"没配"与"配成默认值"；并发保存也不会长出第二行 |
+| PSK 加密入库，与数据源密码同一主密钥、**不同 AAD scope** | 复用主密钥但阻止两种用途的密文互换；AAD 拼法对数据源逐字节不变，**线上既有密文无需迁移** |
+| 密钥只写不读 | 视图只回 `pskConfigured`；审计只记 `set/rotated/kept/cleared` |
+| 配置每次读库、不做缓存 | SQLite 单行查询的代价，远小于"缓存失效写错"的代价（后者表现为"保存了但没生效"，极难查） |
+| 限流参数不进界面 | 防护参数不是业务配置，放进界面容易被调成不安全的值 |
+| 密文解不开时（换了主密钥）→ 视为未启用（503） | 不拿空密钥去请求身份源，否则"密钥不可用"会被伪装成"票据无效"，带偏排障 |
+
+**验证（本次实跑）**：
+
+| 门禁 | 结果 |
+|---|---|
+| `SsoSettingApiTest`（新增 9 例） | 全过。含两条★：**环境变量开着 + 界面关掉 → 换票确实 503**；**改密钥后不重启、下一次换票即用新值** |
+| `SsoApiTest` / `SsoNoProvisionApiTest` / `SsoDisabledTest` | 22 例回归全过（验票客户端改成按调用传配置，不再持有启动期常量） |
+| `OpenApiContractTest` | 双向零漂移（新增 `/v1/auth/sso/setting` GET+PUT） |
+| 前端 `sso-settings.spec.ts`（新增 7 例） | 全过。含"留空保存不提交 psk"（否则等于把密钥清掉）、"密钥永不回显" |
+
+**踩到的测试坑**：Element Plus 把 `data-test` 透传到内部 `<input>`，选择器要写
+`input[data-test="..."]`，写成 `[data-test="..."] input` 会拿到空包装器（B69 时踩过同款）。
+
+**仍未验证**：U4（票据是否绑定目标系统，需两条独立 PSK 条目交叉试验）、U5 的 TTL
+（反方向代码为 60 秒，属代码依据，未在实例上测过期边界）。
+
+**部署期踩到并修掉的两个环境问题**（写进 RUNBOOK，免得下次再查）：
+
+1. 镜像以 `dataark`（uid/gid 10001）运行，宿主数据目录必须 `chown 10001:10001`，
+   否则启动即 `Failed to initialize pool: opening db ... Permission denied`；
+2. 该服务器**没有 JDK**，但已有 `dataark/dataark-server` 镜像内含 Temurin 21 JRE，
+   因此直接用 `-v <新jar>:/app/dataark-server.jar:ro` 覆盖 jar 即可，无需在宿主机装 Java。
 
 ### 2026-12-08 B69-A2：恢复会话 + 后台单线程提交（能一键恢复了）
 
@@ -1871,6 +2042,8 @@ docker compose --env-file .loop/compose.env -f deploy/compose/compose.loop.yml -
 | 数据修复 | ~~B29~~（已关闭：两步确认+执行前复核+快照+审计+B64 界面入口；真实 DELETE 2026-12-08 已实测语法/影响行数/分块上限，删除与实时写入并发未验证；仅整数主键） |
 | 未闭环 | B34 的 **L2**（产能承诺；L1 已于 2026-11-26 闭环） |
 | 已交付 | **B69** JM 重建后的作业恢复（ADR-0057）：A1 标记/候选 + A2 会话/单线程提交 + A3 运维界面 + B1 实测（含部署挂卷与 retention）+ B2 失效降级 |
+| 已交付 | **B70** 统一登录（SSO，ADR-0058）：票据换 identity、白名单放行、自动建只读账号、落地页 + 接口；**假身份源**验证（真实身份源未联调，U1/U4/U5 未验证） |
+| 已交付 | **B71** 用户管理（P0b，ADR-0058 决策七）：`PATCH /users/{id}`、重置密码、用户管理页、最后一个可用 ADMIN 护栏；这是 B70 白名单的前提功能 |
 | 未闭环 P2 | B13、B15、B17、B19、B26、B28、B30–B33、B35、B36、B38–B40、B67 |
 
 > **B23 关闭说明（2026-11-24）**：`tests/e2e/run.sh` 一键跑完「起隔离 MySQL → 造数 → 建 Doris 库表 →
@@ -2227,3 +2400,41 @@ SVG 尺寸 1599 × 110 px（宽自适应，高固定）
 | 契约 | `docs/openapi/dataark-api-v1.yaml` | 补齐 `OverviewSummary` / `OverviewSummaryEnvelope`（原文件只 `$ref` 未定义），YAML 解析通过 |
 | 真实浏览器时序（R1） | `bash tests/e2e-browser/run.sh` | **已执行**：13 条断言全绿；停止后 **2470ms** 自动收敛；R6 三页静置 35s 零轮询 |
 | 真实部署复验（跨网） | `bash tests/e2e-browser/remote-verify.sh --web http://<server-ip>:18098` | **已执行**：13 条断言全绿；运行中静置 8 秒自发 **8 个请求**（轮询证据）；R6 三页各 0 个请求；真实 CDC 提交耗时约 36 秒、停止落保存点 |
+
+---
+
+### 附录 A 追加：B70 / B71（2026-12-09）
+
+#### B70 统一登录（SSO）：外部身份源免密进入【交付，假身份源验证】
+
+- **场景**：运维希望从上游工作台（znws）点一下就进本系统，不必再输一次密码。
+- **协议**（上游私有，非 OIDC/SAML）：点入口 → 铸一次性 ticket → 302 到本系统 →
+  本系统**后端**持 PSK `POST <验票地址>` 换 identity → 签本系统会话。
+- **关键设计**（详见 [ADR-0058](ADR/ADR-0058-sso-ticket-integration.md)）：
+  1. **不照抄 Cookie 方案**：本系统不读 Cookie（ADR-0020），改为前端落地路由 `/sso/landing`
+     + `POST /api/v1/auth/sso/exchange` 换**与密码登录同构**的 token；
+  2. **白名单放行**：`sync_user.sso_login_allowed` 未放行一律 403。
+     起因是上游实现按用户名匹配并沿用其角色——两套命名空间撞名即等于交出本地权限，
+     而本系统的 `OPERATOR` 已能执行「确认修复并删除生产数据」；
+  3. **自动建号只能建 VIEWER**（默认开启，否则没有用户管理页面时新人一个都进不来）；
+  4. **公开接口必须限流**：全局令牌桶 + 在飞信号量（不用 per-IP——同源反代取不到真实 IP，
+     XFF 又是追加式的可伪造）；
+  5. **超时卡整请求 5 秒**，避免「浏览器已超时、会话已签发、票据已被消费」。
+- **验证**：`SsoApiTest` 15 例 + `SsoDisabledTest` 4 例 + `SsoNoProvisionApiTest` 2 例
+  （JDK `com.sun.net.httpserver` 起真 HTTP 假身份源）；冒烟新增 20 项断言（真实进程 + 真实出站）。
+- **未验证**：U1（claims 完整字段，本地身份源仓库不含该功能实现）、U4（票据是否绑定目标系统）、
+  U5（票据 TTL 与单次性）；**真实身份源端到端未联调**。按保守假设（单次、短时）实现。
+
+#### B71 用户管理：白名单的前提功能【交付】
+
+- **为什么必须一起做**：B70 的放行勾选没有落点。实施前核实：前端 `listUsers`/`createUser`
+  **从未被调用**、无用户管理页面；后端只有 `GET`/`POST /users`，没有改角色/启停/重置密码。
+  平台出厂只有一个 `admin`，加第二个人只能手搓 HTTP。
+- **交付**：`PATCH /api/v1/auth/users/{id}`（显示名/角色/启停/放行，PATCH 语义只改传入字段）、
+  `POST /api/v1/auth/users/{id}/password`（重置并踢会话）、用户管理页（运维中心页签，仅 ADMIN）、
+  `source` 列让"SSO 自动建的影子账号"可辨认。
+- **护栏**：停用/降级**最后一个可用 ADMIN** → 409 `LAST_ADMIN_PROTECTED`。
+  没有它会怎样：一次误操作让系统再也没人能管理用户，而会话在内存里，重启也不会自动长出一个管理员。
+- **验证**：`AuthApiTest` 7 例新增（含护栏自我还原的完整链路：造第二个管理员 → 停用第一个 →
+  验证最后一个不可停用/降级 → 还原）；前端 `user-management.spec.ts` 5 例。
+- **未做**：用户删除（只停用——删掉会让审计历史断链）、按来源筛选（待需要时再加）。

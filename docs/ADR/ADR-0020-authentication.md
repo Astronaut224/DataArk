@@ -42,10 +42,15 @@ BCrypt 仍用它（`BCryptPasswordEncoder`）而不是手写 PBKDF2：口令哈�
 过滤器对 `/api/**` **默认要求登录**，只放行显式白名单：
 
 ```
-/api/v1/health      # 探活必须公开，否则负载均衡/监控无法工作
-/api/v1/auth/login  # 登录本身
-非 /api/ 路径        # 前端静态资源
+/api/v1/health              # 探活必须公开，否则负载均衡/监控无法工作
+/api/v1/auth/login          # 登录本身
+/api/v1/auth/sso/exchange   # 统一登录换票（ADR-0058；票据本身即凭据，服务端用 PSK 验票）
+非 /api/ 路径                # 前端静态资源
 ```
+
+> 2026-12-09 更新（ADR-0058）：新增统一登录后白名单从 2 条变 3 条。注意
+> **只放行 `/api/v1/auth/sso/exchange` 这一条精确路径**——`isPublic` 是前缀匹配，
+> 若放行整个 `/api/v1/auth/sso`，会把同前缀下的管理接口一并放开。
 
 反过来的写法（默认放行、敏感路径要登录）漏配的后果是「该保护的没保护」，与安全方向相反。
 
@@ -89,8 +94,7 @@ BCrypt 仍用它（`BCryptPasswordEncoder`）而不是手写 PBKDF2：口令哈�
 
 - 所有既有 API 现在需要 `Authorization: Bearer <token>`；接口测试通过
   `dataark.security.auth-disabled=true` 关闭鉴权（该开关会打 WARN，禁止生产使用），
-  鉴权本身由 `AuthApiTest`（13 例）与真实进程冒烟（`tests/auth-smoke/run.sh`，13 项断言）覆盖；
-- 前端：登录页、路由守卫、401 统一跳登录、token 存 sessionStorage（关标签页即失效）、
+  鉴权本身由 `AuthApiTest`（13 例）与真实进程冒烟（`tests/auth-smoke/run.sh`，13 项断言）覆盖；- 前端：登录页、路由守卫、401 统一跳登录、token 存 sessionStorage（关标签页即失效）、
   顶栏显示用户与角色、退出登录；
 - 上线前置检查新增两项：主密钥 + **管理员密码**；`docs/RUNBOOK.md` §10 已更新。
 
@@ -102,3 +106,13 @@ BCrypt 仍用它（`BCryptPasswordEncoder`）而不是手写 PBKDF2：口令哈�
 | B38 | 无令牌刷新/滑动过期：12 小时后需重新登录 | P2 |
 | B39 | 无强制改初始密码的流程（仅提示「请尽快修改」） | P2 |
 | B40 | 无登录历史/在线会话管理界面（只能靠审计表查） | P3 |
+
+## 后续扩展（2026-12-09）
+
+统一登录（SSO）接入见 [ADR-0058](ADR-0058-sso-ticket-integration.md)。它**没有推翻本 ADR 的任何决策**：
+
+- 会话载体仍是「不透明 token + 服务端内存会话 + Bearer 头」，SSO 换来的 token 与密码登录**完全同构**；
+- 仍然**不读 Cookie**（这也是为什么没有照抄上游参照实现的 `Set-Cookie` + 302 方案）；
+- 白名单只多一条精确路径（见上）；
+- 新增一条与本 ADR 决策六相关的规则：SSO 登录**不能**直接落到已有的高权限账号上，
+  必须由 ADMIN 显式放行（`sync_user.sso_login_allowed`）。理由见 ADR-0058 决策二。

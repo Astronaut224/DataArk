@@ -11,12 +11,16 @@
 
 ## 0. 鉴权（B12，所有接口的前提）
 
-除以下两个接口外，所有 `/api/v1/**` 都需要请求头 `Authorization: Bearer <token>`：
+除以下三个接口外，所有 `/api/v1/**` 都需要请求头 `Authorization: Bearer <token>`：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/v1/health` | 健康检查（公开，供探活） |
 | POST | `/api/v1/auth/login` | 登录，返回 token |
+| POST | `/api/v1/auth/sso/exchange` | 统一登录换票（公开；见 §0.5） |
+
+> 白名单是**精确路径**匹配：新增公开接口只放行它自己，不要放行整个前缀
+> （`AuthFilter.isPublic` 用前缀匹配，放行 `/api/v1/auth/sso` 会把管理接口一起放开）。
 
 ### 0.1 登录与登出
 
@@ -41,6 +45,10 @@ Content-Type: application/json
 | `POST /auth/password` | 改自己密码；成功后该用户全部会话失效，需重新登录 |
 | `GET /auth/users` | 用户列表（仅 ADMIN） |
 | `POST /auth/users` | 新建用户（仅 ADMIN） |
+| `PATCH /auth/users/{id}` | 改显示名/角色/启停/**是否允许统一登录**（仅 ADMIN；见 §0.6） |
+| `POST /auth/users/{id}/password` | 管理员重置他人密码（仅 ADMIN），成功后该用户全部会话失效 |
+| `GET /auth/sso/setting` | 读取统一登录设置（仅 ADMIN；见 §0.7） |
+| `PUT /auth/sso/setting` | 保存统一登录设置（仅 ADMIN，保存即生效） |
 
 ### 0.2 错误语义
 
@@ -67,6 +75,100 @@ Content-Type: application/json
 - 有效期 **12 小时**（固定，不支持滑动续期，见 B38）；
 - 存在**服务端内存**：重启即全部失效；多实例部署需换共享存储（B37）；
 - 单用户最多保留 10 个并发会话，超出时踢掉最早的。
+
+### 0.5 统一登录（SSO）换票（ADR-0058）
+
+用户在外部身份源点击本系统入口后，身份源把浏览器带到这里，**前端落地页**再调用本接口：
+
+```http
+POST /api/v1/auth/sso/exchange      # 公开，无需 token
+Content-Type: application/json
+
+{ "ticket": "<身份源签发的一次性票据>" }
+```
+
+```json
+{ "code": "OK", "message": "ok",
+  "data": { "token": "<64 字符随机串>", "expiresAt": "2026-12-10T07:00:00Z",
+            "user": { "id": "usr_x", "username": "zhangsan", "role": "VIEWER",
+                      "enabled": true, "ssoLoginAllowed": true, "source": "sso" },
+            "landingPath": "/overview" },
+  "traceId": "..." }
+```
+
+`landingPath` 是**服务端归一化**后的站内路径（claims 里的 `landing_path` 不可信，一律过白名单校验）。
+前端**只信这个值**，不要自己从 URL 参数决定跳转。
+
+服务端行为：持共享密钥（PSK）向身份源 `POST <验票地址>` 换回身份断言 → 按
+「白名单放行」规则映射本地账号 → 签发**与密码登录完全同构**的 token。
+
+| 状态 | 错误码 | 场景 |
+|---|---|---|
+| 503 | `SSO_DISABLED` | 未启用或配置不完整（缺验票地址/PSK） |
+| 429 | `SSO_RATE_LIMITED` | 触发限流（全局令牌桶；公开接口必须限流） |
+| 400 | `SSO_TICKET_MISSING` | 请求体没有 ticket |
+| 401 | `SSO_TICKET_INVALID` | 票据无效/过期/已消费 |
+| 502 | `SSO_UPSTREAM_UNAVAILABLE` | 身份源不可达、超时（整请求 5 秒）或返回异常 |
+| 403 | `SSO_LOGIN_NOT_ALLOWED` | **本地账号存在但未放行统一登录**（白名单闸门） |
+| 403 | `SSO_USER_DISABLED` | 本地账号已停用 |
+| 403 | `SSO_USER_NOT_PROVISIONED` | 本地无账号且未开启自动建号 |
+| 403 | `SSO_USERNAME_INVALID` | 自动建号的用户名不符合规则（含审计保留字 `system`/`anonymous`） |
+| 403 | `SSO_USERNAME_CONFLICT` | 建号撞唯一索引且重查仍不存在 |
+
+> 安全要点：身份源认定的只是「你是谁」，**不决定你在本系统有什么权限**。
+> 角色一律取本地账号的原值；未放行的账号（尤其是已有的 ADMIN/OPERATOR）不会被认领。
+
+### 0.6 用户管理（ADMIN）
+
+```http
+PATCH /api/v1/auth/users/{id}
+Content-Type: application/json
+
+{ "displayName": "张三", "role": "OPERATOR", "enabled": true, "ssoLoginAllowed": false }
+```
+
+PATCH 语义：**只提交要改的字段**，未提交的保持不变。返回更新后的用户视图。
+
+| 状态 | 错误码 | 场景 |
+|---|---|---|
+| 404 | `USER_NOT_FOUND` | 用户不存在 |
+| 409 | `LAST_ADMIN_PROTECTED` | 停用/降级**最后一个可用的管理员**（否则没人能再管理系统） |
+| 400 | `BAD_REQUEST` | 角色取值非法、显示名为空 |
+
+停用账号会**立即撤销**该用户全部会话；管理员重置密码（`POST /auth/users/{id}/password`）同理。
+每次变更逐项写审计：`USER_ROLE_CHANGED` / `USER_ENABLED_CHANGED` /
+`SSO_LOGIN_ALLOWED_CHANGED` / `USER_DISPLAY_NAME_CHANGED` / `USER_PASSWORD_RESET`。
+
+### 0.7 统一登录设置（ADMIN，保存即生效）
+
+```http
+GET  /api/v1/auth/sso/setting     # 读取当前生效配置（密钥只回"是否已配置"）
+PUT  /api/v1/auth/sso/setting     # 保存，立即生效，不需要重启
+```
+
+```json
+{ "code": "OK",
+  "data": { "enabled": true, "verifyUrl": "http://<身份源>/api/sso/verify",
+            "pskConfigured": true, "pskDecryptFailed": false,
+            "autoProvision": true, "defaultLandingPath": "/overview",
+            "source": "UI", "updatedBy": "admin", "updatedAt": "2026-12-10T02:00:00Z" },
+  "traceId": "..." }
+```
+
+**配置优先级只有一条规则**：界面保存过就以界面为准，否则用环境变量。
+判据是库里的 `sso_setting.ui_saved_at`（存在即"界面已接管"），**不是**"值是否等于默认值"——
+后者会让"界面把开关关掉"被误判成"没配过"，回落环境变量又打开。`source` 字段直接告诉你当前属于哪种。
+
+密钥三种语义（靠 `psk` 与 `clearPsk` 两个字段区分）：
+
+| 请求 | 效果 |
+|---|---|
+| `psk` 非空 | 保存/轮换为该值（明文只收不还） |
+| `psk` 留空、`clearPsk=false` | **保持原密钥**（界面上那句"留空保持"） |
+| `clearPsk=true` | 清除密钥；此后 SSO 不可用（503），直到重新录入 |
+
+`verifyUrl` 必须是 http(s) 绝对地址（否则 400）；`defaultLandingPath` 非法值会被归一化为 `/overview`。
+每次保存写一条审计 `SSO_SETTING_SAVED`，detail 只记 `secret=set|rotated|kept|cleared|absent`，**不记密钥**。
 
 ### 0.5 操作者归属（B41，ADR-0021）
 

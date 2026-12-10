@@ -1792,3 +1792,118 @@ curl -sI http://<host>/assets/不存在的文件.js | head -1        # 期望：
 | 后端可执行 JAR | `backend/dataark-server/target/dataark-server.jar` | 由 `spring-boot-maven-plugin` repackage |
 | 前端静态资源 | `frontend/dist/` | 由 `deploy/docker/web/Dockerfile` 拷入 Nginx |
 | 容器镜像（未验证） | `dataark/dataark-server`、`dataark/dataark-web` | `deploy/compose/compose.dev.yml` 构建 |
+
+## 6.17 统一登录（SSO）对接与排障（ADR-0058）
+
+### 6.17.1 对接步骤（五步）
+
+1. **身份源侧注册**：在 znws「设置 → 外部系统接入」新增一条，`auth_mode` 选 `ticket`，
+   `home_url` 填本系统前端地址，**回调路径填 `/sso/landing`**（不是服务端接口，见 ADR-0058 决策一）；
+2. **复制两项**：页面上「验票地址」与「共享密钥」当场复制（密钥保存后不再显示）；
+3. **本系统配置**（二选一，**推荐走界面**）：
+
+   **① 界面（推荐，保存即生效、不用重启）**：管理员登录本系统 →「运维中心 → 统一登录」→
+   勾选「启用统一登录」、填入验票地址、粘贴共享密钥、按需勾选自动建号 → 保存。
+   页面上会显示当前配置来源：`界面配置生效` / `环境变量生效`。
+
+   **② 环境变量（首次批量部署或不便登界面时）**：
+
+   ```bash
+   DATAARK_SSO_ENABLED=true
+   DATAARK_SSO_VERIFY_URL=http://<身份源地址>/api/sso/verify
+   DATAARK_SSO_SHARED_SECRET=<第 2 步复制的密钥>
+   # 可选：DATAARK_SSO_AUTO_PROVISION=true|false、DATAARK_SSO_DEFAULT_LANDING_PATH=/overview
+   ```
+
+   > **优先级只有一条规则**：界面保存过就以界面为准，**不再看环境变量**（判据是库里的
+   > `sso_setting.ui_saved_at`，不是"值是否等于默认值"）。所以「界面把开关关掉」是有效的，
+   > 环境变量里的 `true` 不会把它救回来。两边都配时，以界面显示的来源为准。
+
+4. **验证连通性**：
+
+   ```bash
+   curl -sS -X POST "http://<身份源地址>/api/sso/verify" \
+     -H "authorization: Bearer <密钥>" -H 'content-type: application/json' \
+     -d '{"ticket":"probe"}'
+   # 期望 401 {"detail":"invalid or expired ticket"} —— 说明地址与密钥的通道是通的，只是票据无效
+   # 若返回 404：地址写错；若 400 ticket required：body 没带 ticket（正常）
+   ```
+
+5. **放行账号**：管理员登录本系统 →「运维中心 → 用户管理」→ 对需要免登的账号勾选
+   **「允许统一登录」**。**新用户**若开了自动建号，首次进入会自动建成 `VIEWER`，无需预先建号。
+
+### 6.17.2 上线前置检查
+
+| 检查 | 说明 |
+|---|---|
+| 主密钥 | 已有（数据源密码加密用）。SSO 的 PSK 走环境变量，**不落库**，因此不依赖主密钥 |
+| 网络 | 本系统后端必须能访问 `验票地址`（容器部署时注意：容器内访问宿主机需 `host.docker.internal` 之类） |
+| 内网明文 | 内网多为 `http://`：PSK 明文过网即等于"可替任意用户开登录态"。要求：① 仅内网可达；② PSK 泄露后**立即**在身份源重生成并更新本系统；③ 跨网段时升级为 https |
+| 角色预期 | 免登**不改变**本地角色。管理员的免登需要管理员先给自己勾放行，且要明白"身份源里同名账号若被人使用，就等于用这个身份进来了" |
+
+### 6.17.2.1 实测确认的两条事实（2026-12-09，真实身份源）
+
+| 事实 | 影响 |
+|---|---|
+| **claims 里不带 `landing_path`** | 落地页只能由 `DATAARK_SSO_DEFAULT_LANDING_PATH`（默认 `/overview`）决定。身份源条目界面上的「落地页」字段在 ticket 模式下**不会**传过来——不要指望改那边就能改本系统的落点 |
+| **claims 里带 `role`（小写如 `admin`），且 `username` 可能与本地账号同名** | 本实现**不采信** `role`：角色一律取本地账号原值 + 白名单放行。同名不会被自动认领——这正是 6.17.3 里「该账号未开通统一登录」那条的由来，**属预期行为，不是故障** |
+
+### 6.17.2.2 容器化部署时容易踩的两个环境问题（已实测）
+
+1. **数据目录属主**：镜像以 `dataark` 用户（uid/gid `10001`）运行。宿主目录必须 `chown -R 10001:10001`，
+   否则启动即失败并报 `Failed to initialize pool: opening db ... Permission denied`。
+2. **宿主机不需要 JDK**：若该机已有 `dataark/dataark-server` 镜像（内含 Temurin 21 JRE），
+   可以直接挂新 jar 覆盖，不必装 Java：
+
+   ```bash
+   docker run -d --name dataark-sso-test -p 18100:8080 \
+     -v /opt/sso-live/dataark-server.jar:/app/dataark-server.jar:ro \
+     -v /opt/sso-live/data:/var/lib/dataark \
+     -e DATAARK_SSO_ENABLED=true \
+     -e DATAARK_SSO_VERIFY_URL=http://<idp>:19119/api/sso/verify \
+     -e DATAARK_SSO_SHARED_SECRET=<PSK> \
+     dataark/dataark-server:<已存在的 tag>
+   ```
+
+   注意镜像内 `DATAARK_STORAGE_PATH=/var/lib/dataark/dataark.db`，改挂载点时别忘了一起改。
+
+3. **compose 必须显式透传 SSO 变量**（2026-12-10 实测踩到）。`compose.images.yml` 里
+   `dataark-server` 的 `environment:` 是**白名单式**的：`.env` 里写了 `DATAARK_SSO_*` 并不会自动进容器。
+   必须在 compose 里加：
+
+   ```yaml
+   DATAARK_SSO_ENABLED: ${DATAARK_SSO_ENABLED:-false}
+   DATAARK_SSO_VERIFY_URL: ${DATAARK_SSO_VERIFY_URL:-}
+   DATAARK_SSO_SHARED_SECRET: ${DATAARK_SSO_SHARED_SECRET:-}
+   DATAARK_SSO_AUTO_PROVISION: ${DATAARK_SSO_AUTO_PROVISION:-true}
+   DATAARK_SSO_DEFAULT_LANDING_PATH: ${DATAARK_SSO_DEFAULT_LANDING_PATH:-/overview}
+   ```
+
+   症状：升级后日志里没有任何 `[sso]`，点入口提示「统一登录未启用」（503 `SSO_DISABLED`）。
+   自查命令：`docker compose --env-file .env -f deploy/compose/compose.images.yml config | grep SSO`。
+
+### 6.17.2.3 升级后仍然"跳到登录页"的两个典型原因（都实测过）
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 跳转后停在登录页，URL 形如 `/login?redirect=/overview?ticket=...` | **回调路径填错**。`ticket` 落在一个受保护路由上，前端守卫把它当未登录处理，于是带 `redirect` 跳登录页，票据就这么丢了 | 把条目的回调路径改成 **`/sso/landing`**（必须与前端路由一致），`home_url` 指向本系统前端地址 |
+| 落地页显示「该账号未开通统一登录」 | 本地已有同名账号但**未放行**（`sso_login_allowed=0`，升级时的默认值） | 管理员在「运维中心 → 用户管理」勾选「允许统一登录」；普通用户（本地无账号）会自动建成只读，不需要放行 |
+
+### 6.17.3 排障表
+
+| 现象 | 最可能原因 | 处理 |
+|---|---|---|
+| 落地页显示「统一登录未启用」 | `DATAARK_SSO_ENABLED` 未开，或缺 URL/密钥 | 补齐三项后重启 |
+| 「票据无效或已过期」 | 票据已被用过一次、或超过有效期、或回调路径配错 | 从身份源重新点入口；核对回调路径是 `/sso/landing` |
+| 「统一登录服务暂时不可用」 | 后端访问不到验票地址（网络/端口/容器 DNS）、或上游超时 5 秒 | 用 6.17.1 第 4 步的 curl **在服务器上**验证连通性 |
+| 「该账号未开通统一登录」 | 白名单未放行（**这是设计行为**，防同名冒名） | 管理员在用户管理里勾选 |
+| 「本系统还没有你的账号」 | 自动建号被关（`AUTO_PROVISION=false`） | 管理员先建号并放行，或打开自动建号 |
+| 「请求过于频繁」 | 触发全局令牌桶 | 等一分钟；确属业务高峰可调大 `DATAARK_SSO_RATE_LIMIT_*` |
+| 每次都跳回登录页 | 前端落地页未部署/路由未回落（Nginx 需 `try_files ... /index.html`） | 核对静态托管配置 |
+
+### 6.17.4 日志与审计
+
+- 日志：`[sso]` 前缀，只打票据**前 8 位**与状态码，**不打** PSK、完整票据；
+- 审计：`SSO_LOGIN_SUCCESS`（含 role 与 path=existing/provisioned）、`SSO_LOGIN_FAILED`
+  （`reason=NOT_ALLOWED|DISABLED|NOT_PROVISIONED|USERNAME_*`、`RATE_LIMITED`）。
+  **匿名票据失败不写审计**（避免公开接口被刷灌满表），与 401 不落审计的既有约定一致。

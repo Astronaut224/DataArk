@@ -62,7 +62,7 @@ tags:
   - name: recovery
     description: JM 重建后的作业恢复（ADR-0057 / B69；**只读候选**，提交需人工确认后另行发起）
 
-# 除 health 与 auth/login 外，所有接口都要求登录
+# 除 health、auth/login、auth/sso/exchange 外，所有接口都要求登录
 security:
   - bearerAuth: []
 
@@ -186,6 +186,196 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+
+  /v1/auth/sso/exchange:
+    # 统一登录换票：票据本身就是凭据，验票由服务端用共享密钥(PSK)完成，因此不需要登录
+    security: []
+    post:
+      tags: [auth]
+      operationId: exchangeSsoTicket
+      summary: 统一登录换票（公开；用一次性票据换本系统 token）
+      description: |
+        用户在外部身份源点击本系统入口后，身份源把浏览器带到这里（前端落地页 `/sso/landing?ticket=...`），
+        前端再调用本接口。服务端持共享密钥向身份源验票，换回身份后签发**与账号密码登录完全同构**的 token。
+
+        失败语义（业务码见 docs/API.md）：
+        - 503 `SSO_DISABLED`：功能未启用/配置不完整
+        - 429 `SSO_RATE_LIMITED`：公开接口被刷（全局令牌桶）
+        - 401 `SSO_TICKET_INVALID`：票据无效/过期/已消费
+        - 502 `SSO_UPSTREAM_UNAVAILABLE`：身份源不可达/超时/返回异常
+        - 403 `SSO_LOGIN_NOT_ALLOWED`：账号存在但**未放行**统一登录（白名单闸门）
+        - 403 `SSO_USER_DISABLED` / `SSO_USER_NOT_PROVISIONED` / `SSO_USERNAME_INVALID`
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ticket:
+                  type: string
+                  description: 身份源签发的短时一次性票据
+      responses:
+        '200':
+          description: 换票成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SsoLoginEnvelope'
+        '400':
+          description: 缺票据（`SSO_TICKET_MISSING`）
+        '401':
+          description: 票据无效或已过期（`SSO_TICKET_INVALID`）
+        '403':
+          description: 账号侧拒绝（未放行/已停用/未开通/用户名不合法）
+        '429':
+          description: 触发限流（`SSO_RATE_LIMITED`）
+        '502':
+          description: 身份源不可达或返回异常（`SSO_UPSTREAM_UNAVAILABLE`）
+        '503':
+          description: 统一登录未启用（`SSO_DISABLED`）
+
+  /v1/auth/users/{id}:
+    patch:
+      tags: [auth]
+      operationId: updateUser
+      summary: 用户管理：改显示名/角色/启停/统一登录放行（仅 ADMIN）
+      description: |
+        PATCH 语义：只提交要改的字段，未提交的保持不变。
+
+        **最后一个管理员护栏**：停用或降级某个 ADMIN 时，若系统里没有其他可用 ADMIN，
+        返回 409 `LAST_ADMIN_PROTECTED`——否则一次误操作会让系统再也没人能管理用户。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                displayName:
+                  type: string
+                role:
+                  type: string
+                  enum: [ADMIN, OPERATOR, VIEWER]
+                enabled:
+                  type: boolean
+                ssoLoginAllowed:
+                  type: boolean
+                  description: 是否允许通过统一登录进入（白名单闸门）
+      responses:
+        '200':
+          description: 更新后的用户
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthUserEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: 用户不存在（`USER_NOT_FOUND`）
+        '409':
+          description: 不能停用/降级最后一个可用管理员（`LAST_ADMIN_PROTECTED`）
+
+  /v1/auth/users/{id}/password:
+    post:
+      tags: [auth]
+      operationId: resetUserPassword
+      summary: 管理员重置他人密码（仅 ADMIN；成功后该用户全部会话失效）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newPassword]
+              properties:
+                newPassword:
+                  type: string
+                  description: 至少 8 位，且不能包含常见弱口令片段
+      responses:
+        '200':
+          description: 已重置，该用户需重新登录
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: 用户不存在（`USER_NOT_FOUND`）
+
+  /v1/auth/sso/setting:
+    get:
+      tags: [auth]
+      operationId: getSsoSetting
+      summary: 读取统一登录设置（仅 ADMIN）
+      description: |
+        回显当前**生效**的配置。`source` 说明它来自界面（`UI`）还是环境变量（`ENV`）。
+
+        **密钥永不回显**：只返回 `pskConfigured`（是否已配置）。这是"密钥只写不读"的落地。
+      responses:
+        '200':
+          description: 当前设置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SsoSettingEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    put:
+      tags: [auth]
+      operationId: saveSsoSetting
+      summary: 保存统一登录设置（仅 ADMIN，保存即生效）
+      description: |
+        一旦保存过，**此后以界面为准**，不再读环境变量（判据是库里的 `ui_saved_at`，
+        而不是"值是否等于默认值"——否则"界面把开关关掉"会被误判成"没配过"）。
+
+        密钥三态：`psk` 非空 = 保存/轮换；`psk` 为空且 `clearPsk=false` = 保持原值；
+        `clearPsk=true` = 清除（此后 SSO 不可用）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+                verifyUrl:
+                  type: string
+                  description: 必须是 http(s) 绝对地址
+                psk:
+                  type: string
+                  description: 共享密钥明文（只写；留空表示保持）
+                clearPsk:
+                  type: boolean
+                  description: 清除已保存的密钥
+                autoProvision:
+                  type: boolean
+                defaultLandingPath:
+                  type: string
+                  description: 站内相对路径；非法值会被归一化为 /overview
+      responses:
+        '200':
+          description: 保存后的设置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SsoSettingEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /v1/health:
     # 探活必须公开，否则负载均衡/监控无法工作
@@ -4591,6 +4781,13 @@ components:
           type: string
           format: date-time
           nullable: true
+        ssoLoginAllowed:
+          type: boolean
+          description: 是否允许通过统一登录进入（白名单闸门；存量账号升级后默认 false）
+        source:
+          type: string
+          enum: [password, sso]
+          description: 账号来源：人工创建 / 统一登录自动创建（只读事实，不是开关）
     LoginResult:
       type: object
       properties:
@@ -4625,6 +4822,74 @@ components:
           type: string
         data:
           $ref: '#/components/schemas/AuthUser'
+        traceId:
+          type: string
+    SsoLoginResult:
+      type: object
+      description: 统一登录换票结果（与登录同构，另带服务端归一化的落地页）
+      properties:
+        token:
+          type: string
+          description: 不透明随机 token，只在本次响应出现一次
+        expiresAt:
+          type: string
+          format: date-time
+        user:
+          $ref: '#/components/schemas/AuthUser'
+        landingPath:
+          type: string
+          description: 服务端归一化后的站内落地页；前端**只信这个值**，不要自己从 URL 参数决定跳转
+    SsoLoginEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/SsoLoginResult'
+        traceId:
+          type: string
+    SsoSetting:
+      type: object
+      description: 统一登录设置（**不含密钥明文**）
+      properties:
+        enabled:
+          type: boolean
+        verifyUrl:
+          type: string
+        pskConfigured:
+          type: boolean
+          description: 是否已配置共享密钥（只表达有无，不回显值）
+        pskDecryptFailed:
+          type: boolean
+          description: 密文解不开（通常是更换了主密钥），需重新录入
+        autoProvision:
+          type: boolean
+        defaultLandingPath:
+          type: string
+        source:
+          type: string
+          enum: [UI, ENV]
+          description: 当前生效来源：界面已接管 / 环境变量
+        updatedBy:
+          type: string
+          nullable: true
+        updatedAt:
+          type: string
+          format: date-time
+          nullable: true
+    SsoSettingEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/SsoSetting'
         traceId:
           type: string
     AuditResult:
