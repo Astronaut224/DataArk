@@ -525,8 +525,8 @@ a {
 
 .el-button.el-button:focus-visible,
 .el-button.is-link:focus-visible,
-.el-tabs__item:focus-visible,
-.el-table__expand-icon:focus-visible,
+.el-tabs__item.el-tabs__item:focus-visible,
+.el-table__expand-icon.el-table__expand-icon:focus-visible,
 .el-pagination button:focus-visible,
 .el-checkbox__input.is-focus .el-checkbox__inner,
 a:focus-visible,
@@ -1215,21 +1215,21 @@ textarea:focus-visible,
  * EP 的输入框是靠 wrapper 的 box-shadow 模拟边框的，不是真 border。
  * 想让它与按钮同厚度，必须覆盖 box-shadow 而不是 border。
  */
-.el-input__wrapper,
-.el-textarea__inner {
+.el-input__wrapper.el-input__wrapper,
+.el-textarea__inner.el-textarea__inner {
   border-radius: var(--da-radius);
   background-color: var(--da-surface);
   box-shadow: 0 0 0 1px var(--da-border) inset;
   transition: box-shadow var(--da-dur-fast) var(--da-ease), background-color var(--da-dur-fast) var(--da-ease);
 }
 
-.el-input__wrapper:hover,
-.el-textarea__inner:hover {
+.el-input__wrapper.el-input__wrapper:hover,
+.el-textarea__inner.el-textarea__inner:hover {
   box-shadow: 0 0 0 1px var(--da-border-strong) inset;
 }
 
 .el-input__wrapper.is-focus,
-.el-textarea__inner:focus {
+.el-textarea__inner.el-textarea__inner:focus {
   box-shadow: 0 0 0 1px var(--da-accent-ink) inset, 0 0 0 3px rgba(231, 128, 26, 0.14);
 }
 
@@ -1243,20 +1243,20 @@ textarea:focus-visible,
   border-radius: var(--da-radius-sm);
 }
 
-.el-input-group__append,
-.el-input-group__prepend {
+.el-input-group__append.el-input-group__append,
+.el-input-group__prepend.el-input-group__prepend {
   border-radius: var(--da-radius);
   background: var(--da-surface-2);
   box-shadow: 0 0 0 1px var(--da-border) inset;
   color: var(--da-text-muted);
 }
 
-.el-input__inner {
+.el-input__inner.el-input__inner {
   font-size: var(--da-font-base);
 }
 
 /* 表单项 */
-.el-form-item__label {
+.el-form-item__label.el-form-item__label {
   font-size: var(--da-font-sm);
   font-weight: var(--da-weight-medium);
   color: var(--da-text-muted);
@@ -1268,13 +1268,13 @@ textarea:focus-visible,
   margin-bottom: var(--da-space-4);
 }
 
-.el-form-item__error {
+.el-form-item__error.el-form-item__error {
   padding-top: 3px;
   font-size: var(--da-font-sm);
   color: var(--da-danger);
 }
 
-.el-form-item__help,
+.el-form-item__help.el-form-item__help,
 .el-form-item .el-form-item__content > .el-text {
   font-size: var(--da-font-sm);
   color: var(--da-text-muted);
@@ -1289,8 +1289,8 @@ textarea:focus-visible,
   margin-right: var(--da-space-3);
 }
 
-.el-checkbox__inner,
-.el-radio__inner {
+.el-checkbox__inner.el-checkbox__inner,
+.el-radio__inner.el-radio__inner {
   border-color: var(--da-border-strong);
   transition: background-color var(--da-dur-fast) var(--da-ease), border-color var(--da-dur-fast) var(--da-ease);
 }
@@ -1383,7 +1383,7 @@ textarea:focus-visible,
   background: transparent;
 }
 
-.el-table__empty-text {
+.el-table__empty-text.el-table__empty-text {
   color: var(--da-text-muted);
   font-size: var(--da-font-base);
 }
@@ -1475,7 +1475,7 @@ textarea:focus-visible,
  */
 
 /* ── 5.5 弹窗 / 抽屉 / 遮罩 ─────────────────────────────────────── */
-.el-overlay {
+.el-overlay.el-overlay {
   backdrop-filter: blur(1.5px);
 }
 
@@ -1487,18 +1487,18 @@ textarea:focus-visible,
   padding: var(--da-space-5);
 }
 
-.el-message-box__header {
+.el-message-box__header.el-message-box__header {
   padding-bottom: var(--da-space-3);
 }
 
-.el-message-box__title {
+.el-message-box__title.el-message-box__title {
   font-size: var(--da-font-lg);
   font-weight: var(--da-weight-semibold);
   color: var(--da-text-strong);
   letter-spacing: var(--da-tracking-tight);
 }
 
-.el-message-box__content {
+.el-message-box__content.el-message-box__content {
   font-size: var(--da-font-base);
   color: var(--da-text);
   line-height: var(--da-line-relaxed);
@@ -1511,20 +1511,20 @@ textarea:focus-visible,
   overflow: hidden;
 }
 
-.el-dialog__header {
+.el-dialog__header.el-dialog__header {
   padding: var(--da-space-4) var(--da-space-5);
   border-bottom: 1px solid var(--da-border);
   margin: 0;
 }
 
-.el-dialog__title {
+.el-dialog__title.el-dialog__title {
   font-size: var(--da-font-lg);
   font-weight: var(--da-weight-semibold);
   letter-spacing: var(--da-tracking-tight);
   color: var(--da-text-strong);
 }
 
-.el-dialog__headerbtn {
+.el-dialog__headerbtn.el-dialog__headerbtn {
   top: 14px;
   right: 14px;
   width: 30px;
@@ -1532,17 +1532,17 @@ textarea:focus-visible,
   border-radius: var(--da-radius-sm);
 }
 
-.el-dialog__headerbtn:hover {
+.el-dialog__headerbtn.el-dialog__headerbtn:hover {
   background: var(--da-surface-3);
 }
 
-.el-dialog__body {
+.el-dialog__body.el-dialog__body {
   padding: var(--da-space-4) var(--da-space-5);
   font-size: var(--da-font-base);
   color: var(--da-text);
 }
 
-.el-dialog__footer {
+.el-dialog__footer.el-dialog__footer {
   padding: var(--da-space-3) var(--da-space-5);
   border-top: 1px solid var(--da-border);
   background: var(--da-surface-2);
@@ -1553,7 +1553,7 @@ textarea:focus-visible,
   box-shadow: var(--da-shadow-lg);
 }
 
-.el-drawer__header {
+.el-drawer__header.el-drawer__header {
   margin: 0;
   padding: var(--da-space-4) var(--da-space-5);
   border-bottom: 1px solid var(--da-border);
@@ -1562,7 +1562,7 @@ textarea:focus-visible,
   color: var(--da-text-strong);
 }
 
-.el-drawer__body {
+.el-drawer__body.el-drawer__body {
   padding: var(--da-space-4) var(--da-space-5);
 }
 
@@ -1724,7 +1724,7 @@ textarea:focus-visible,
   color: var(--da-text);
 }
 
-.el-notification {
+.el-notification.el-notification {
   border: 1px solid var(--da-border);
   border-radius: var(--da-radius-lg);
   box-shadow: var(--da-shadow-lg);
@@ -1736,12 +1736,12 @@ textarea:focus-visible,
   font-size: var(--da-font-sm);
 }
 
-.el-descriptions__label {
+.el-descriptions__label.el-descriptions__label {
   color: var(--da-text-muted);
   font-weight: var(--da-weight-medium);
 }
 
-.el-descriptions__cell {
+.el-descriptions__cell.el-descriptions__cell {
   border-color: var(--da-border);
 }
 
@@ -1765,12 +1765,12 @@ textarea:focus-visible,
   margin: var(--da-space-3) 0;
 }
 
-.el-skeleton {
+.el-skeleton.el-skeleton {
   --el-skeleton-color: var(--da-surface-3);
   --el-skeleton-to-color: var(--da-surface-2);
 }
 
-.el-loading-mask {
+.el-loading-mask.el-loading-mask {
   background-color: var(--el-mask-color);
   backdrop-filter: blur(1px);
 }
@@ -1803,11 +1803,11 @@ textarea:focus-visible,
   background: var(--da-surface-2);
 }
 
-.el-dropdown-menu {
+.el-dropdown-menu.el-dropdown-menu {
   padding: 4px;
 }
 
-.el-dropdown-menu__item {
+.el-dropdown-menu__item.el-dropdown-menu__item {
   border-radius: var(--da-radius-sm);
   font-size: var(--da-font-base);
   line-height: 28px;
@@ -1832,7 +1832,7 @@ textarea:focus-visible,
   font-weight: var(--da-weight-semibold);
 }
 
-.el-empty {
+.el-empty.el-empty {
   --el-empty-padding: 24px 0;
 }
 
@@ -1841,11 +1841,11 @@ textarea:focus-visible,
   font-size: var(--da-font-sm);
 }
 
-.el-collapse {
+.el-collapse.el-collapse {
   border-color: var(--da-border);
 }
 
-.el-collapse-item__header {
+.el-collapse-item__header.el-collapse-item__header {
   font-size: var(--da-font-base);
   font-weight: var(--da-weight-medium);
   color: var(--da-text-strong);
@@ -1853,27 +1853,27 @@ textarea:focus-visible,
   background: transparent;
 }
 
-.el-collapse-item__wrap {
+.el-collapse-item__wrap.el-collapse-item__wrap {
   border-bottom-color: var(--da-border);
   background: transparent;
 }
 
-.el-collapse-item__content {
+.el-collapse-item__content.el-collapse-item__content {
   font-size: var(--da-font-sm);
   color: var(--da-text);
   padding-bottom: var(--da-space-3);
 }
 
-.el-timeline-item__node {
+.el-timeline-item__node.el-timeline-item__node {
   background: var(--da-accent);
 }
 
-.el-timeline-item__tail {
+.el-timeline-item__tail.el-timeline-item__tail {
   border-left-color: var(--da-border);
 }
 
 /* 代码块 / DDL / 日志：深色纸面，与整体暖白形成「工具区」对比 */
-.el-scrollbar__thumb {
+.el-scrollbar__thumb.el-scrollbar__thumb {
   background-color: var(--da-border-strong);
 }
 
@@ -1909,7 +1909,7 @@ textarea:focus-visible,
 }
 
 /* 表头不要随滚动消失：EP 的表头与表体本来就是两个元素，只要表体滚动即可 */
-.el-table__header-wrapper {
+.el-table__header-wrapper.el-table__header-wrapper {
   flex-shrink: 0;
 }
 
@@ -1996,16 +1996,6 @@ textarea:focus-visible,
   70%, 100% { transform: scale(2.4); opacity: 0; }
 }
 
-@keyframes da-fade-up {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: none; }
-}
-
-/* 页面切换：极轻微的淡入上移（160ms），让「换页」有落点但不拖沓 */
-.da-enter {
-  animation: da-fade-up var(--da-dur-slow) var(--da-ease-out) both;
-}
-
 /* 行级「刚刚变了」高亮（V0.4 任务列表）：琥珀左刻度 + 浅底，2 秒后由 JS 移除 */
 .el-table .row-changed > td.el-table__cell {
   animation: da-row-flash 2s var(--da-ease) both;
@@ -2030,7 +2020,7 @@ textarea:focus-visible,
   }
 
   .da-panel,
-  .el-card {
+  .el-card.el-card {
     box-shadow: none !important;
   }
 }

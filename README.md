@@ -262,6 +262,8 @@ slot 怎么定、各档位对应什么规模，见 [docs/RUNBOOK.md](docs/RUNBOO
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 组件边界、目录映射、版本基线、请求链路
 - [docs/DEVELOPMENT-PROGRESS.md](docs/DEVELOPMENT-PROGRESS.md) — **开发标准、交付进度、遗留台账、验证记录**
 - [docs/API.md](docs/API.md) — 响应包装、traceId、健康接口契约、审计查询
+- [docs/UI-GUIDELINES.md](docs/UI-GUIDELINES.md) — **前端界面规范**：设计 token、布局原语、
+  组件状态、密度与反模式（改 UI 必读）
 - [docs/openapi/dataark-api-v1.yaml](docs/openapi/dataark-api-v1.yaml) — OpenAPI 契约
 - [docs/RUNBOOK.md](docs/RUNBOOK.md) — 启停、测试、排错、部署形态、审计保留期
 - [docs/SIZING.md](docs/SIZING.md) — 系统配置标准：三档规格、容量公式、Doris/Flink/MySQL 要求

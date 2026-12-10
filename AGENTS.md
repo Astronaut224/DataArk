@@ -12,6 +12,18 @@
 - 产品范围与验收口径：[docs/PRD.md](docs/PRD.md)
 - 架构与模块边界：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 决策依据：[docs/ADR/](docs/ADR/)
+- **前端界面规范（改 UI 必读）**：[docs/UI-GUIDELINES.md](docs/UI-GUIDELINES.md)
+
+## 铁律：界面改动先读规范，再动代码
+
+凡涉及 `frontend/` 的页面、组件或样式改动，**必须先读**
+[docs/UI-GUIDELINES.md](docs/UI-GUIDELINES.md)：设计 token、EP 双类覆盖、
+布局原语、组件状态、密度与反模式清单都在里面。
+
+- 不要在页面里写死颜色（除 token 定义处），不要在页面里重复组件皮肤；
+- 覆盖 Element Plus 一律双类选择器（EP 样式会从懒加载 chunk 后注入，靠引入顺序必失效）；
+- 导航结构是一级五项顶栏，**不要新增一级入口，也不要改成侧边栏**；
+- 提交前跑 `pnpm typecheck` / `pnpm test` / `pnpm build`，并做一次深色与 1280 宽度自检。
 
 ## 铁律：结论必须来自实测，不用手册推断代替验证
 
