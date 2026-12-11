@@ -30,6 +30,9 @@ MB = 1024 * 1024
 LINE = re.compile(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+(\S+)")
 
 
+# 注意：本脚本用直方图 diff，适合看"哪些**类**在涨"；
+# 但它**不适合**数"类加载器有几个"——2026-12-11 实测该方法会漏报（数出 0/1，实际 16 个）。
+# 数加载器请用 loader-count.py（JFR jdk.ClassLoaderStatistics 口径）。
 def histogram() -> dict[str, tuple[int, int]]:
     raw = p3.run(["docker", "exec", JM, "sh", "-c",
                   "jcmd 1 GC.class_histogram 2>/dev/null"])

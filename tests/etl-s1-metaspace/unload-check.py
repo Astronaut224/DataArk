@@ -45,14 +45,13 @@ def metrics() -> dict[str, float]:
 
 
 def loader_instances() -> int:
-    raw = p3.run(["docker", "exec", JM, "sh", "-c",
-                  "jcmd 1 GC.class_histogram 2>/dev/null | grep -i ChildFirstClassLoader || true"])
-    total = 0
-    for line in raw.strip().splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and parts[0].isdigit():
-            total += int(parts[0])
-    return total
+    """**不可靠，仅供参照**：`jcmd GC.class_histogram | grep` 数类加载器实例会漏。
+
+    2026-12-11 实测教训：用这个方法数出 0/1，据此得出"加载器没累积"的错误结论；
+    换 JFR `jdk.ClassLoaderStatistics` 后同一时刻有 16 个 `ChildFirstClassLoader`。
+    数加载器请用 `loader-count.py`（JFR 口径）。这里保留只为对照，不要引用其数值。
+    """
+    return -1
 
 
 def gc() -> None:
@@ -66,7 +65,7 @@ def sample(label: str) -> dict:
     row = {"label": label, "mb": m.get("Metaspace", -1) / MB,
            "loaded": int(m.get("ClassesLoaded", -1)),
            "unloaded": int(m.get("ClassesUnloaded", -1)),
-           "loaders": loader_instances()}
+           "loaders": loader_instances()}  # -1 = 未测量（方法不可靠，已禁用）
     print(f"    {label:<28} meta={row['mb']:7.1f}MiB  已加载={row['loaded']:6d}  "
           f"已卸载={row['unloaded']:5d}  加载器实例={row['loaders']}")
     return row
@@ -123,8 +122,7 @@ def main() -> int:
     else:
         p3.note(f"部分卸载（加载 {loaded} / 卸载 {unloaded}），净增 {grew:.1f} MiB，需更大样本")
 
-    if after["loaders"] <= 1 and grew > 5:
-        p3.note("取消后加载器实例已回落但 Metaspace 未回落 ⇒ 类确实驻留在进程级加载器上")
+    p3.note("加载器实例数请以 loader-count.py（JFR 口径）为准，本脚本不再用 jcmd grep 计数")
 
     return 0
 
