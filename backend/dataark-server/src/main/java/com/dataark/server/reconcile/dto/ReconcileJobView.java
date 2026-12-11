@@ -42,6 +42,17 @@ public record ReconcileJobView(
         boolean schemaChecked,
         int schemaErrors,
         int schemaWarnings,
+        /** 该任务版本是否启用 ETL（false 时下面两个字段恒为 0/null）。 */
+        boolean etlEnabled,
+        /** ETL 规则版本（非 ETL 为 0）。报告要能说清"依据哪一版口径"。 */
+        int etlRulesVersion,
+        /** 该版本快照的 checksum；null 表示版本已不可读（历史作业）。 */
+        String specChecksum,
+        /**
+         * 之后任务又被改过（当前版本 checksum ≠ 本作业依据的 checksum）。
+         * <p>不阻断结论，但界面必须提示"这是旧口径的结论"，避免被当成"现在也一致"。
+         */
+        boolean rulesChanged,
         String message,
         int maxKeys,
         int sampleLimit,

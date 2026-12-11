@@ -76,7 +76,12 @@ WHERE (<分片>) ORDER BY `id` LIMIT <maxKeys+1>
 
 ### 2.4 规则版本与 checksum
 
-报告新增：`etlRulesVersion`、`specChecksum`（= 任务版本快照的 SHA-256 前 16 位）。
+报告新增：`etlRulesVersion`、`specChecksum`（= 任务版本快照的 SHA-256 前 16 位）、
+`etlEnabled`、`rulesChanged`（此后任务又被改过）。
+
+**实现方式（2026-12-11）**：不新增数据库列——版本快照本身不可变，因此在**视图层**用
+`TaskService.etlProvenance(taskId, version)` 现读现算即可，值与"落库冻结"等价，
+却省掉一次迁移与一处易腐的冗余副本。`rulesChanged` 的判定是"作业依据的 checksum ≠ 当前版本 checksum"。
 比对时若当前任务版本的 checksum ≠ 作业创建时的 checksum：
 - 不阻断（历史作业合法），但报告标注「口径已变更：本报告依据 vX 快照」；
 - 禁止把"依据旧口径的结论"当作"当前配置已核对通过"。

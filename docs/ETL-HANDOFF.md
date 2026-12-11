@@ -174,7 +174,7 @@ bash deploy/scripts/loop-stack.sh up
 | 源侧谓词并入 filter（`(分片) AND (filter)`，两侧加括号） | **已实现**（`ReconcileService.sourcePredicate`） |
 | 计算列允许比对、禁止用作组合键 | **已实现**（`create` 校验） |
 | 金样：非 ETL 任务核对 SQL 逐字符不变 | **已测**（`JdbcReconcileRowSourceTest`） |
-| 报告记录 `etlRulesVersion` + 快照 checksum | 未做 |
+| 报告记录 `etlRulesVersion` + 快照 checksum + 口径是否已变更 | **已实现**（`TaskService.etlProvenance`；视图 4 字段；前端"口径已变更"标签；单测 2 例 + 前端用例 1 例） |
 | 行数计 filter | **已覆盖**（源侧扫描谓词已并入 filter，而 `sourceRows` 取的就是源侧扫描键数；注意它等于键数而非物理行数，主键唯一时等价） |
 | settle 窗口（未满足只降级结论强度） | 未做 |
 | 全表残留扫描（受归属范围限制） | 未做 |
@@ -185,7 +185,7 @@ bash deploy/scripts/loop-stack.sh up
 → 11/11 通过：计算列参与核对 0 差异（含"只比计算列"）、把目标端某行 `c_amount` 改坏后
 判 `DIFF_FOUND` 且样本定位到 `c_amount`、按原规则修回后重新判 `SUCCEEDED`。
 
-**P4 下一步**：规则版本/checksum（报告可见）→ settle 窗口 → 全表残留扫描/归属范围护栏，
+**P4 下一步**：settle 窗口（需要可证伪的写入活动信号 + 迁移）→ 全表残留扫描 → 归属范围护栏，
 每项都要有单测 + 真机证据。
 
 ## 8. 下一步任务（可直接执行）

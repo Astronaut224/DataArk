@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -197,6 +198,10 @@ class ReconcilePassthroughApiTest {
         });
     }
 
+    /** 最近一次 createPassthroughTask 用到的数据源（"改配置后口径变更"用例要复用）。 */
+    private String lastSourceId;
+    private String lastSinkId;
+
     private static ColumnInfo column(String name, String dataType) {
         return new ColumnInfo(name, dataType, true, null, null, null, 1);
     }
@@ -210,6 +215,8 @@ class ReconcilePassthroughApiTest {
     private String createPassthroughTask() throws Exception {
         String sourceId = createDatasource("mysql", "MYSQL", "demo");
         String sinkId = createDatasource("doris", "DORIS", "ods");
+        this.lastSourceId = sourceId;
+        this.lastSinkId = sinkId;
 
         Map<String, Object> tableSpec = new LinkedHashMap<>();
         tableSpec.put("sourceTable", "demo.orders");
@@ -252,5 +259,71 @@ class ReconcilePassthroughApiTest {
                 .andReturn();
         return objectMapper.readTree(result.getResponse().getContentAsString())
                 .path("data").path("id").asText();
+    }
+
+    @Test
+    @DisplayName("报告必须写明口径出处：规则版本 + 快照 checksum（P4 §2.4）")
+    void reportExposesProvenance() throws Exception {
+        stubSchema(schema("orders", column("id", "bigint"), column("order_no", "varchar(64)")),
+                schema("orders", column("id", "bigint"), column("order_no", "varchar(64)")));
+        String taskId = createPassthroughTask();
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("tableName", "orders");
+        payload.put("keyColumns", List.of("id"));
+        String jobId = objectMapper.readTree(mockMvc.perform(
+                        post("/api/v1/tasks/" + taskId + "/reconciliations")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(payload)))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString()).path("data").path("id").asText();
+
+        mockMvc.perform(get("/api/v1/reconciliations/" + jobId))
+                .andExpect(status().isOk())
+                // 非 ETL 任务：不 pretend 有规则版本
+                .andExpect(jsonPath("$.data.etlEnabled").value(false))
+                .andExpect(jsonPath("$.data.etlRulesVersion").value(0))
+                // checksum 必须有值：这是"结论依据哪一版快照"的唯一凭据
+                .andExpect(jsonPath("$.data.specChecksum").isNotEmpty())
+                .andExpect(jsonPath("$.data.rulesChanged").value(false));
+    }
+
+    @Test
+    @DisplayName("任务改过之后，旧核对报告必须标注「口径已变更」（不能当成现在也一致）")
+    void reportFlagsRulesChangedAfterTaskEdit() throws Exception {
+        stubSchema(schema("orders", column("id", "bigint"), column("order_no", "varchar(64)")),
+                schema("orders", column("id", "bigint"), column("order_no", "varchar(64)")));
+        String taskId = createPassthroughTask();
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("tableName", "orders");
+        payload.put("keyColumns", List.of("id"));
+        String jobId = objectMapper.readTree(mockMvc.perform(
+                        post("/api/v1/tasks/" + taskId + "/reconciliations")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(payload)))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString()).path("data").path("id").asText();
+
+        // 改并行度 → 产生新版本（spec_json 变化 → checksum 变化）
+        Map<String, Object> tableSpec = new LinkedHashMap<>();
+        tableSpec.put("sourceTable", "demo.orders");
+        tableSpec.put("sinkTable", "ods.orders");
+        Map<String, Object> update = new LinkedHashMap<>();
+        update.put("name", "直通核对-" + UUID.randomUUID());
+        update.put("sourceDatasourceId", lastSourceId);
+        update.put("sinkDatasourceId", lastSinkId);
+        update.put("parallelism", 2);
+        update.put("serverId", TestServerIds.next());
+        update.put("sharedTableWriteAcknowledged", true);
+        update.put("tables", List.of(tableSpec));
+        mockMvc.perform(put("/api/v1/tasks/" + taskId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(update)))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/v1/reconciliations/" + jobId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.rulesChanged").value(true));
     }
 }

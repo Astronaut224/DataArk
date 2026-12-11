@@ -952,6 +952,33 @@ public class ReconcileService {
     }
 
     private ReconcileJobView toView(ReconcileJobRecord job) {
+        // 口径出处（P4 §2.4）：版本快照不可变，所以这些值永远代表"本作业依据的那一版"。
+        // 读不到（历史作业的版本被清掉）时降级为 0/null，不因为报告字段读不到就让整个接口失败。
+        boolean etlEnabled = false;
+        int etlRulesVersion = 0;
+        String specChecksum = null;
+        boolean rulesChanged = false;
+        try {
+            com.dataark.server.task.TaskService.EtlProvenance provenance =
+                    taskService.etlProvenance(job.taskId(), job.taskVersion());
+            etlEnabled = provenance.etlEnabled();
+            etlRulesVersion = provenance.etlRulesVersion();
+            specChecksum = provenance.checksum();
+            TaskRecord current = taskService.require(job.taskId());
+            if (current.currentVersion() != job.taskVersion()) {
+                // 只比版本号不够：同一版本号不会变，但任务被改过就会产生新版本；
+                // 这里再用 checksum 兜一次，防止"版本号相同但内容被重建"的历史数据
+                try {
+                    com.dataark.server.task.TaskService.EtlProvenance latest =
+                            taskService.etlProvenance(job.taskId(), current.currentVersion());
+                    rulesChanged = specChecksum != null && !specChecksum.equals(latest.checksum());
+                } catch (RuntimeException ignored) {
+                    rulesChanged = true;
+                }
+            }
+        } catch (RuntimeException e) {
+            log.debug("核对报告读不到版本口径（job={}）：{}", job.id(), e.getMessage());
+        }
         return new ReconcileJobView(
                 job.id(), job.taskId(), job.taskName(), job.taskVersion(), job.tableName(), job.sinkTable(),
                 splitColumns(job.keyColumns()), splitColumns(job.comparedColumns()),
@@ -959,6 +986,7 @@ public class ReconcileService {
                 job.status().name(), job.sourceRows(), job.sinkRows(), job.sourceKeys(), job.sinkKeys(),
                 job.missingKeys(), job.extraKeys(), job.fieldDiffs(), job.truncated(),
                 job.sequenceProtected(), job.schemaChecked(), job.schemaErrors(), job.schemaWarnings(),
+                etlEnabled, etlRulesVersion, specChecksum, rulesChanged,
                 job.message(), job.maxKeys(), job.sampleLimit(),
                 job.shardCount(), job.createdAt(), job.startedAt(), job.endedAt(), job.updatedAt());
     }

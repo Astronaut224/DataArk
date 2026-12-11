@@ -557,6 +557,25 @@ async function onKindChange(kind: ReconcileKind | '') {
         <el-tag v-if="current.shardCount > 1" type="info" size="small" data-test="reconcile-shards-tag">
           分片 {{ current.shardCount }} 片
         </el-tag>
+        <!-- P4：结论依据的口径。etlEnabled 才显示规则版本；改过配置就必须说清"这是旧口径的结论" -->
+        <el-tag
+          v-if="current.etlEnabled"
+          type="info"
+          size="small"
+          effect="plain"
+          data-test="reconcile-etl-rules"
+        >
+          ETL 规则 v{{ current.etlRulesVersion }}
+        </el-tag>
+        <el-tag
+          v-if="current.rulesChanged"
+          type="warning"
+          size="small"
+          effect="plain"
+          data-test="reconcile-rules-changed"
+        >
+          口径已变更（本结论依据旧版本）
+        </el-tag>
         <!-- B21：分片核对失败后可以续跑，只补做没成功的片 -->
         <el-button
           v-if="current.status === 'FAILED' && current.shardCount > 1"

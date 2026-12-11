@@ -462,6 +462,14 @@ export interface ReconcileJob {
   schemaChecked: boolean
   schemaErrors: number
   schemaWarnings: number
+  /** P4：该任务版本是否启用 ETL（false 时下面两个字段恒为 0/null） */
+  etlEnabled: boolean
+  /** P4：ETL 规则版本（非 ETL 为 0），报告据此说明"依据哪一版口径" */
+  etlRulesVersion: number
+  /** P4：该版本快照的 checksum；null 表示版本已不可读（历史作业） */
+  specChecksum?: string | null
+  /** P4：任务此后又被改过——本结论依据旧口径，不能当成"现在也一致" */
+  rulesChanged: boolean
   message?: string
   maxKeys: number
   sampleLimit: number

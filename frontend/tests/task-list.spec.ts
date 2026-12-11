@@ -1482,6 +1482,38 @@ describe('TaskListView 同步任务页', () => {
     expect(dialog.find('[data-test="count-missing"]').text()).toBe('0')
   })
 
+  it('P4：报告要写明口径出处，任务改过之后标注「口径已变更」', async () => {
+    const job = {
+      id: 'rec_15', taskId: 'task_1', taskName: '订单同步', taskVersion: 1,
+      tableName: 'orders', sinkTable: 'ods.orders',
+      keyColumns: ['id'], comparedColumns: ['id', 'c_amount'],
+      status: 'SUCCEEDED', sourceRows: 10, sinkRows: 10, sourceKeys: 10, sinkKeys: 10,
+      missingKeys: 0, extraKeys: 0, fieldDiffs: 0, truncated: false, sequenceProtected: true,
+      schemaChecked: true, schemaErrors: 0, schemaWarnings: 0, shardCount: 1,
+      // P4 新增：口径出处
+      etlEnabled: true, etlRulesVersion: 3, specChecksum: 'abc123def456', rulesChanged: true,
+      message: '未发现差异',
+      maxKeys: 50000, sampleLimit: 100,
+      createdAt: '2026-11-24T00:00:00Z', updatedAt: '2026-11-24T00:00:00Z',
+    }
+    listReconcileMock.mockResolvedValue([job] as never)
+    schemaDiffsMock.mockResolvedValue([] as never)
+
+    const wrapper = render()
+    await flushPromises()
+    await openMore(wrapper, 'task_1')
+    await wrapper.find('[data-test="task-reconcile-task_1"]').trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.findComponent({ name: 'ReconcileDialog' })
+    // 规则版本要露出来：用户才知道这份结论按哪一版口径算的
+    expect(dialog.find('[data-test="reconcile-etl-rules"]').text()).toContain('v3')
+    // 改过配置后必须提示「旧口径」，不能让人以为"现在也一致"
+    const changed = dialog.find('[data-test="reconcile-rules-changed"]')
+    expect(changed.exists()).toBe(true)
+    expect(changed.text()).toContain('口径已变更')
+  })
+
   it('B22：读不到表结构时明确提示「未做检查」，不能显示成通过', async () => {
     const job = {
       id: 'rec_14', taskId: 'task_1', taskName: '订单同步', taskVersion: 1,

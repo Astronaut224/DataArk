@@ -989,6 +989,28 @@ public class TaskService {
         return readDocument(record);
     }
 
+    /**
+     * 某版本的「口径出处」：是否 ETL、ETL 规则版本、快照 checksum。
+     *
+     * <p>用途：核对报告要能说清"这份结论依据的是哪一版口径"（P4 §2.4）。
+     * 版本快照是**不可变**的，因此这里读到的值永远代表那一版，不会随任务被编辑而漂移。
+     *
+     * @param etlEnabled     该版本是否启用 ETL
+     * @param etlRulesVersion ETL 规则版本（非 ETL 时为 0）
+     * @param checksum        spec_json 的 SHA-256（用于判断"口径是否被改过"）
+     */
+    public record EtlProvenance(boolean etlEnabled, int etlRulesVersion, String checksum) {
+    }
+
+    /** 读某版本的口径出处；版本不存在时抛 404（与 {@link #documentOfVersion} 一致）。 */
+    public EtlProvenance etlProvenance(String taskId, int version) {
+        TaskVersionRecord record = taskRepository.findVersion(taskId, version)
+                .orElseThrow(() -> ApiException.notFound("任务版本不存在: v" + version));
+        TaskSpecDocument document = readDocument(record);
+        return new EtlProvenance(document.etlEnabled(),
+                document.etlEnabled() ? document.etlRulesVersion() : 0, record.checksum());
+    }
+
     /** 当前版本的任务快照（不含凭据）。 */
     public TaskSpecDocument currentDocument(String id) {
         TaskRecord task = requireTask(id);
