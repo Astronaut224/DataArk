@@ -109,6 +109,9 @@ class PartialColumnSubmitGuardTest {
         payload.put("tables", List.of(table));
         if (partialColumnUpdate) {
             payload.put("partialColumnUpdate", true);
+            // 部分列更新本身不支持 DELETE（2026-12-11 实测）：这些用例验证的是"能不能提交"，
+            // 因此显式接受该风险；护栏本身由 PartialColumnDeleteGuardTest 覆盖
+            payload.put("partialColumnDeleteAccepted", true);
         }
 
         MvcResult result = mockMvc.perform(post("/api/v1/tasks")
@@ -186,6 +189,9 @@ class PartialColumnSubmitGuardTest {
         payload.put("sourceDatasourceId", sourceId);
         payload.put("sinkDatasourceId", sinkId);
         payload.put("partialColumnUpdate", true);
+            // 部分列更新本身不支持 DELETE（2026-12-11 实测）：这些用例验证的是"能不能提交"，
+            // 因此显式接受该风险；护栏本身由 PartialColumnDeleteGuardTest 覆盖
+            payload.put("partialColumnDeleteAccepted", true);
         payload.put("sharedTableWriteAcknowledged", true);
         payload.put("tables", List.of(first, second));
 
@@ -227,5 +233,56 @@ class PartialColumnSubmitGuardTest {
         String body = result.getResponse().getContentAsString();
         assertThat(result.getResponse().getStatus()).as("创建数据源失败: %s", body).isEqualTo(201);
         return objectMapper.readTree(body).path("data").path("id").asText();
+    }
+
+    @Test
+    @DisplayName("部分列更新默认拒绝：它会让源端 DELETE 静默失效（2026-12-11 真机实测）")
+    void partialColumnUpdateRejectedWithoutDeleteAcknowledgement() throws Exception {
+        Map<String, Object> payload = payloadWithoutDeleteAck("delete-guard-" + UUID.randomUUID());
+
+        MvcResult result = mockMvc.perform(post("/api/v1/tasks")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(payload)))
+                .andReturn();
+        String body = result.getResponse().getContentAsString();
+
+        assertThat(result.getResponse().getStatus()).as(body).isEqualTo(400);
+        assertThat(body)
+                .as("必须说清后果（删除永久丢失）并给出两条出路，而不是只说'不允许'")
+                .contains("不支持 DELETE")
+                .contains("partialColumnDeleteAccepted");
+    }
+
+    @Test
+    @DisplayName("显式接受风险后允许提交部分列更新（源表确实不会删除时）")
+    void partialColumnUpdateAllowedWithAcknowledgement() throws Exception {
+        Map<String, Object> payload = payloadWithoutDeleteAck("delete-ok-" + UUID.randomUUID());
+        payload.put("partialColumnDeleteAccepted", true);
+
+        MvcResult result = mockMvc.perform(post("/api/v1/tasks")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(payload)))
+                .andReturn();
+        assertThat(result.getResponse().getStatus())
+                .as(result.getResponse().getContentAsString()).isEqualTo(201);
+    }
+
+    /** 只映射部分列 + 开启部分列更新，但**不带**删除风险确认。 */
+    private Map<String, Object> payloadWithoutDeleteAck(String name) throws Exception {
+        String sourceId = createDatasource("mysql", "MYSQL", "demo");
+        String sinkId = createDatasource("doris", "DORIS", "ods");
+        Map<String, Object> table = new LinkedHashMap<>();
+        table.put("sourceTable", "demo.orders");
+        table.put("sinkTable", "ods.orders");
+        table.put("columns", List.of(Map.of("sourceColumn", "id", "sinkColumn", "id")));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("name", name);
+        payload.put("sourceDatasourceId", sourceId);
+        payload.put("sinkDatasourceId", sinkId);
+        payload.put("serverId", TestServerIds.next());
+        payload.put("sharedTableWriteAcknowledged", true);
+        payload.put("tables", List.of(table));
+        payload.put("partialColumnUpdate", true);
+        return payload;
     }
 }

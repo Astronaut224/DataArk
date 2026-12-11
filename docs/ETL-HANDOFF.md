@@ -219,8 +219,13 @@ filter 任务上"本该被过滤掉的行"会被当成"源端仍存在"，导致
 
 台账：`docs/ETL-G-GATE.md`（GL1–GL14 逐项状态 + 证据 + 阻塞）。
 
-**当前**：GL1、GL2、GL3、GL4、GL6、GL9、GL11、GL12 通过；GL5 部分证据；
-GL8/GL13 不适用（软删除未上线，需显式声明）；**GL7/GL10/GL14 未通过**（GL10/GL14 规模部分依赖 S1）。
+**当前**：GL1、GL2、GL3、GL4、GL6、GL9、GL11、GL12 通过；
+**GL5 未通过**（2026-12-11 实测：`partial_columns` 使 DELETE 静默失效，已加默认拒绝护栏）；
+GL8/GL13 不适用（软删除未上线）；**GL7/GL10/GL14 未通过**（GL10/GL14 规模部分依赖 S1）。
+
+**部分列更新的硬限制（重要）**：`partial_columns=true` 时 Doris sink **不处理 DELETE**——
+源端删除的行会永久留在目标端且无报错（全列任务开该开关同样如此，A/B 已验）。
+因此平台默认拒绝开启，必须传 `partialColumnDeleteAccepted=true` 显式接受风险。
 
 **重要发现（2026-12-11）**：故障注入查出集群**没配重启策略**，TM 挂一次作业就永久 FAILED
 （`Recovery is suppressed by NoRestartBackoffTimeStrategy`）。已在 `compose.loop.yml` 补

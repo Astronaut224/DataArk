@@ -604,6 +604,15 @@ public class TaskService {
             // 全列直通时"部分列更新"没有意义：写的就是全部列
             problems.add("没有字段映射（全列直通）时不需要开启部分列更新");
         }
+        if (partialColumnUpdate && !Boolean.TRUE.equals(request.partialColumnDeleteAccepted())) {
+            // 2026-12-11 真机实测（两种配置都验过）：只要 partial_columns=true，
+            // 源端 DELETE 就**不会**传播到 Doris——源已删、目标还在，且无任何报错。
+            // 全列任务同样如此，所以这不是"少映射列"的问题，而是通道本身不支持删除。
+            problems.add("部分列更新（partial_columns）不支持 DELETE：源端删除的行会永久留在目标端"
+                    + "且不会报错（2026-12-11 真机实测，全列与部分列任务都一样）。"
+                    + "若该表数据确实不会被删除，可传 partialColumnDeleteAccepted=true 明确接受该风险；"
+                    + "否则请关闭部分列更新，改为全列同步");
+        }
         if (partialColumnUpdate && routes.size() > 1) {
             // Stream Load 的 columns 头是作业级单值，多表各有不同列时无法表达
             problems.add("部分列更新目前只支持单表任务（多张表需要不同的 columns 头，作业级只能设一个）；"

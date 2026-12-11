@@ -202,4 +202,36 @@ class TaskSpecValidatorTest {
                 .isInstanceOf(TaskSpecException.class)
                 .hasMessageContaining("sequenceColumn");
     }
+
+    /** 带 sequence 列的合法 spec（其余与 valid() 一致）。 */
+    private static TaskSpec withSequence(String column, List<TableTransform> transforms) {
+        TaskSpec base = valid();
+        return new TaskSpec(base.name(), base.parallelism(), base.schemaChangeBehavior(),
+                base.source(),
+                new DorisSink(base.sink().fenodes(), base.sink().username(),
+                        base.sink().password(), base.sink().database(),
+                        base.sink().replicationNum(), base.sink().lightSchemaChange(),
+                        column, base.sink().sinkProperties()),
+                base.routes(),
+                transforms);
+    }
+
+    @Test
+    @DisplayName("全列直通的 sequence 列必须被接受（2026-12-11 真机误拒）")
+    void acceptsSequenceColumnOnPassthroughTask() {
+        // 无 transform = 全列直通：该列一定会被写入，不能判成"不在映射里"
+        assertThatCode(() -> TaskSpecValidator.validate(withSequence("ver", null)))
+                .as("全列直通是最常见配置，误拒会让用户没法用 sequence 列")
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    @DisplayName("transform 存在但列清单为空（全列直通）时 sequence 列同样被接受")
+    void acceptsSequenceColumnWhenTransformHasNoExplicitColumns() {
+        List<TableTransform> passthrough = List.of(
+                new TableTransform("demo.orders", List.of(), List.of(), "`qty` > 0"));
+
+        assertThatCode(() -> TaskSpecValidator.validate(withSequence("ver", passthrough)))
+                .doesNotThrowAnyException();
+    }
 }

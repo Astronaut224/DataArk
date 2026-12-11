@@ -176,11 +176,145 @@ def gl2_gl3_fault_injection() -> int:
     return 0
 
 
+def gl5_partial_columns_sequence_delete() -> int:
+    """GL5 组合项：部分列更新 × sequence 列 × DELETE。
+
+    为什么单列这一条：这是目前唯一"部分证据"的门禁项，也是真实事故高发组合——
+    部分列更新只写映射列，若删除/更新语义处理不当，会出现"该删没删"或
+    "没映射的列被写成 NULL"。三个机制叠加时的行为必须实测，不能靠推理。
+    """
+    p3.log("GL5 组合：部分列更新 × sequence × DELETE")
+    p3.seed_source(p3.seed_rows(200))
+    p3.reset_sink(sequence_type="BIGINT")
+    src, sink = p3.create_datasources("gl5")
+
+    # 只映射 id/qty/amount/ver/updated_at（不含 s1/status 与 3 个计算列）
+    columns = [
+        {"sourceColumn": "id", "sinkColumn": "id"},
+        {"sourceColumn": "qty", "sinkColumn": "qty"},
+        {"sourceColumn": "amount", "sinkColumn": "amount"},
+        {"sourceColumn": "ver", "sinkColumn": "ver"},
+        {"sourceColumn": "updated_at", "sinkColumn": "updated_at"},
+    ]
+    table = {"sourceTable": f"{p3.DB}.p3_orders", "sinkTable": f"{p3.DB}.p3_orders",
+             "columns": columns}
+    body = {"name": "g-gl5-partial", "sourceDatasourceId": src, "sinkDatasourceId": sink,
+            "serverId": "23121-23124", "sharedTableWriteAcknowledged": True,
+            "tables": [table], "sequenceColumn": "ver",
+            # 字段名是 partialColumnUpdate（不是 partialColumns）：只同步部分列时必须开，
+            # 否则 Doris 会把未同步列覆盖成 NULL（平台在提交期硬拦）
+            "partialColumnUpdate": True}
+    status, payload = p3.api("POST", "/api/v1/tasks", body)
+    if status != 201:
+        p3.bad("部分列任务创建", f"{status} {payload}")
+        return 1
+    task = payload["data"]["id"]
+    p3.check("部分列 + sequence 任务可以创建", status, 201)
+
+    run = p3.submit_run(task)
+    p3.wait_run_running(run["id"])
+
+    # ① 首轮写入：映射列必须有值
+    def mapped_ready():
+        raw = p3.doris_root(f"SELECT COUNT(*) FROM {p3.DB}.p3_orders WHERE qty IS NOT NULL")
+        return int(raw.strip() or 0) >= 200
+    p3.wait_until(mapped_ready, 420, "① 映射列写入完成（200 行）", interval=3.0)
+    p3.ok("① 映射列已写入")
+
+    # ② 映射列与源端一致（逐主键）
+    src_rows = p3.source_rows()
+    sink_rows = p3.doris_rows()
+    mismatched = []
+    for rid, src_row in src_rows.items():
+        got = sink_rows.get(rid)
+        if got is None:
+            mismatched.append(f"{rid}: 缺失")
+            continue
+        # 只比映射列，按各自语义比（不引入通用归一化，避免把 DECIMAL/时间比错）：
+        #   索引 1=qty 整数、2=amount DECIMAL 数值、5=ver 整数、6=updated_at 时刻文本
+        try:
+            if int(got[1]) != int(src_row[1]):
+                mismatched.append(f"{rid} qty: {got[1]} != {src_row[1]}")
+            if p3.as_decimal(got[2]) != p3.as_decimal(src_row[2]):
+                mismatched.append(f"{rid} amount: {got[2]} != {src_row[2]}")
+        except Exception:  # noqa: BLE001 —— 解析不了就是不一致，不能静默跳过
+            mismatched.append(f"{rid} 数值解析失败: {got[1:3]}")
+        if int(got[5]) != int(src_row[5]):
+            mismatched.append(f"{rid} ver: {got[5]} != {src_row[5]}")
+        if got[6] != src_row[6]:
+            mismatched.append(f"{rid} updated_at: {got[6]} != {src_row[6]}")
+    if not mismatched:
+        p3.ok("② 映射列与源端逐主键一致")
+    else:
+        p3.bad("② 映射列与源端逐主键一致", mismatched[:3])
+
+    # ③ 未映射列：部分列更新**只能**不碰它们（不能写入伪造值/不能清空）
+    #
+    # 说明：Doris 的 sequence 表要求写入时显式带序列表，普通 SQL INSERT 无法满足
+    # （报 "Table p3_orders has sequence column, need to specify the sequence column"），
+    # 所以这里不做"预先给未映射列塞值"的构造，改为断言部分列任务下未映射列**始终为 NULL**
+    # ——这正是"只写映射列"的直接证据；若实现误把未映射列写成空串/默认值，这里会失败。
+    p3.apply_sql(f"UPDATE {p3.DB}.p3_orders SET qty = qty + 1, ver = ver + 1 WHERE id = 7;")
+    import time as _t
+    _t.sleep(8)
+
+    nulls = p3.doris_root(
+        f"SELECT COUNT(*) FROM {p3.DB}.p3_orders"
+        f" WHERE s1 IS NOT NULL OR status IS NOT NULL OR c_amount IS NOT NULL").strip()
+    p3.check("③ 未映射列始终为 NULL（只写了映射列）", nulls, "0")
+
+    # 映射列必须被更新（不能为了"不碰未映射列"而整行不写）
+    ver7 = p3.doris_root(f"SELECT ver FROM {p3.DB}.p3_orders WHERE id = 7").strip()
+    src7 = p3.source_rows().get("7")
+    p3.check("③ 更新后映射列 ver 与源端一致", ver7, src7[5] if src7 else "?")
+
+    # ④ DELETE：源端删除后目标行必须消失（部分列更新不得让删除失效）
+    victims = [5, 15, 25]
+    p3.apply_sql(f"DELETE FROM {p3.DB}.p3_orders WHERE id IN (5, 15, 25);")
+
+    def deleted_gone():
+        listing = ",".join(str(v) for v in victims)
+        raw = p3.doris_root(
+            f"SELECT COUNT(*) FROM {p3.DB}.p3_orders WHERE id IN ({listing})")
+        return int(raw.strip() or -1) == 0
+    try:
+        p3.wait_until(deleted_gone, 300, "④ 删除生效", interval=3.0)
+        p3.ok("④ 部分列任务下 DELETE 依然生效（目标行被删除）")
+    except TimeoutError:
+        p3.bad("④ 删除生效", "目标端仍存在被删键")
+
+    # ⑤ 删除后不被补数复活：并发补数覆盖同一范围
+    body_bf = {"tableName": "p3_orders", "mode": "KEY", "rangeColumn": "id",
+               "rangeStart": "1", "rangeEnd": "1000001", "shardCount": 2, "batchSize": 100,
+               "maxAttempts": 1}
+    status, created = p3.api("POST", f"/api/v1/tasks/{task}/backfills", body_bf)
+    if status == 201:
+        p3.api("POST", f"/api/v1/backfills/{created['data']['id']}/start", None)
+
+        def bf_done():
+            _, view = p3.api("GET", f"/api/v1/backfills/{created['data']['id']}")
+            st = view["data"]["status"]
+            return st if st in ("SUCCEEDED", "PARTIAL", "FAILED", "CANCELED") else None
+
+        p3.wait_until(bf_done, 600, "⑤ 补数终态", interval=3.0)
+        try:
+            p3.wait_until(deleted_gone, 120, "⑤ 补数后仍不复活", interval=3.0)
+            p3.ok("⑤ 补数未让已删行复活")
+        except TimeoutError:
+            p3.bad("⑤ 补数后仍不复活", "已删行被补数写回")
+    else:
+        p3.note(f"补数未创建（{status}），跳过并发清理验证")
+
+    print(f"\n==> GL5 任务 {task} 保留供人工查看")
+    return 0
+
+
 def main() -> int:
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("scenario", nargs="?", default="gl1",
-                        choices=["gl1", "gl2"], help="gl1=三路一致；gl2=故障注入(GL2/GL3)")
+                        choices=["gl1", "gl2", "gl5"],
+                        help="gl1=三路一致；gl2=故障注入(GL2/GL3)；gl5=部分列×sequence×删除")
     args = parser.parse_args()
 
     p3.SECRETS = p3.load_secrets()
@@ -190,6 +324,8 @@ def main() -> int:
         p3.cleanup_previous(prefix=prefix)
     if args.scenario == "gl2":
         return gl2_gl3_fault_injection()
+    if args.scenario == "gl5":
+        return gl5_partial_columns_sequence_delete()
     return gl1_three_way()
 
 

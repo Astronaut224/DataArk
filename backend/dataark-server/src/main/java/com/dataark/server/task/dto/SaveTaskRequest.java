@@ -49,6 +49,15 @@ public record SaveTaskRequest(
         Boolean partialColumnUpdate,
 
         /**
+         * 开启部分列更新时，是否已明确接受「源端删除不再传播到目标端」。
+         *
+         * <p>为什么必须显式确认（2026-12-11 真机实测）：Doris 部分列更新走的是 upsert 通道，
+         * **DELETE 事件不会生效**——源端删掉的行会永久留在目标端，且平台没有任何报错。
+         * 这是静默的数据错误，比"少同步一列"严重得多，因此默认拒绝。
+         */
+        Boolean partialColumnDeleteAccepted,
+
+        /**
          * 是否确认「接受与其它任务写同一张目标表的重叠列」。
          *
          * <p>存在重叠而未确认时保存被拒（ADR-0047）；勾选后保存成功并留审计。
@@ -71,6 +80,8 @@ public record SaveTaskRequest(
                            Boolean sharedTableWriteAcknowledged) {
         this(name, description, sourceDatasourceId, sinkDatasourceId, tables, parallelism,
                 schemaChangeBehavior, serverId, sequenceColumn, partialColumnUpdate,
+                // 兼容构造不带"接受删除不传播"的确认：等价于**不接受**（安全默认）
+                false,
                 sharedTableWriteAcknowledged, false);
     }
 }

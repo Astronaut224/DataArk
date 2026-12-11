@@ -148,7 +148,16 @@ public final class TaskSpecValidator {
         if (!IDENTIFIER.matcher(column).matches()) {
             return; // 格式问题已在 validateSink 报告
         }
-        boolean mapped = spec.transforms() != null && spec.transforms().stream()
+        // 是否"实际写入"要按三种情况判断：
+        //   1) 有显式列投影 → 必须在投影里；
+        //   2) transform 存在但 columns 为空 → **全列直通**，该列会被写（不是没映射）；
+        //   3) 完全没有 transform（纯直通任务）→ 同上。
+        // 2026-12-11 真机踩到：全列直通 + sequence 列被误判"不在映射里"而拒绝提交，
+        // 而这类任务恰恰是最常见的配置。
+        List<TableTransform> transforms = spec.transforms() == null ? List.of() : spec.transforms();
+        boolean passthrough = transforms.isEmpty()
+                || transforms.stream().anyMatch(transform -> transform.columns().isEmpty());
+        boolean mapped = passthrough || transforms.stream()
                 .filter(transform -> transform.columns() != null)
                 .flatMap(transform -> transform.columns().stream())
                 .anyMatch(projection -> column.equals(projection.sinkColumn()));
