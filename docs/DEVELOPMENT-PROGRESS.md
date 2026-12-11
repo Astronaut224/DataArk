@@ -3393,3 +3393,23 @@ GL5/GL10 未通过、GL8/GL13 不适用（软删除未上线）。
 增量延迟约 **8.7 秒**，且 ETL 与不带 ETL 几乎相同 —— 延迟由管线**批量提交**决定
 （平台没显式配 sink buffer flush，走 connector 默认），不是表达式计算带来的。
 验收与 SLA 必须按"秒级"谈。
+
+### 2026-12-11 ETL P3 补强：长序列 + 大 batch 补数 × 删除竞争（6/6 通过）
+
+台账里"长序列 / 大 batch"一直标为未覆盖，本轮补上（`tests/etl-g-gate/longseq-bigbatch.py`，
+1 个实时 + 1 个补数，共 2 次提交）：
+
+- **长序列值**：`ver` 用 10^12 量级（`1000000000001`），写入后**未截断未溢出**；
+- **大 batch**：`batchSize=5000`、2 分片，每片 15 000 行 ⇒ 每片多批；
+  **每片 `rowsRead == rowsLoaded`**，说明"label 每批唯一"在大 batch 下仍成立
+  （历史上 label 按分片复用导致第 2 批起静默丢数据）；
+- **补数中删除**：补数运行期间在源端删 `id%7=0`（4 285 行），最终目标行数 = 源端 25 715，
+  复活计数 **0**。
+
+两个坑记下来免得后人再踩：
+
+1. **补数作业视图没有 `rowsRead`**（只有 `rowsLoaded`），`rowsRead` 在**分片**级
+   （`GET /backfills/{id}/shards`）。读错字段会让 label 幂等断言恒为 `None == None`，等于没断言；
+2. `columns_of("p3")` 含计算列，任务**不配 ETL** 时 `c_amount` 等恒为 NULL，
+   而 `compare_rows` 会比对它们 ⇒ `wait_rows_converge` 永远不收敛（我因此误报过两次超时）。
+

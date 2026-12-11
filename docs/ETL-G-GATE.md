@@ -52,6 +52,28 @@ GL2/GL3 已通过；GL10/GL14 的规模部分仍依赖 S1。
 
 **结论**：通过（不带 filter 的三路一致）；filter 行数口径另记在 GL5 的组合项里。
 
+#### GL1 补强：长序列值 + 大 batch 补数 × 补数中删除竞争（2026-12-11）
+
+此前台账里"长序列 / 大 batch"一直标为未覆盖。新增 `tests/etl-g-gate/longseq-bigbatch.py`
+（1 个实时 + 1 个补数，共 2 次提交）覆盖三个此前没测的风险点，**6/6 通过**：
+
+| 断言 | 实测 |
+|---|---|
+| 首次快照 30 000 行按**长序列值**写入、逐字段一致 | PASS |
+| **`ver` 用 10^12 量级**（`1000000000001`）未被截断/溢出 | PASS |
+| **每片 `rowsRead == rowsLoaded`**（2 片 × 15 000，`batchSize=5000` ⇒ 每片多批） | PASS |
+| 补数**运行期间**源端删除 `id%7=0`（4 285 行）后，目标行数 = 源端（25 715） | PASS |
+| 已删除的行**没有被补数写回**（复活计数 0） | PASS |
+| 逐主键逐字段复核 | PASS |
+
+两个值得记下的坑：
+
+- **补数作业视图没有 `rowsRead`**（只有 `rowsLoaded`），`rowsRead` 在**分片**级
+  （`GET /backfills/{id}/shards`）。读错字段会让"label 幂等"断言永远是 `None == None`，
+  等于没断言——已改成分片级取数。
+- `columns_of("p3")` 含计算列，任务若**不配 ETL**，`c_amount` 等恒为 NULL，
+  而 `compare_rows` 会比对它们 ⇒ `wait_rows_converge` 永远不收敛。这类任务必须配 `etl_default()`。
+
 ### GL2 / GL3 端到端不丢 / 不重（故障注入）—— 通过（2026-12-11 真机）
 
 **用例**：`tests/etl-g-gate/driver.py gl2` → **11/11 PASS**（真实 MySQL + Doris + 平台 + Flink 1.20.1 / CDC 3.7）
