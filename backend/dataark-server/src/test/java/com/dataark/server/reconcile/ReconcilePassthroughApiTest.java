@@ -67,6 +67,9 @@ class ReconcilePassthroughApiTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Autowired
+    private com.dataark.server.task.run.RunRepository runRepository;
+
     @MockitoBean(name = "reconcileSourceReader")
     private ReconcileRowSource sourceReader;
 
@@ -325,5 +328,40 @@ class ReconcilePassthroughApiTest {
         mockMvc.perform(get("/api/v1/reconciliations/" + jobId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.rulesChanged").value(true));
+    }
+
+    @Test
+    @DisplayName("R-6：实时正在写入时默认拒绝核对（否则会把延迟判成差异），显式确认后放行并留痕")
+    void settleGuardBlocksReconcileWhileWriting() throws Exception {
+        stubSchema(schema("orders", column("id", "bigint"), column("order_no", "varchar(64)")),
+                schema("orders", column("id", "bigint"), column("order_no", "varchar(64)")));
+        String taskId = createPassthroughTask();
+
+        // 造一条"正在运行"的记录：这正是 R-6 的危险窗口
+        java.time.Instant now = java.time.Instant.now();
+        runRepository.insert(new com.dataark.server.task.run.RunRecord(
+                "run_settle_1", taskId, 1, "job_settle_1",
+                com.dataark.server.task.run.RunStatus.RUNNING, "SUBMIT", 1, null, null, null,
+                "测试：模拟实时同步运行中", now, now, null, now, null));
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("tableName", "orders");
+        payload.put("keyColumns", List.of("id"));
+
+        mockMvc.perform(post("/api/v1/tasks/" + taskId + "/reconciliations")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(payload)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("正在写入")))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("allowWhileWriting")));
+
+        // 显式确认后允许，但结论必须留痕
+        payload.put("allowWhileWriting", true);
+        mockMvc.perform(post("/api/v1/tasks/" + taskId + "/reconciliations")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(payload)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.message")
+                        .value(org.hamcrest.Matchers.containsString("存在写入活动")));
     }
 }

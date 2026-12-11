@@ -2,6 +2,7 @@ package com.dataark.server.reconcile;
 
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -12,6 +13,7 @@ import org.springframework.context.annotation.Configuration;
  * 但语义不同（源端是生产库、目标端是 Doris），分开命名便于替换实现与在测试里分别打桩。
  */
 @Configuration
+@EnableConfigurationProperties(ReconcileProperties.class)
 public class ReconcileConfig {
 
     /** 源端读取（MySQL）。 */

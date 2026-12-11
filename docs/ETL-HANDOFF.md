@@ -176,7 +176,7 @@ bash deploy/scripts/loop-stack.sh up
 | 金样：非 ETL 任务核对 SQL 逐字符不变 | **已测**（`JdbcReconcileRowSourceTest`） |
 | 报告记录 `etlRulesVersion` + 快照 checksum + 口径是否已变更 | **已实现**（`TaskService.etlProvenance`；视图 4 字段；前端"口径已变更"标签；单测 2 例 + 前端用例 1 例） |
 | 行数计 filter | **已覆盖**（源侧扫描谓词已并入 filter，而 `sourceRows` 取的就是源侧扫描键数；注意它等于键数而非物理行数，主键唯一时等价） |
-| settle 窗口（未满足只降级结论强度） | 未做 |
+| settle 窗口 | **已实现（更强：默认拒绝）**：`ReconcileProperties.settleSeconds`（默认 120s，可配）；有活跃运行或最近运行结束不足 N 秒 → 创建核对 409，显式 `allowWhileWriting=true` 才放行并在结论留痕 |
 | 全表残留扫描（受归属范围限制） | 未做 |
 | 归属范围护栏（共享表删除默认禁止） | 未做 |
 | 软删除独立口径 | **本期不实现**（平台无软删除概念，见设计 §2.6） |

@@ -27,5 +27,13 @@ public record CreateReconcileRequest(
         String rangeEnd,
         Integer maxKeys,
         Integer sampleLimit,
-        Integer shards) {
+        Integer shards,
+        /**
+         * 实时同步正在写入时是否仍要现在核对（默认 false ⇒ 409 拒绝）。
+         *
+         * <p>为什么默认拒绝：R-6——源端持续写入时，目标端落后几秒是**正常延迟**，
+         * 直接核对比出来的"缺失/差异"是假的。要现在核对就必须显式确认，
+         * 且结论里会留痕（"核对时存在写入活动"）。
+         */
+        Boolean allowWhileWriting) {
 }

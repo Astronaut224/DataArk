@@ -81,6 +81,9 @@ public class ReconcileService {
     private final AuditLogRepository auditLogRepository;
     /** 计算列表达式渲染（与补数同一套规则：P4 要求两边不各写一份）。 */
     private final com.dataark.server.backfill.EtlBackfillRenderer etlRenderer;
+    /** settle 判定要读运行状态（R-6：写入期间核对的差异可能是延迟）。 */
+    private final com.dataark.server.task.run.RunRepository runRepository;
+    private final ReconcileProperties reconcileProperties;
 
     public ReconcileService(
             ReconcileRepository repository,
@@ -93,7 +96,9 @@ public class ReconcileService {
             @Qualifier("reconcileSinkReader") ReconcileRowSource sinkReader,
             @Qualifier("reconcileExecutor") Executor executor,
             AuditLogRepository auditLogRepository,
-            com.dataark.server.backfill.EtlBackfillRenderer etlRenderer) {
+            com.dataark.server.backfill.EtlBackfillRenderer etlRenderer,
+            com.dataark.server.task.run.RunRepository runRepository,
+            ReconcileProperties reconcileProperties) {
         this.repository = repository;
         this.shardRepository = shardRepository;
         this.metadataService = metadataService;
@@ -105,6 +110,8 @@ public class ReconcileService {
         this.executor = executor;
         this.auditLogRepository = auditLogRepository;
         this.etlRenderer = etlRenderer;
+        this.runRepository = runRepository;
+        this.reconcileProperties = reconcileProperties;
     }
 
     // ------------------------------------------------------------------ 创建与启动
@@ -177,6 +184,21 @@ public class ReconcileService {
             buildPredicate(request, document, route);
         }
 
+        // R-6 / P4 §2.3：写入期间核对的"差异"很可能是延迟，不是错误。
+        // 默认拒绝；显式 allowWhileWriting=true 才放行，并在结论里留痕。
+        boolean writing = taskIsWriting(taskId);
+        String settleNote = null;
+        if (writing) {
+            if (!Boolean.TRUE.equals(request.allowWhileWriting())) {
+                throw ApiException.conflict("该任务正在写入（实时同步运行中，或最近一次运行结束不足 "
+                        + reconcileProperties.settleSecondsOrDefault()
+                        + " 秒）；此时核对会把正常延迟判成差异。建议等写入停止后再核对；"
+                        + "确实要现在核对请传 allowWhileWriting=true（结论会标注存在写入活动）");
+            }
+            settleNote = "核对时存在写入活动（已显式确认），差异可能是延迟而非错误";
+            log.warn("核对在写入活动期间执行：task={} table={} 提示={}", taskId, tableName, settleNote);
+        }
+
         Instant now = Instant.now();
         ReconcileJobRecord job = new ReconcileJobRecord(
                 "rec_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16),
@@ -200,7 +222,7 @@ public class ReconcileService {
                 WriteConcurrency.protectedBySequence(document),
                 // 新建时还没比对过表结构：false 表示「未检查」，与「检查过且干净」不是一回事
                 false, 0, 0,
-                null,
+                settleNote,
                 now, null, null, now);
         repository.insert(job);
         auditLogRepository.record("RECONCILE_CREATE", "task", taskId,
@@ -944,6 +966,34 @@ public class ReconcileService {
         return new ExtraKeyScan(job.id(), job.taskId(), job.sinkTable(), keyColumns,
                 List.copyOf(extras), sinkResult.rows().size(),
                 sourceResult.truncated() || sinkResult.truncated());
+    }
+
+    /**
+     * 任务当前是否处于「正在写入」状态（settle 未满足）。
+     *
+     * <p>判定口径刻意**保守且可解释**，只回答两个能确定的问题：
+     * <ol>
+     *   <li>有活跃运行（RUNNING/SUBMITTING/QUEUED…）→ 一定在写；</li>
+     *   <li>最近一次运行结束不足 settleSeconds → 可能还在落地最后几批。</li>
+     * </ol>
+     * 读不到运行记录时按"未在写入"处理（核对本身是只读的，不该因为读不到运行历史而完全不可用），
+     * 但会在日志里留一行，避免把"查不到"当成"确认静默"。
+     */
+    boolean taskIsWriting(String taskId) {
+        try {
+            if (runRepository.findActive(taskId).isPresent()) {
+                return true;
+            }
+            List<com.dataark.server.task.run.RunRecord> runs = runRepository.findByTask(taskId);
+            Instant threshold = Instant.now().minusSeconds(reconcileProperties.settleSecondsOrDefault());
+            return runs.stream()
+                    .map(com.dataark.server.task.run.RunRecord::endedAt)
+                    .filter(java.util.Objects::nonNull)
+                    .anyMatch(endedAt -> endedAt.isAfter(threshold));
+        } catch (RuntimeException e) {
+            log.debug("settle 判定读不到运行状态（task={}）：{}", taskId, e.getMessage());
+            return false;
+        }
     }
 
     private ReconcileJobRecord requireJob(String jobId) {
