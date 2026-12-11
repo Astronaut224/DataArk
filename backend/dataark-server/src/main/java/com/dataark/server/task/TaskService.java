@@ -54,6 +54,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class TaskService {
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(TaskService.class);
+
     private static final int DEFAULT_PARALLELISM = 1;
     private static final String DEFAULT_SCHEMA_BEHAVIOR = "lenient";
 
@@ -323,6 +326,46 @@ public class TaskService {
      *
      * @param excludeTaskId 更新时排除自己，避免"自己和自己冲突"
      */
+    /**
+     * 除本任务外，还有哪些任务在写这张目标表（**归属范围护栏**，P4 §2.5）。
+     *
+     * <p>为什么删除式修复要看它：目标表被多个任务共享时（ADR-0047 已确认共享写入），
+     * 本任务核对出来的"多余键"可能是**别的任务负责的行**——按本任务的差集去删，
+     * 删掉的就是别人维护的数据，而且不可逆。
+     *
+     * @param taskId   本任务（会被排除）
+     * @param sinkTable 目标表（{@code db.table}）
+     * @return 形如 {@code "订单同步(task_ab12)"} 的描述清单；为空表示这张表只有本任务在写
+     */
+    public List<String> sinkTableWriters(String taskId, String sinkTable) {
+        if (sinkTable == null || sinkTable.isBlank()) {
+            return List.of();
+        }
+        List<String> writers = new ArrayList<>();
+        for (TaskVersionRecord version : taskRepository.findCurrentVersions()) {
+            if (version.taskId().equals(taskId)) {
+                continue;
+            }
+            TaskSpecDocument otherDocument;
+            try {
+                otherDocument = readDocument(version);
+            } catch (RuntimeException e) {
+                // 单个任务的快照坏了不应该让护栏整体失效：宁可少报一个写入者，
+                // 也不能因为别人配置坏了就允许删除（这里保守跳过，异常在日志里可见）
+                log.warn("读取任务 {} 的快照失败，跳过共享表判定：{}", version.taskId(), e.getMessage());
+                continue;
+            }
+            boolean writes = otherDocument.routes().stream()
+                    .anyMatch(route -> sinkTable.equals(route.sinkTable()));
+            if (writes) {
+                String name = taskRepository.findById(version.taskId())
+                        .map(TaskRecord::name).orElse("(已删除)");
+                writers.add(name + "(" + version.taskId() + ")");
+            }
+        }
+        return writers;
+    }
+
     List<String> conflictWarnings(TaskSpecDocument document, String excludeTaskId) {
         Map<String, List<String>> myTables = partialRoutesOf(document);
         if (myTables.isEmpty()) {

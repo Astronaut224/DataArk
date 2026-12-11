@@ -940,8 +940,11 @@ public class ReconcileService {
         String sinkPassword = decrypt(sink);
         String predicate = buildPredicateFromJob(job);
 
-        ReconcileRowSource.ScanResult sourceResult = sourceReader.scan(new ReconcileRowSource.ScanRequest(
-                source, password, route.sourceTable(), keyColumns, comparedColumns, predicate, limit));
+        // 与分片扫描同一套口径：源侧带 ETL 表达式与行过滤条件。
+        // 不带 filter 会把"本该被过滤掉的行"当成"源端仍然存在"，于是真正的残留行不会被判为多余键——
+        // 少删是安全的，但会让用户在 filter 任务上永远修不掉残留（2026-12-11 一致性修正）。
+        ReconcileRowSource.ScanResult sourceResult = sourceReader.scan(
+                sourceScanRequest(job, route, source, password, keyColumns, comparedColumns, predicate));
         ReconcileRowSource.ScanResult sinkResult = sinkReader.scan(new ReconcileRowSource.ScanRequest(
                 sink, sinkPassword, route.sinkTable(), keyColumns, comparedColumns, predicate, limit));
 

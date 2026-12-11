@@ -132,6 +132,19 @@ public class RepairService {
         if (job.status() != ReconcileStatus.DIFF_FOUND && job.status() != ReconcileStatus.SUCCEEDED) {
             throw ApiException.conflict("核对尚未成功完成（当前 " + job.status() + "），不能据此删除数据");
         }
+        // P4 §2.5 归属范围：目标表被别的任务共享写入时，删除式修复默认禁止。
+        // 放在这里（已拿到 job.sinkTable）而不是更早，是因为护栏需要知道具体是哪张目标表。
+        List<String> sharedWriters = taskService.sinkTableWriters(taskId, job.sinkTable());
+        if (!sharedWriters.isEmpty() && !Boolean.TRUE.equals(request.acknowledgeSharedTable())) {
+            throw ApiException.conflict("目标表还被其它任务写入：" + String.join("、", sharedWriters)
+                    + "。本任务核对出的「多余键」可能属于对方负责的行，按本任务差集删除会连带删掉"
+                    + "别人维护的数据；确认要用本任务差集删除，请传 acknowledgeSharedTable=true"
+                    + "（会记入审计）");
+        }
+        if (!sharedWriters.isEmpty()) {
+            log.warn("共享目标表上的删除式修复：task={} sink={} 其他写入者={}",
+                    taskId, job.sinkTable(), sharedWriters);
+        }
         if (job.truncated()) {
             throw ApiException.conflict(
                     "该核对达到扫描上限（未完整核对）：此时只知道一部分多余键，删除会「修一部分、假装修完」。"
@@ -454,7 +467,19 @@ public class RepairService {
     }
 
     /** 创建修复计划的请求。 */
-    public record PlanRequest(String reconcileJobId, String reason, Boolean acknowledgeDestructive) {
+    public record PlanRequest(String reconcileJobId, String reason, Boolean acknowledgeDestructive,
+                              /**
+                               * 目标表被**其它任务**共享写入时是否仍要删除（默认 false ⇒ 409）。
+                               *
+                               * <p>为什么默认拒绝（P4 §2.5 归属范围）：共享表上"本任务的多余键"
+                               * 很可能是别的任务负责的行，按本任务差集删除=删别人的数据，且不可逆。
+                               * 确认后放行并写进审计，便于事后追溯"当时知道是共享表"。
+                               */
+                              Boolean acknowledgeSharedTable) {
+        /** 兼容构造：老调用不传共享表确认。 */
+        public PlanRequest(String reconcileJobId, String reason, Boolean acknowledgeDestructive) {
+            this(reconcileJobId, reason, acknowledgeDestructive, null);
+        }
     }
 
     /**

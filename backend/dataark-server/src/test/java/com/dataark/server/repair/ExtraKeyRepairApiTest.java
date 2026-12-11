@@ -435,6 +435,10 @@ class ExtraKeyRepairApiTest {
         body.put("reconcileJobId", jobId);
         body.put("reason", "B29 测试：清理目标端多余键");
         body.put("acknowledgeDestructive", true);
+        // 测试上下文里 SQLite 数据在用例之间保留，多个用例的任务都写 ods.orders，
+        // 于是 P4 的「共享目标表删除默认禁止」会命中——这些用例关注的是 B29 本身，
+        // 所以统一显式确认共享表；护栏自身的行为由 sharedSinkTableRequiresExplicitAcknowledgement 覆盖。
+        body.put("acknowledgeSharedTable", true);
         return objectMapper.writeValueAsString(body);
     }
 
@@ -518,5 +522,38 @@ class ExtraKeyRepairApiTest {
     private static String nextServerId() {
         int base = SERVER_ID_SEQ.addAndGet(10);
         return base + "-" + (base + 4);
+    }
+
+    @Test
+    @DisplayName("P4 归属范围：目标表被别的任务共享写入时，删除式修复默认拒绝，显式确认才放行")
+    void sharedSinkTableRequiresExplicitAcknowledgement() throws Exception {
+        String taskId = taskWithReconcile("b29-shared");
+        // 另一个任务写**同一张目标表**（ADR-0047 允许共享写入，但删除必须显式确认）
+        createTask("b29-shared-other-" + UUID.randomUUID());
+        String jobId = reconcileJobOf(taskId);
+
+        // 不带 acknowledgeSharedTable：必须被拦
+        Map<String, Object> withoutAck = new LinkedHashMap<>();
+        withoutAck.put("reconcileJobId", jobId);
+        withoutAck.put("reason", "未确认共享表：应被拒绝");
+        withoutAck.put("acknowledgeDestructive", true);
+        mockMvc.perform(post("/api/v1/tasks/" + taskId + "/repairs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(withoutAck)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message")
+                        .value(org.hamcrest.Matchers.containsString("还被其它任务写入")))
+                .andExpect(jsonPath("$.message")
+                        .value(org.hamcrest.Matchers.containsString("acknowledgeSharedTable")));
+
+        Map<String, Object> withAck = new LinkedHashMap<>();
+        withAck.put("reconcileJobId", jobId);
+        withAck.put("reason", "确认共享表：按本任务差集清理");
+        withAck.put("acknowledgeDestructive", true);
+        withAck.put("acknowledgeSharedTable", true);
+        mockMvc.perform(post("/api/v1/tasks/" + taskId + "/repairs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(withAck)))
+                .andExpect(status().isCreated());
     }
 }

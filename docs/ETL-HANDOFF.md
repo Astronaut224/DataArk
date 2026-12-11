@@ -177,14 +177,18 @@ bash deploy/scripts/loop-stack.sh up
 | 报告记录 `etlRulesVersion` + 快照 checksum + 口径是否已变更 | **已实现**（`TaskService.etlProvenance`；视图 4 字段；前端"口径已变更"标签；单测 2 例 + 前端用例 1 例） |
 | 行数计 filter | **已覆盖**（源侧扫描谓词已并入 filter，而 `sourceRows` 取的就是源侧扫描键数；注意它等于键数而非物理行数，主键唯一时等价） |
 | settle 窗口 | **已实现（更强：默认拒绝）**：`ReconcileProperties.settleSeconds`（默认 120s，可配）；有活跃运行或最近运行结束不足 N 秒 → 创建核对 409，显式 `allowWhileWriting=true` 才放行并在结论留痕 |
-| 全表残留扫描（受归属范围限制） | 未做 |
-| 归属范围护栏（共享表删除默认禁止） | 未做 |
+| 全表残留扫描（不受分片边界限制） | 未做（现有 `extraKeys` 受分片谓词限制） |
+| 归属范围护栏（共享表删除默认禁止） | **已实现**：`TaskService.sinkTableWriters` + `RepairService.plan` 默认 409，`acknowledgeSharedTable=true` 才放行并写审计/告警日志 |
 | 软删除独立口径 | **本期不实现**（平台无软删除概念，见设计 §2.6） |
 
 **P4 真机证据（2026-12-11）**：`PYTHONUTF8=1 python3 tests/etl-p4-reconcile/driver.py`
 → **15/15 通过**：计算列参与核对 0 差异（含"只比计算列"）、实时运行中默认为 409 且提示
 `allowWhileWriting`、确认后 201 且结论留痕、把目标端某行 `c_amount` 改坏后判 `DIFF_FOUND`
 且样本定位到 `c_amount`、按原规则修回后重新判 `SUCCEEDED`。
+
+**顺带修正（2026-12-11）**：`scanExtraKeys` 的源侧原先没带 ETL filter/表达式，与分片扫描口径不一致——
+filter 任务上"本该被过滤掉的行"会被当成"源端仍存在"，导致残留永远修不掉。已改为复用同一套
+`sourceScanRequest`（少删是安全的，但会让人以为修完了）。
 
 **P4 下一步**：settle 窗口（需要可证伪的写入活动信号 + 迁移）→ 全表残留扫描 → 归属范围护栏，
 每项都要有单测 + 真机证据。
