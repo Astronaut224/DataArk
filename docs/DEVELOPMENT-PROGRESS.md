@@ -182,6 +182,8 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 | 鉴权冒烟 | `bash tests/auth-smoke/run.sh` | 45 项断言（含 20 项 SSO：假身份源 + 真实出站 HTTP） |
 | 契约一致性 | `mvn -f backend/pom.xml -pl dataark-server -am -Dtest=OpenApiContractTest test` | 双向零漂移 |
 | 仓库完整性 | `bash tests/ci/check-repo-completeness.sh` | 未跟踪/被忽略源码 + `.gitignore` 裸目录规则 |
+| Spring 构造器门禁 | `bash tests/ci/check-spring-constructors.sh` | 多构造器必须 `@Autowired`；当前扫描 99 个 Spring 组件 / 306 个源文件 → `[SPRING-CTOR] OK` |
+| 完整上下文启动 | `mvn -f backend/pom.xml -B -pl dataark-server -am -Dtest=FullContextStartupTest -Dsurefire.failIfNoSpecifiedTests=false test` | `Tests run: 1, Failures: 0`（整个 ApplicationContext 启动 + 关键 bean 装配非 null） |
 | 干净克隆构建 | `bash tests/ci/clean-clone-build.sh` | 克隆到临时目录后跑后端 verify + 前端 typecheck/test/build |
 | 备份恢复演练 | `bash tests/backup-restore/run.sh` | 18 项断言 |
 | 压测 | `bash tests/perf/run.sh 200000` | 需 Doris；结论见 `docs/PERF.md` |
@@ -192,6 +194,35 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 CI（`.github/workflows/ci.yml`）在 push / PR 时执行后端 verify、前端 typecheck/test/build，
 并额外跑 `clean-clone` job：显式 `git clone` 到临时目录后重建，
 证明**提交内容**（而非本地工作区）可构建。
+
+### 4.1 新增/修改 Spring 组件的必做回归
+
+本仓库已**两次**因为 Spring 组件有多个构造器却没标 `@Autowired`，导致真实
+ApplicationContext 整体启动失败（`TaskSpecAssembler`、`BackfillService`，见 §7 与
+[ETL-HANDOFF](ETL-HANDOFF.md) §9 第 8 条）。两次的共同点是：直接 `new` 对象的单元测试全绿，
+故障只在真实上下文启动/调用时暴露。所以**新增 Spring 组件、或给既有组件加构造器**时，
+提交前必做这两条（一条事前静态拦，一条事后装配验证）：
+
+| 检查 | 命令 | 期望 |
+|---|---|---|
+| 静态门禁 | `bash tests/ci/check-spring-constructors.sh` | `[SPRING-CTOR] OK`；违规则逐条 `[SPRING-CTOR] FAIL <文件>: N constructors (lines ...), none annotated @Autowired` 并以退出码 1 失败 |
+| 完整上下文 | `cd backend && mvn -o -B -pl dataark-server -am -Dtest=FullContextStartupTest -DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false test` | `Tests run: 1, Failures: 0` |
+
+说明：
+
+- `FullContextStartupTest` 用 `@SpringBootTest` + `@ActiveProfiles("test")` 加载**完整**上下文
+  （临时 SQLite，不连真实 MySQL/Doris/Flink），不 mock 任何业务 bean；断言
+  `TaskService`、`BackfillService`、`OrchestrationService`、`EtlGate`、`EtlValidateService`、
+  `TaskSpecAssembler` 能从容器取到，且它们的 `final` 字段（构造器注入的依赖）非 null。
+  后半条专抓「Spring 静默选中无参构造、依赖全 null」这种**启动不报错**的形态。
+- `-Dsurefire.failIfNoSpecifiedTests=false` 是必需的：`-am` 会顺带跑 `dataark-engine` 模块的
+  surefire，而该模块没有名为 `FullContextStartupTest` 的用例，surefire 3.5.x 会直接判失败
+  （旧属性名 `-DfailIfNoTests=false` 已不生效）。
+- 判定口径：**多个构造器时必须在真正用于注入的那个构造器上标 `@Autowired`**（只标字段上的
+  字段注入不算通过：它救不了「选错构造器」）；只有一个构造器则安全（Spring 4.3+ 自动采用）。
+- 两条门禁都实测过有效性：临时插入一个「双构造器且无 `@Autowired`」的组件 → 静态脚本 FAIL
+  （退出码 1）；临时移除 `TaskSpecAssembler` 的 `@Autowired` → `FullContextStartupTest` 报
+  `TaskSpecAssembler#etlConfigValidator ... 为 null` 而红。删掉/恢复后两者重新变绿。
 
 容器化验证（2026-11-24）：两镜像构建、容器启动、Nginx `/api` 反代、SPA 路由回落、
 traceId 透传、非 root 运行、健康检查门控、命名卷持久化、容器内真实 JDBC 连接测试均通过。
@@ -261,6 +292,80 @@ SQLite 文件检索确认不含明文密码。
 
 **禁止**：以"调大 Metaspace"或"定期重启"作为最终解决方案；在风险受控前**不扩大**
 重复提交、故障注入、长稳与千万级压测规模。诊断配置的临时调整必须如实记录。
+
+#### 5.3.1 2026-12-11 增补：已定位到"每作业残留一个 ChildFirstClassLoader"
+
+工具：`tests/etl-s1-metaspace/run.sh`（受控提交/取消 + `jcmd` 采样 + 重启分段），
+Flink 侧用 `deploy/docker/flink-jcmd/Dockerfile`（给官方镜像补 JDK 工具，**生产不用**）。
+
+实测（同一进程内，CSV 见 `.loop/s1-metaspace-*.csv`）：
+
+| 时点 | JM loaders / classes / Non-Class | TM loaders / classes / Non-Class |
+|---|---|---|
+| 基线 | 177 / 9,069 / 37.8 MB | 170 / 7,860 / 32.1 MB |
+| 3 次提交+取消 | 629 / 20,669 / 93.0 MB | 589 / 12,675 / 55.3 MB |
+| **GC×2 后** | **627 / 20,677 / 93.0 MB（几乎不回落）** | **387 / 9,782 / 40.4 MB（回落约 2/3）** |
+
+结论（分三级，措辞不混）：
+
+- **已验证**：JM 每提交一次约 **+150 loaders / +3.9k classes / +18 MB**，且 **full GC 后不回落**
+  → 属于"可达的引用残留"（§5.3 的 (c) 类），不是"GC 还没触发"。
+- **已验证**：`jmap -clstats` 显示 3 次提交后 JM 里**正好 3 个
+  `org.apache.flink.util.ChildFirstClassLoader`**，每个 2,817–2,821 类 / ~2.25 MB；
+  `GC.class_histogram` 里同一 ANTLR 类出现 3 份同名条目（三个 loader 各一份）互相印证。
+  → **一个提交残留一个用户代码类加载器**。
+- **已验证（证伪了一条假设）**：开启作业归档 `jobmanager.archive.fs.dir` **无效**
+  （3 轮后 JM 175→661，GC 后 655，与不归档一致）。
+- **已验证**：TM 的类增长**大部分可回收**（589→387），与 JM 不同 → 两边不能用同一结论覆盖。
+- **已验证（故障复现）**：第 6 次左右提交后 TM 抛
+  `java.lang.OutOfMemoryError: Metaspace … The task executor has to be shutdown`，
+  TM 进程退出（`RestartCount=0`、`OOMKilled=false`）。
+- **未验证**：究竟是哪条引用链持有这些 loader（下一步需 heap dump + 引用链分析）；
+  plain CDC 每轮同样 +18 MB，故**与 ETL 表达式无关**，按普通 CDC 方向修。
+
+**当前处置**：P3 真机验收期间把 JM/TM `jvm-metaspace.size` 临时调到 512m
+（`DATAARK_LOOP_JM_METASPACE_MB`/`DATAARK_LOOP_TM_METASPACE_MB`）。
+**这是测试手段，不是 S1 的修复**，G 门禁仍然未通过。
+
+### 5.4 P3 验收（部分通过，2026-12-11）
+
+真机环境：本机 Docker Desktop 上的隔离全栈（Flink 1.20.1 + CDC 3.7 + MySQL 8.0 + Doris 3.1.4）。
+脚本：`tests/etl-p3-orchestration/driver.py`（说明见同目录 README）。
+
+| 场景 | 覆盖 | 结果 |
+|---|---|---|
+| s1 | 编排端到端：停实时（savepoint）→ 补数 → 恢复 → 追平，期间 INSERT/UPDATE/DELETE，恢复后继续增量；逐主键逐字段核对 | **PASS 14/14** |
+| s2 | 无可靠版本列的 ETL 任务（即使无 Filter）实时与补数并发必须被拒；反方向同样拒；取消后可提交 | **PASS 6/6** |
+| s3 | 有 sequence 时实时与补数并发，终值 = 最新源值 | **PASS 5/5** |
+| s4 | DELETE 与补数竞争：已删行不复活 | **PASS 4/4** |
+| s5 | 执行/续跑使用**原始任务版本**：改配置到 v2 后 v1 作业仍按 v1 写、新作业按 v2 写 | **PASS 12/12** |
+| s6 | 同一 job 重试幂等、新 job 合法重补、行数守恒 | **PASS 6/6** |
+| s7 | 编排进行中重启平台：编排继续成功、数据一致、写入互斥仍生效 | **PASS 3/3** |
+| s8 | 跨 Filter 边界（跨出删除/跨入出现）+ filter 任务禁止并发补数 | **PASS 6/6** |
+
+未覆盖/待加强（不计入通过）：真中断（cancel 中途）后的续跑变体、"Stream Load 超时但已提交"注入、
+DELETE/补数长时序大批量压力变体、双引擎矩阵扩展、无索引 filter 的 `EXPLAIN` 抽检。
+
+本轮真机暴露并修复的缺陷（每条都有单测或真机回归，详见 `tests/etl-p3-orchestration/README.md`）：
+
+1. **冗余投影裁剪吞掉 ETL**（最严重）：`TaskRunService.pruneRedundantTransforms` 只看列映射，
+   把"全列 + 不改列 + 计算列"的 transform 整条删除 → 作业 RUNNING、Doris 照常写、**计算列恒 NULL**、
+   平台无任何报错。修复：新增 `isPureIdentityProjection`，仅"无计算列且无 filter"才允许裁剪。
+2. Doris 3.x 的 `decimalv3(20, 6)` 无法映射 → 计算列被误判"目标列不存在"，且文案误导。修复：`SqlTypeMapper` 认 `decimalv3/decimalv2`；文案区分"不存在"与"类型不支持"。
+3. L4 只读 `FLINK_HOME`，容器只配 `DATAARK_ENGINE_FLINK_HOME` 时报
+   `NoClassDefFoundError: org/apache/flink/api/common/io/ParseException`（看着像版本不兼容）。
+   修复：优先读平台自己的变量，再回退 `FLINK_HOME`。
+4. 核对器：`Timestamp` 亚毫秒被计算两次（`.123999` → `.124`，`.999999` 跨秒）、
+   `Float` 被扩宽成 `double`（`0.1f` ≠ `0.1d`）。修复后补 20 例语义测试。
+5. **sequence 表完全写不进去**：生成器只写 `table.create.properties.function_column.sequence_col`
+   （只对"sink 自己建表"生效），预建表上 Doris 直接拒绝
+   `[ANALYSIS_ERROR] Table xxx has sequence column, need to specify the sequence column`；
+   补数的 Stream Load 客户端同样没有该头。→ 作业 RUNNING、一行写不进、平台无失败提示。
+   修复：YAML 增加 `sink.properties.function_column.sequence_col`；补数 `LoadRequest` 增加
+   `sequenceColumn` 并在 HTTP 头带上（取**绑定版本**的配置）。
+6. **拒绝文案误导**：filter 任务与实时并发时，先被"配 sequence 就能并发"的通用提示拦住，
+   而 filter 任务即使有 sequence 也不允许并发。修复：`BackfillService.create` 把 ETL 专用判定
+   排在通用实时判定之前，让可执行的提示优先。
 
 ### 5.2 B34 的出口条件分级
 

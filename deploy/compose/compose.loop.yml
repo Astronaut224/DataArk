@@ -94,8 +94,13 @@ services:
     command: jobmanager
     environment:
       JOB_MANAGER_RPC_ADDRESS: flink-jm
+      # 注意：FLINK_PROPERTIES 里**不能写注释行**——Flink 会把每一行都当 `key: value` 解析，
+      # 注释会变成一条无意义的配置项（实测日志会打印 `Loading configuration property: #...`）。
+      # S1 说明：JM 每提交一次约 +18MB 且 GC 回收不掉（每作业残留一个 ChildFirstClassLoader），
+      # 默认 256m 在第 6 次提交左右 OOM。这里可调**只是让真机验收跑得下去，不是 S1 的修复**。
       FLINK_PROPERTIES: |
         jobmanager.memory.process.size: 2048m
+        jobmanager.memory.jvm-metaspace.size: ${DATAARK_LOOP_JM_METASPACE_MB:-256}m
     ports:
       # 默认 18081：8081 留给平台直连端口（与 compose.dev.yml 的约定一致），
       # 而 Flink 官方默认 REST 端口也是 8081，两者必须错开
@@ -113,8 +118,12 @@ services:
     environment:
       JOB_MANAGER_RPC_ADDRESS: flink-jm
       TASK_MANAGER_NUMBER_OF_TASK_SLOTS: ${DATAARK_LOOP_SLOTS_PER_TM:-4}
+      # FLINK_PROPERTIES 里不能写注释行（会被当作配置项解析）。
+      # MS 默认 256m；S1 实测 TM 每提交一次约 +8MB 且长期残留，多轮后 OOM。
+      # 仅测试环境可调，**不是 S1 的修复**。
       FLINK_PROPERTIES: |
         taskmanager.memory.process.size: ${DATAARK_LOOP_TM_MEM_MB:-8192}m
+        taskmanager.memory.jvm-metaspace.size: ${DATAARK_LOOP_TM_METASPACE_MB:-256}m
     networks:
       - loop
 
@@ -142,6 +151,12 @@ services:
       DATAARK_ENGINE_SAVEPOINT_DIRECTORY: file:///tmp/savepoints
       # 准入策略默认值；界面上之后可改（ADR-0041）
       DATAARK_ENGINE_MIN_FREE_MEMORY_MB: ${DATAARK_LOOP_MIN_FREE_MEMORY_MB:-1024}
+      # ETL 能力开关：**默认关闭**，与生产保持一致。
+      # 只有跑 ETL 真机验收（tests/etl-p3-*）时才显式打开，例如：
+      #   DATAARK_ETL_ENABLED=true bash deploy/scripts/loop-stack.sh up
+      # 生产发布门禁要求该开关保持 false（见 docs/ETL-HANDOFF.md）。
+      DATAARK_ETL_ENABLED: ${DATAARK_ETL_ENABLED:-false}
+      DATAARK_ETL_L4_MODE: ${DATAARK_ETL_L4_MODE:-required}
     volumes:
       - ${DATAARK_LOOP_STATE}/data:/data
       # 不能只读：flink-cdc.sh 启动时要写 $FLINK_CDC_HOME/log（log4j 会直接失败，

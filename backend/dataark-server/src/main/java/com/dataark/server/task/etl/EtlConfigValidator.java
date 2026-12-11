@@ -378,6 +378,16 @@ public class EtlConfigValidator {
         for (RenderedColumn column : columns) {
             EtlColumn target = byName.get(column.sinkColumn());
             if (target == null) {
+                String unsupported = targetSchema.unsupported().get(column.sinkColumn());
+                if (unsupported != null) {
+                    // 列**存在**，只是类型落不进受支持集合：照实说是"类型不支持"，
+                    // 不要报成"不存在"——后者会让人去手工建列，方向完全错（2026-12-11 实测踩过）
+                    issues.add(new Problem(TARGET_MISMATCH, column.sinkColumn(),
+                            label + " 的计算列 " + column.sinkColumn() + " 在目标表 " + sinkTable
+                                    + " 里存在，但类型不能用于表达式：" + unsupported,
+                            "把该目标列改成 INT/BIGINT/DECIMAL/VARCHAR，或改用其它目标列"));
+                    continue;
+                }
                 issues.add(new Problem(TARGET_MISMATCH, column.sinkColumn(),
                         label + " 的计算列 " + column.sinkColumn() + " 在目标表 " + sinkTable
                                 + " 里不存在（平台不会自动建列/改列）；建议的目标类型 "

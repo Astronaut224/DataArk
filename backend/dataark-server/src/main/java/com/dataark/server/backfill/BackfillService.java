@@ -153,8 +153,6 @@ public class BackfillService {
         // 排队模型：同一任务允许多条 PLANNED（按创建时间排队），但同时只允许一条 RUNNING。
         // 以前这里直接 409，导致多张表只能「跑完一张再建下一张」。
         String queuedBehind = repository.findRunningJob(taskId).map(BackfillJobRecord::id).orElse(null);
-        // B07：实时同步在跑时，没有 sequence 保护就不允许并发补数
-        guardAgainstRealtimeWrite(task, document);
 
         String tableName = requireText(request.tableName(), "表名");
         TableRouteSpec route = document.routes().stream()
@@ -169,12 +167,19 @@ public class BackfillService {
                     + active.status() + "）；等它结束或先取消，再建新的");
         });
 
-        // P3 护栏：ETL 任务的三类禁止场景（部分输出字段 / partial_columns / 共享目标表 / filter+实时并发）
+        // P3 护栏：ETL 任务的三类禁止场景（部分输出字段 / partial_columns / 共享目标表 / filter+实时并发）。
+        //
+        // **必须排在 guardAgainstRealtimeWrite 之前**：那条通用提示是"配 sequence 列就能并发"，
+        // 而 filter 任务即使配了 sequence 也不允许并发（行跨出过滤条件会删除目标行）。
+        // 顺序反了会把用户引到一条走不通的路上（2026-12-11 真机验收发现）。
         List<String> requestColumns = request.columns() == null ? List.of()
                 : request.columns().stream().map(CreateBackfillRequest.ColumnRequest::sourceColumn).toList();
         EtlBackfillGuard.checkCreate(document, route, requestColumns,
                 runRepository.findActive(taskId).isPresent(),
                 document.etlEnabled() ? taskService.etlFilterConflicts(document, taskId) : List.of());
+
+        // B07：实时同步在跑时，没有 sequence 保护就不允许并发补数
+        guardAgainstRealtimeWrite(task, document);
 
         BackfillMode mode = parseMode(request.mode());        int shardCount = request.shardCount() == null ? DEFAULT_SHARDS : request.shardCount();
         int batchSize = request.batchSize() == null ? DEFAULT_BATCH_SIZE : request.batchSize();
@@ -631,7 +636,11 @@ public class BackfillService {
                                     + "_" + batchIndex[0]++;
                             LoadResult result = loadClient.load(new DorisStreamLoadClient.LoadRequest(
                                     fenodes, sinkDatabase(job), sinkTableName(job), sinkUsername(job),
-                                    sinkPassword(job), label, toJson(batch), LOAD_TIMEOUT_SECONDS));
+                                    sinkPassword(job), label, toJson(batch), LOAD_TIMEOUT_SECONDS,
+                                    // 目标表声明了 sequence 列时，Stream Load 必须带上该属性，
+                                    // 否则 Doris 拒绝整批（真机 2026-12-11）。取**绑定版本**的配置，
+                                    // 不读当前配置——续跑不能用改过的规则。
+                                    boundDocument(job).sequenceColumn()));
                             if (!result.success()) {
                                 throw new IllegalStateException("Stream Load 未成功：" + result.rawStatus());
                             }
@@ -792,12 +801,7 @@ public class BackfillService {
      * 与已写入的分片不一致（P3 修正）。版本不存在时退回当前版本只是为了兼容历史作业。
      */
     private List<BackfillSourceReader.ColumnPair> columnsOf(BackfillJobRecord job) {
-        TaskSpecDocument document;
-        try {
-            document = taskService.documentOfVersion(job.taskId(), job.taskVersion());
-        } catch (RuntimeException e) {
-            document = taskService.currentDocument(job.taskId());
-        }
+        TaskSpecDocument document = boundDocument(job);
         return document.routes().stream()
                 .filter(route -> route.sourceTable().endsWith("." + job.tableName()))
                 .findFirst()
@@ -806,6 +810,21 @@ public class BackfillService {
                                 column.sourceColumn(), column.sinkColumn()))
                         .toList())
                 .orElse(List.of());
+    }
+
+    /**
+     * **绑定版本**的任务快照（P3 的核心不变量）。
+     *
+     * <p>补数与续跑一律读作业创建时固化的 {@code taskVersion}，禁止读当前版本——
+     * 否则"中途改了配置再续跑"会用新规则写旧分片，前半段与后半段数据来自两套规则。
+     * 版本不存在时退回当前版本只为兼容历史作业（迁移前创建的补数没有版本号）。
+     */
+    private TaskSpecDocument boundDocument(BackfillJobRecord job) {
+        try {
+            return taskService.documentOfVersion(job.taskId(), job.taskVersion());
+        } catch (RuntimeException e) {
+            return taskService.currentDocument(job.taskId());
+        }
     }
 
     /** 从固化绑定里取出计算列（执行期不重新渲染表达式）。 */

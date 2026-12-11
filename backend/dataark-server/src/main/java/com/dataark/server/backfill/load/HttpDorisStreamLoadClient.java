@@ -73,7 +73,7 @@ public class HttpDorisStreamLoadClient implements DorisStreamLoadClient {
         String basic = Base64.getEncoder().encodeToString(
                 (request.username() + ":" + request.password()).getBytes(StandardCharsets.UTF_8));
 
-        HttpRequest httpRequest = HttpRequest.newBuilder(endpoint)
+        HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint)
                 .timeout(Duration.ofSeconds(request.timeoutSeconds()))
                 .header("Authorization", "Basic " + basic)
                 .header("format", "json")
@@ -82,7 +82,13 @@ public class HttpDorisStreamLoadClient implements DorisStreamLoadClient {
                 // （实测：不开时「把 13 位整数写进 DECIMAL(10,2)」也返回 Success，
                 //   数据已被悄悄改坏；开了之后无法解析的行会变成 filtered 并让本次导入失败）
                 .header("strict_mode", "true")
-                .header("label", request.label())
+                .header("label", request.label());
+        // sequence 表：**必须在 Stream Load 上指定 sequence 列**，否则 Doris 拒绝整批
+        // （2026-12-11 真机：补数与实时都踩过；建表属性只对"sink 自己建表"生效）
+        if (request.sequenceColumn() != null && !request.sequenceColumn().isBlank()) {
+            builder.header("function_column.sequence_col", request.sequenceColumn().trim());
+        }
+        HttpRequest httpRequest = builder
                 // 必须真的走 100-continue 握手；JDK HttpClient 在设置该头时会等待 100 再发 body
                 .expectContinue(true)
                 .PUT(HttpRequest.BodyPublishers.ofString(request.jsonRows(), StandardCharsets.UTF_8))

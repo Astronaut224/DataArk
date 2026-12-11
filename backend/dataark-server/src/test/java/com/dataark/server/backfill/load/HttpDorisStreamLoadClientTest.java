@@ -58,6 +58,8 @@ class HttpDorisStreamLoadClientTest {
         lastRequest.put("auth", String.valueOf(exchange.getRequestHeaders().getFirst("Authorization")));
         lastRequest.put("format", String.valueOf(exchange.getRequestHeaders().getFirst("format")));
         lastRequest.put("label", label);
+        lastRequest.put("sequenceColumn",
+                String.valueOf(exchange.getRequestHeaders().getFirst("function_column.sequence_col")));
         lastRequest.put("body", body);
         lastRequest.put("expect", String.valueOf(exchange.getRequestHeaders().getFirst("Expect")));
 
@@ -240,5 +242,29 @@ class HttpDorisStreamLoadClientTest {
             release.countDown();
             silent.stop(0);
         }
+    }
+
+    @Test
+    @DisplayName("sequence 表：必须带 function_column.sequence_col，否则 Doris 拒绝整批（2026-12-11 真机实测）")
+    void sendsSequenceColumnHeader() {
+        LoadResult result = client.load(new DorisStreamLoadClient.LoadRequest(
+                List.of("127.0.0.1:" + fe.getAddress().getPort()), "ods", "orders",
+                "root", "pwd", "dataark_bf_seq_1", "[{\"id\":1}]", 30, "ver"));
+
+        assertThat(result.success()).isTrue();
+        assertThat(lastRequest.get("sequenceColumn"))
+                .as("预建表上 Doris 只认 Stream Load 的 sequence 属性")
+                .isEqualTo("ver");
+    }
+
+    @Test
+    @DisplayName("非 sequence 表：不带该头（保持原行为，避免影响既有任务）")
+    void omitsSequenceColumnHeaderWhenAbsent() {
+        client.load(new DorisStreamLoadClient.LoadRequest(
+                List.of("127.0.0.1:" + fe.getAddress().getPort()), "ods", "orders",
+                "root", "pwd", "dataark_bf_seq_0", "[{\"id\":1}]", 30));
+
+        // getFirst 返回 null → String.valueOf 得到 "null"
+        assertThat(lastRequest.get("sequenceColumn")).isEqualTo("null");
     }
 }

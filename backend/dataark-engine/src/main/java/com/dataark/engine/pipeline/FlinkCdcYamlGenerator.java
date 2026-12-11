@@ -60,10 +60,21 @@ public final class FlinkCdcYamlGenerator {
                 .append(sink.lightSchemaChange()).append('\n');
         yaml.append("  table.create.properties.replication_num: ")
                 .append(sink.replicationNum()).append('\n');
-        // B05：配置了 sequence 列才输出，Doris 会按该列拒绝迟到的旧版本
+        // B05：配置了 sequence 列才输出，Doris 会按该列拒绝迟到的旧版本。
+        //
+        // **必须同时写两处**（2026-12-11 真机实测）：
+        //   * table.create.properties.* 只在「sink 自己建表」时生效；
+        //   * 平台的产品约定是「目标表预建、只加数据」，此时建表属性完全用不上，
+        //     Doris 会在 Stream Load 阶段直接拒绝：
+        //       [ANALYSIS_ERROR] Table xxx has sequence column, need to specify the sequence column
+        //     表现是作业 RUNNING 但一行都写不进去（重试循环），平台侧看不到失败原因。
+        //   * 因此真正生效的是 **Stream Load 属性** sink.properties.function_column.sequence_col。
         if (sink.sequenceColumn() != null && !sink.sequenceColumn().isBlank()) {
+            String sequenceColumn = sink.sequenceColumn().trim();
             yaml.append("  table.create.properties.function_column.sequence_col: ")
-                    .append(quote(sink.sequenceColumn().trim())).append('\n');
+                    .append(quote(sequenceColumn)).append('\n');
+            yaml.append("  sink.properties.function_column.sequence_col: ")
+                    .append(quote(sequenceColumn)).append('\n');
         }
         // 透传的 Stream Load 属性（如部分列更新）：键是完整选项名，与 table.create.properties.* 同一写法
         sink.sinkProperties().forEach((key, value) ->

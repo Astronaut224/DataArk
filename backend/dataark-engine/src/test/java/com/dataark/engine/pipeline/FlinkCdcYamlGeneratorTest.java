@@ -113,6 +113,12 @@ class FlinkCdcYamlGeneratorTest {
 
         assertThat(sink.path("table.create.properties.function_column.sequence_col").asText())
                 .isEqualTo("ver");
+        // 目标表是预建的（平台不改表结构），建表属性不生效：
+        // 真正让 Doris 认 sequence 的是 Stream Load 属性，缺了会导致
+        // [ANALYSIS_ERROR] ... need to specify the sequence column —— 作业 RUNNING 但一行写不进去
+        assertThat(sink.path("sink.properties.function_column.sequence_col").asText())
+                .as("预建表场景必须在 Stream Load 属性里指定 sequence 列（2026-12-11 真机实测）")
+                .isEqualTo("ver");
     }
 
     @Test
@@ -121,6 +127,7 @@ class FlinkCdcYamlGeneratorTest {
         JsonNode sink = YAML.readTree(FlinkCdcYamlGenerator.generate(spec(null))).path("sink");
 
         assertThat(sink.has("table.create.properties.function_column.sequence_col")).isFalse();
+        assertThat(sink.has("sink.properties.function_column.sequence_col")).isFalse();
     }
 
     @Test

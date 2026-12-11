@@ -28,7 +28,10 @@ import java.util.Base64;
  * <ul>
  *   <li>数值：去掉多余的尾随 0（{@code 1.50 == 1.5}），但保留精度语义（{@code 1} 与 {@code 1.0} 视为相等）；</li>
  *   <li>时间：统一成 {@code yyyy-MM-dd HH:mm:ss[.SSS]} 文本，秒以下有值才带毫秒；</li>
- *   <li>布尔：{@code true/false}，{@code 1/0} 与 {@code t/f} 也归一到布尔；</li>
+ *   <li>字符串：**原样保留**——不 {@code trim}、不折叠大小写（精确比较）。这是刻意的：
+ *       一旦忽略大小写/空白，{@code UPPER()} 等计算列算错时会被判成「一致」；</li>
+ *   <li>布尔：{@code Boolean} 归一到 {@code true/false}；整数 {@code 1/0} **不**当作布尔
+ *       （混同会制造假差异，二者判为不一致）；</li>
  *   <li>二进制：转 Base64（文本可存、可肉眼比对）；</li>
  *   <li>{@code null} 统一为 {@code null}（与空串 {@code ""} **不同**，这是真实差异）。</li>
  * </ul>
@@ -67,13 +70,25 @@ public final class ValueNormalizer {
             if (Double.isNaN(number) || Double.isInfinite(number)) {
                 return String.valueOf(number);
             }
-            return normalizeDecimal(BigDecimal.valueOf(number));
+            // Float 必须用**自身的最短十进制表示**（Float.toString）再归一：
+            // 直接 (double) 0.1f 会得到 0.10000000149011612，与同一十进制值的 Double 0.1
+            // 归一结果不同 → 对「MySQL FLOAT ↔ Doris DOUBLE」这种结构检查明确放行的映射
+            // 逐行报假差异（实测：0.1f → "0.10000000149011612"）。
+            BigDecimal decimal = value instanceof Float single
+                    ? new BigDecimal(Float.toString(single))
+                    : BigDecimal.valueOf(number);
+            return normalizeDecimal(decimal);
         }
         if (value instanceof Boolean bool) {
             return bool.toString();
         }
         if (value instanceof Timestamp timestamp) {
-            return normalizeInstant(timestamp.toInstant(), timestamp.getNanos() % 1_000_000);
+            // Timestamp.toInstant() **已经带完整纳秒**（JDK 实测：.123456789 → instant .123456789Z）。
+            // 曾经在这里再叠加 getNanos() % 1_000_000，等于把亚毫秒部分算两次：
+            //   .123999 → .124998（渲染成 .124，正确是 .123）；.999999 → 进位到下一秒的 .000。
+            // 后果是同一墙上时间「源端 TIMESTAMP 读成 Timestamp、目标端 DATETIME 读成 LocalDateTime」
+            // 归一文本不同 → 逐行假差异。见 ReconcileTimeSemanticsTest 的回归用例。
+            return normalizeInstant(timestamp.toInstant());
         }
         if (value instanceof java.sql.Date date) {
             return date.toLocalDate().toString();
@@ -91,7 +106,7 @@ public final class ValueNormalizer {
             return time.format(DateTimeFormatter.ofPattern("HH:mm:ss"));
         }
         if (value instanceof Instant instant) {
-            return normalizeInstant(instant, 0);
+            return normalizeInstant(instant);
         }
         if (value instanceof OffsetDateTime offsetDateTime) {
             return normalizeLocalDateTime(offsetDateTime.atZoneSameInstant(ZoneId.systemDefault())
@@ -119,15 +134,18 @@ public final class ValueNormalizer {
     }
 
     /**
-     * {@code Timestamp} 按**系统时区**渲染成文本（与人在 Doris/MySQL 客户端里看到的一致）。
+     * {@code Timestamp}/{@code Instant} 按**系统时区**渲染成文本（与人在 Doris/MySQL 客户端里看到的一致）。
      *
-     * @param extraNanos 额外纳秒（{@code Timestamp.getNanos()} 已包含毫秒，这里只在需要时传 0）
+     * <p>时区口径（不要在这里随手改成 UTC）：Doris 的 {@code DATETIME} 是无时区的墙上时间，
+     * 源端 {@code TIMESTAMP} 经 Connector/J（{@code connectionTimeZone=SERVER}）读出的是**瞬时**，
+     * 必须按「墙上时间」渲染才和目标端可比。因此渲染用 JVM 默认时区 ——
+     * 前提是 JVM 时区与 MySQL 会话时区一致；不一致时会整体偏移（ADR-0016 的「+8h」同类问题），
+     * 该依赖由 {@code ReconcileTimeSemanticsTest#timestampRenderingFollowsJvmDefaultZone} 显式锁定。
+     *
+     * @param instant 瞬时（{@link Timestamp#toInstant()} 已包含毫秒以下的纳秒，不要再额外叠加）
      */
-    private static String normalizeInstant(Instant instant, int extraNanos) {
+    private static String normalizeInstant(Instant instant) {
         LocalDateTime dateTime = LocalDateTime.ofInstant(instant, ZoneId.systemDefault());
-        if (extraNanos != 0) {
-            dateTime = dateTime.plusNanos(extraNanos);
-        }
         return normalizeLocalDateTime(dateTime);
     }
 

@@ -26,6 +26,10 @@ public interface DorisStreamLoadClient {
      * @param label          幂等标签；同一分片的所有重试必须相同
      * @param jsonRows       JSON 数组字符串（每行是对象）
      * @param timeoutSeconds HTTP 超时
+     * @param sequenceColumn 目标的 sequence 列名（可空）。<b>预建表上必须传</b>：
+     *                       表上声明了 sequence 列后，Stream Load 不带该属性会被 Doris 直接拒绝——
+     *                       {@code [ANALYSIS_ERROR] Table xxx has sequence column, need to specify
+     *                       the sequence column}（2026-12-11 真机实测）。
      */
     record LoadRequest(
             List<String> fenodes,
@@ -35,7 +39,14 @@ public interface DorisStreamLoadClient {
             String password,
             String label,
             String jsonRows,
-            int timeoutSeconds) {
+            int timeoutSeconds,
+            String sequenceColumn) {
+
+        /** 兼容构造：不带 sequence 列（非 sequence 表的既有调用与测试）。 */
+        public LoadRequest(List<String> fenodes, String database, String table, String username,
+                           String password, String label, String jsonRows, int timeoutSeconds) {
+            this(fenodes, database, table, username, password, label, jsonRows, timeoutSeconds, null);
+        }
     }
 
     /** 构造 Stream Load URL（保留给测试断言与排障）。 */

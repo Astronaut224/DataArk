@@ -18,7 +18,20 @@ import java.util.regex.Pattern;
  */
 public final class SqlTypeMapper {
 
-    private static final Pattern DECIMAL = Pattern.compile("decimal\\((\\d+),(\\d+)\\)");
+    /**
+     * DECIMAL 的三种写法都要认：
+     * <ul>
+     *   <li>MySQL：{@code decimal(12,4)}（逗号后无空格）；</li>
+     *   <li>Doris 3.x：{@code decimalv3(20, 6)}（**带 v3 后缀，且逗号后有空格**）。</li>
+     * </ul>
+     *
+     * <p>2026-12-11 真机实测：只认 {@code decimal(...)} 时，Doris 目标表里的 DECIMAL 列会被判成
+     * "不支持的类型"，随后校验器把它当成"目标列不存在"，报出
+     * 「计算列 c_amount 在目标表里不存在（平台不会自动建列/改列）」——列明明在表里，
+     * 这个文案会把排障方向带偏（以为要手工建列）。
+     */
+    private static final Pattern DECIMAL =
+            Pattern.compile("(?:decimal|decimalv3|decimalv2)\\s*\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*\\)");
     private static final Pattern VARCHAR = Pattern.compile("(?:var)?char\\((\\d+)\\)");
     private static final Pattern BINARY_LEN = Pattern.compile("(?:var)?binary\\((\\d+)\\)");
 

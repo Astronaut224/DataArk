@@ -49,16 +49,43 @@ public final class CdcClasspathL4Validator implements L4Validator {
         this.flinkHome = flinkHome;
     }
 
-    /** 按环境变量构造；没配就是"不可用"，而不是报错挡住启动。 */
+    /**
+     * 按环境变量构造；没配就是"不可用"，而不是报错挡住启动。
+     *
+     * <p>Flink 目录有两个来源，**优先平台自己的配置**：
+     * <ol>
+     *   <li>{@code DATAARK_ENGINE_FLINK_HOME}——平台其余部分（提交作业、CDC CLI）用的就是它；</li>
+     *   <li>{@code FLINK_HOME}——Flink 官方脚本约定的变量，容器里常常只有它。</li>
+     * </ol>
+     *
+     * <p>只认 {@code FLINK_HOME} 会踩到一个很难诊断的坑（2026-12-11 真机实测）：
+     * 平台配了 {@code DATAARK_ENGINE_FLINK_HOME}、L4 却拿不到 Flink 运行时类，
+     * 校验结果不是"未配置 Flink 目录"，而是 {@code NoClassDefFoundError:
+     * org/apache/flink/api/common/io/ParseException}——看起来像 CDC 版本不兼容，
+     * 实际只是少读了一个环境变量。
+     */
     public static L4Validator fromEnvironment() {
         String cdc = System.getenv("DATAARK_ENGINE_FLINK_CDC_HOME");
-        String flink = System.getenv("FLINK_HOME");
+        String flink = firstNonBlank(
+                System.getenv("DATAARK_ENGINE_FLINK_HOME"),
+                System.getenv("FLINK_HOME"));
         if (cdc == null || cdc.isBlank()) {
             return L4Validator.unavailable();
         }
         Path cdcPath = Path.of(cdc);
         Path flinkPath = flink == null || flink.isBlank() ? null : Path.of(flink);
         return new CdcClasspathL4Validator(cdcPath, flinkPath);
+    }
+
+    /** 环境变量回退顺序：平台自己的配置优先，其次才是 Flink 官方约定的 FLINK_HOME。 */
+    static String firstNonBlank(String first, String second) {
+        if (first != null && !first.isBlank()) {
+            return first;
+        }
+        if (second != null && !second.isBlank()) {
+            return second;
+        }
+        return null;
     }
 
     @Override

@@ -586,6 +586,13 @@ public class TaskRunService {
             taskService.assertEtlSafeToLaunch(task.id());
             TaskSpec spec = assembleWithSecrets(task.name(), task.serverId(), document);
             String yaml = FlinkCdcYamlGenerator.generate(spec);
+            // 提交期把「ETL 到底有没有生效」记一条：真机排障时最容易踩的坑就是
+            // 任务配了计算列、作业也 RUNNING，但 YAML 里根本没有 transform，
+            // 目标端算出来全是 NULL——没有这条日志只能去翻临时文件（提交后即删）。
+            log.info("提交 pipeline：task={} version={} etlEnabled={} transforms={} routes={}",
+                    task.name(), run.taskVersion(), document.etlEnabled(),
+                    spec.transforms() == null ? 0 : spec.transforms().size(),
+                    spec.routes() == null ? 0 : spec.routes().size());
             pipelineFile = writeSecureTempFile(yaml);
             CdcEngineClient.SubmittedJob submitted = engineClient.submit(pipelineFile, savepointPath);
             RunRecord running = new RunRecord(
@@ -1097,6 +1104,7 @@ public class TaskRunService {
                 }
             });
             if (!sourceColumns.isEmpty()
+                    && isPureIdentityProjection(transform)
                     && TableTransforms.isIdentityAndComplete(transform.columns(), sourceColumns)) {
                 log.info("表 {} 为全列直通，省略 transform.projection（避免 Flink CDC 的大小写校验）",
                         transform.sourceTable());
@@ -1105,6 +1113,23 @@ public class TaskRunService {
             }
         }
         return kept.size() == spec.transforms().size() ? spec : spec.withTransforms(kept);
+    }
+
+    /**
+     * 只有「纯列直通」的 transform 才可以省略 projection。
+     *
+     * <p><b>2026-12-11 真机事故（必须保留判断）</b>：裁剪逻辑原来只看列映射，
+     * 于是「全列 + 不改名 + 计算列」的任务被判成"冗余投影"整条删掉，计算列一起消失——
+     * 作业照常 RUNNING、Doris 照常写入，只是那几列永远是 NULL。平台没有任何报错，
+     * 只有逐列核对才能发现。
+     *
+     * <p>因此：**只要带计算列或过滤条件，这条 transform 就不是冗余的**，必须保留。
+     */
+    static boolean isPureIdentityProjection(TableTransform transform) {
+        boolean hasComputed = transform.computedColumns() != null
+                && !transform.computedColumns().isEmpty();
+        boolean hasFilter = transform.filter() != null && !transform.filter().isBlank();
+        return !hasComputed && !hasFilter;
     }
 
     /**
