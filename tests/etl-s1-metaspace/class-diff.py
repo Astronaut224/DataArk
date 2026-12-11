@@ -135,6 +135,38 @@ def main() -> int:
     if not any("ChildFirst" in name for name in after):
         p3.note("堆里**没有** ChildFirstClassLoader 实例 —— 此前文档的归因需要更正")
 
+    # ---------- ④ 决定性测试：**同一个任务**再提交一次 ----------
+    # 这一轮能区分两种完全不同的机制：
+    #   A. 每次提交都**生成新类**（Janino/Calcite/lambda）→ 类名集合还会再涨；
+    #   B. 同一批类被**新的类加载器重复加载** → 类名集合不变，但 Metaspace 仍涨。
+    # 两者的修法完全不同，所以值得多跑一轮。
+    print("\n    —— ④ 同一任务再提交一次（区分「生成新类」与「重复加载同名类」）——")
+    full_gc()
+    mid_meta = metaspace_mb()
+    mid = histogram()
+
+    run2 = p3.submit_run(task)
+    p3.wait_run_running(run2["id"])
+    p3.api("POST", f"/api/v1/runs/{run2['id']}/cancel", None)
+    p3.wait_run_gone(task)
+    time.sleep(3)
+    full_gc()
+    after2_meta = metaspace_mb()
+    after2 = histogram()
+
+    new2 = sorted(set(after2) - set(mid), key=lambda n: after2[n][1], reverse=True)
+    print(f"    Metaspace {mid_meta:.1f} → {after2_meta:.1f} MiB（{after2_meta - mid_meta:+.1f}）")
+    print(f"    新增类名 {len(new2)} 个；类数 {len(mid)} → {len(after2)}")
+    if new2:
+        for name in new2[:8]:
+            print(f"       {after2[name][0]:6d} 实例  {name}")
+        p3.note("第二次提交仍产生**新类名** ⇒ 机制偏 A：每次提交都在生成新类")
+    elif after2_meta - mid_meta > 1:
+        p3.note(f"类名没涨但 Metaspace 涨了 {after2_meta - mid_meta:.1f} MiB "
+                "⇒ 机制偏 B：同名类被新加载器重复加载（或类名相同但字节不同）")
+    else:
+        p3.note("第二次提交既没涨类名也没涨 Metaspace —— 与前面 10.9 MiB/次 的结论矛盾，需复核")
+
     print(f"\n==> 任务 {task} 保留供排查")
     return 0
 
