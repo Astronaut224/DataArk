@@ -78,6 +78,62 @@ public class FlinkRestClient {
      *
      * <p>取不到就返回 {@code null} 字段，由上层决定显示"未接入"，绝不填 0。
      */
+    /**
+     * JobManager 的 Metaspace 用量（S1 专项：防止新提交把正在跑的作业一起拖崩）。
+     *
+     * <p>为什么单独查 JM 而不是复用 {@link #jobMetrics}：作业级指标拿不到 JM 进程的堆外元空间，
+     * 而 S1 的泄漏就在 JM 里（每提交一次残留一个用户代码类加载器，约 +18MB 且 GC 回收不掉）。
+     *
+     * <p>返回 {@code null} 表示这次没取到（引擎未配置、REST 不暴露该指标）——
+     * 调用方必须按"不评估"处理，而不是当成 0 或当成充足。
+     *
+     * @see <a href="docs/S1-METASPACE-ANALYSIS.md">S1 专项分析</a>
+     */
+    public MetaspaceUsage jobManagerMetaspace() {
+        try {
+            JsonNode body = send(request(uri("/jobmanager/metrics?get="
+                    + "Status.JVM.Memory.Metaspace.Used,Status.JVM.Memory.Metaspace.Max"))
+                    .GET().build(), "查询 JobManager Metaspace");
+            long used = -1;
+            long max = -1;
+            if (body.isArray()) {
+                for (JsonNode item : body) {
+                    String id = item.path("id").asText("");
+                    String value = item.path("value").asText("");
+                    if (value.isBlank()) {
+                        continue;
+                    }
+                    if (id.endsWith("Metaspace.Used")) {
+                        used = Long.parseLong(value.trim());
+                    } else if (id.endsWith("Metaspace.Max")) {
+                        max = Long.parseLong(value.trim());
+                    }
+                }
+            }
+            if (used < 0 || max <= 0) {
+                return null;
+            }
+            return new MetaspaceUsage(used, max);
+        } catch (RuntimeException e) {
+            // 本类刻意不依赖日志框架（纯 REST 客户端）；"取不到"的语义由返回值表达，
+            // 上层按"不评估"处理即可，不要在这里吞成 0。
+            return null;
+        }
+    }
+
+    /**
+     * JM Metaspace 用量。
+     *
+     * @param usedBytes 已用
+     * @param maxBytes  上限（JVM 的 -XX:MaxMetaspaceSize 或容器限制）
+     */
+    public record MetaspaceUsage(long usedBytes, long maxBytes) {
+        /** 剩余可用（字节）；可能为负（已超过 Max 时 JVM 已经在抛 OOM）。 */
+        public long headroomBytes() {
+            return maxBytes - usedBytes;
+        }
+    }
+
     public JobMetrics jobMetrics(String jobId) {
         JsonNode job = send(request(uri("/jobs/" + encode(jobId))).GET().build(), "查询作业拓扑");
         JsonNode vertices = job.path("vertices");

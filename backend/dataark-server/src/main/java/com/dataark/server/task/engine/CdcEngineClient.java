@@ -54,6 +54,19 @@ public interface CdcEngineClient {
     JobMetrics jobMetrics(String jobId);
 
     /**
+     * JobManager 的 Metaspace 余量（S1 专项的安全网）。
+     *
+     * <p>默认返回 {@link java.util.Optional#empty()}：测试桩与未配置引擎不需要实现它。
+     *
+     * <p><b>语义</b>：empty = 取不到（按"不评估"处理，绝不能当成充足）；
+     * 有值 = 当前 JM 的已用/上限字节数。
+     */
+    default java.util.Optional<com.dataark.engine.flink.FlinkRestClient.MetaspaceUsage>
+            jobManagerMetaspace() {
+        return java.util.Optional.empty();
+    }
+
+    /**
      * 作业 checkpoint 状态（V0.3.1）：{@code GET /jobs/:id/checkpoints}。
      *
      * <p>与 {@link #jobMetrics} 的失败策略不同：这里**不吞异常**。

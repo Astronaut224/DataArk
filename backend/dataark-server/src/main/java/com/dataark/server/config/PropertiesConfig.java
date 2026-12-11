@@ -17,6 +17,8 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 @EnableConfigurationProperties({ProbeProperties.class, EngineProperties.class,
         SwitchoverProperties.class, RepairProperties.class, SsoProperties.class,
-        EtlProperties.class})
+        EtlProperties.class,
+        // S1 安全网（不是修复）：JM Metaspace 余量不足时拒绝新提交，避免 OOM 杀掉正在跑的作业
+        com.dataark.server.task.run.JmMetaspaceGuardProperties.class})
 public class PropertiesConfig {
 }

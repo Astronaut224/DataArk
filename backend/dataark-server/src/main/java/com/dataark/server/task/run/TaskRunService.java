@@ -75,6 +75,8 @@ public class TaskRunService {
     private final SecretCipher secretCipher;
     private final TaskSpecAssembler assembler;
     private final CdcEngineClient engineClient;
+    /** S1 安全网配置（默认关闭）。故意用独立配置 bean，不给 16 字段的 EngineProperties 再加列。 */
+    private final JmMetaspaceGuardProperties metaspaceGuard;
     private final AuditLogRepository auditLogRepository;
     private final EngineProperties properties;
     private final EngineSettingsService engineSettings;
@@ -94,6 +96,7 @@ public class TaskRunService {
             SecretCipher secretCipher,
             TaskSpecAssembler assembler,
             CdcEngineClient engineClient,
+            JmMetaspaceGuardProperties metaspaceGuard,
             AuditLogRepository auditLogRepository,
             EngineProperties properties,
             EngineSettingsService engineSettings,
@@ -110,6 +113,7 @@ public class TaskRunService {
         this.secretCipher = secretCipher;
         this.assembler = assembler;
         this.engineClient = engineClient;
+        this.metaspaceGuard = metaspaceGuard;
         this.auditLogRepository = auditLogRepository;
         this.properties = properties;
         this.engineSettings = engineSettings;
@@ -576,6 +580,12 @@ public class TaskRunService {
                             + "（可在「引擎设置」页调整单任务并行度上限）");
         }
 
+        // S1 安全网（**不是 S1 的修复**）：JM Metaspace 余量不足时拒绝新提交。
+        // 为什么要在 slot 准入之前：这条限制与 slot 无关，且**排队也解决不了**——
+        // 余量只会随提交次数减少，等下去不会变好。必须明确拒绝并说清下一步，
+        // 而不是把作业丢给 Flink 等 JVM 抛 OOM（OOM 会连带杀掉正在正常运行的任务）。
+        assertJmMetaspaceHeadroom();
+
         SlotAdmission admission = admissionFor(requiredSlots);
         if (!admission.admitted()) {
             if (settings.queueingEnabled()) {
@@ -599,6 +609,38 @@ public class TaskRunService {
     }
 
     /** 容量不足时落一条排队记录（不提交、不占 Flink 资源）。 */
+    /**
+     * S1 安全网：JM Metaspace 余量检查（默认关闭，{@code dataark.engine.min-jm-metaspace-headroom-mb=0}）。
+     *
+     * <p>取不到指标时**不拦**：一次 REST 抖动不该停掉整条流水线；
+     * 但要把"没评估"记进日志，避免事后以为评估过。
+     */
+    private void assertJmMetaspaceHeadroom() {
+        long threshold = metaspaceGuard.minHeadroomMb();
+        if (threshold <= 0) {
+            return;
+        }
+        java.util.Optional<com.dataark.engine.flink.FlinkRestClient.MetaspaceUsage> usage =
+                engineClient.jobManagerMetaspace();
+        if (usage.isEmpty()) {
+            log.info("JM Metaspace 指标取不到，本次提交跳过余量检查（threshold={} MiB）", threshold);
+            return;
+        }
+        long headroomMb = usage.get().headroomBytes() / (1024 * 1024);
+        if (headroomMb < threshold) {
+            throw ApiException.conflict("JobManager Metaspace 余量不足：剩余 " + headroomMb
+                    + " MiB，低于下限 " + threshold + " MiB（已用 "
+                    + usage.get().usedBytes() / (1024 * 1024) + " MiB / 上限 "
+                    + usage.get().maxBytes() / (1024 * 1024) + " MiB）。\n"
+                    + "这是已知问题的安全网而不是修复：平台每提交一次作业，JobManager 会残留约 18MB "
+                    + "用户代码类加载器且无法回收（见 docs/S1-METASPACE-ANALYSIS.md）。\n"
+                    + "现在的拒绝是为了避免 JVM 在任意时刻 OOM —— 那会连带杀掉正在正常同步的任务。\n"
+                    + "可选处置：① 重启 JobManager 回收（临时）；② 等待架构级方案（应用模式 / 升级 Flink / "
+                    + "容量模型）落地；③ 如确认环境可承受，调低 dataark.engine.min-jm-metaspace-headroom-mb。");
+        }
+        log.info("JM Metaspace 余量 {} MiB ≥ 下限 {} MiB，允许提交", headroomMb, threshold);
+    }
+
     private RunView enqueue(
             TaskRecord task, String trigger, String savepointPath, int requiredSlots,
             SlotAdmission admission, String switchoverId) {

@@ -361,3 +361,26 @@ jobs/:jobid/plan | resource | status | vertices/:vertexid/*
 
 **当前状态**：S1 仍为**未修复**。测试环境用 `DATAARK_LOOP_JM_METASPACE_MB=512` 顶住验收，
 这**不是**修复，G 门禁因此仍未通过。
+
+---
+
+## 9. 已实现的兜底：JM Metaspace 余量准入（**不是修复**）
+
+在根因修好之前，最糟的结局不是"新提交失败"，而是 **JM 抛 OOM 把正在跑的作业一起带走**。
+所以加了失败隔离：
+
+- 配置：`dataark.engine.min-jm-metaspace-headroom-mb`（默认 `0` = 关闭）；
+- 数据来源：Flink REST `GET /jobmanager/metrics?get=Status.JVM.Memory.Metaspace.Used,Max`
+  （实测可用：本栈 JM 上限 640MiB、提交若干次后已用 263MiB）；
+- 行为：余量 < 下限 → **409 拒绝新提交**，带真实数字与三条处置，
+  并明确写"这是安全网而不是修复"；
+- 取不到指标 → **不拦**（一次 REST 抖动不该停掉整条流水线），只记日志。
+
+**为什么是"拒绝"而不是"排队"**：余量只会随提交次数减少，等下去不会变好；
+排队的语义是"等资源释放"，在这里会是永久的假等待。
+
+**真机验证**：把下限设成 9999 后提交 →
+`409 JobManager Metaspace 余量不足：剩余 376 MiB，低于下限 9999 MiB（已用 263 MiB / 上限 640 MiB）…`
+
+**必须说清的边界**：它不回收泄漏，累计提交次数耗尽余量后仍然需要重启 JM 或采用 §8.4 的架构级方案。
+G 门禁不因本项而通过。

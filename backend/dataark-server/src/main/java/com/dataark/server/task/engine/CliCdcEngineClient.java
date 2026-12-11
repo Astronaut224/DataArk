@@ -67,6 +67,14 @@ public class CliCdcEngineClient implements CdcEngineClient {
     }
 
     @Override
+    public java.util.Optional<FlinkRestClient.MetaspaceUsage> jobManagerMetaspace() {
+        if (restClient == null) {
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.ofNullable(restClient.jobManagerMetaspace());
+    }
+
+    @Override
     public ClusterOverview clusterOverview() {
         requireConfigured();
         return restClient.clusterOverview();

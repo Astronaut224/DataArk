@@ -207,6 +207,8 @@ GL2/GL3 已通过；GL10/GL14 的规模部分仍依赖 S1。
 
 **阻塞**：S1（JM 每提交一次保留一个 `ChildFirstClassLoader`，约 +18MB，GC 回收不掉；
 默认 256MB metaspace 在第 6 次提交左右 OOM）。千万级压测需要反复提交，**风险未受控前不得扩大**。
+**已有兜底**（不是修复）：`dataark.engine.min-jm-metaspace-headroom-mb` 余量不足时拒绝新提交，
+避免 OOM 连带杀掉正在同步的任务（真机验证 409 + 真实数字），见 `docs/S1-METASPACE-ANALYSIS.md` §9。
 **结论**：不通过（等 S1 决策）。
 
 ### GL11 L4 校验生效 —— 通过

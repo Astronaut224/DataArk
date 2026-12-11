@@ -158,6 +158,10 @@ services:
       DATAARK_ENGINE_SAVEPOINT_DIRECTORY: file:///tmp/savepoints
       # 准入策略默认值；界面上之后可改（ADR-0041）
       DATAARK_ENGINE_MIN_FREE_MEMORY_MB: ${DATAARK_LOOP_MIN_FREE_MEMORY_MB:-1024}
+      # S1 安全网（**不是 S1 的修复**）：JM Metaspace 余量低于此值时拒绝新提交，
+      # 避免 JVM 任意时刻 OOM 连带杀掉正在同步的任务。默认 0=关闭。
+      # 与 DATAARK_LOOP_JM_METASPACE_MB 配对使用：阈值必须明显小于该上限才有意义。
+      DATAARK_ENGINE_MIN_JM_METASPACE_HEADROOM_MB: ${DATAARK_ENGINE_MIN_JM_METASPACE_HEADROOM_MB:-0}
       # ETL 能力开关：**默认关闭**，与生产保持一致。
       # 只有跑 ETL 真机验收（tests/etl-p3-*）时才显式打开，例如：
       #   DATAARK_ETL_ENABLED=true bash deploy/scripts/loop-stack.sh up
