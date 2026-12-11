@@ -1,0 +1,38 @@
+# 换行符策略。
+#
+# 为什么必须有这个文件：仓库里曾有 `deploy/scripts/loop-stack.sh` 与
+# `tests/e2e-cdc/run.sh` 以 **CRLF** 存进 Git。bash 里 `\` 后面跟一个 CR
+# 就不再是续行符——表现为命令被截断，例如 `docker run` 报
+# `'docker run' requires at least 1 argument`，而脚本本身看不出问题。
+# 这类故障在 Windows（Git Bash 容忍 CRLF）上跑得通、到 Linux/CI 就炸，
+# 或者反过来，极难排查。
+#
+# 规则：**所有会被解释执行的脚本一律 LF**，其余文本按平台默认即可。
+* text=auto eol=lf
+
+# 显式钉住可执行脚本（避免 * text=auto 在某些 git 版本/配置下失效）
+*.sh    text eol=lf
+*.bash  text eol=lf
+*.py    text eol=lf
+*.mjs   text eol=lf
+*.js    text eol=lf
+*.ts    text eol=lf
+*.vue   text eol=lf
+
+# 这些与平台无关，一律 LF
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.json  text eol=lf
+*.sql   text eol=lf
+Dockerfile text eol=lf
+
+# 二进制：不要做任何换行转换
+*.jar   binary
+*.png   binary
+*.jpg   binary
+*.ico   binary
+*.zip   binary
+*.gz    binary
+*.xlsx  binary
+*.docx  binary
+*.pdf   binary
