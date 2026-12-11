@@ -532,3 +532,38 @@ G 门禁不因本项而通过。
 
 **不论选哪个，GL10/GL14 的"更大规模压测"在 S1 处置方案落地前都不会自行解禁**——
 这是你此前的明确要求，我不会因为"反正有兜底"就放宽。
+
+---
+
+## 12. 已排除的一条便宜方案：`classloader.resolve-order: parent-first` 无效（2026-12-11）
+
+社区资料（[FLINK-16142](https://issues.apache.org/jira/browse/FLINK-16142) 的重复提交 Metaspace OOM、
+[FLINK-32265](https://issues.apache.org/jira/browse/FLINK-32265) 在 1.18 用默认加载器处理无 jar 作业、
+以及 1.20.0 上"ChildFirst 类不被卸载"的社区报告）都指向"每次作业一个类加载器重复加载同一批类"，
+而 `classloader.resolve-order: parent-first` 是常被推荐的缓解手段。**实测：无效。**
+
+### 做法与证据
+
+1. 在 JM 的 `FLINK_PROPERTIES` 加 `classloader.resolve-order: parent-first`，
+   重启后用 JM 启动日志确认真的生效：
+   `Loading configuration property: classloader.resolve-order, parent-first`；
+2. 用同一套 `leak-rate.py` 再跑（JM 已热，基线 41.5 MiB）：
+
+| 轮次 | Metaspace | 增量 |
+|---|---|---|
+| 基线 | 41.5 | — |
+| 第 1 次 | 75.7 | +34.2（含首次加载 CDC 栈） |
+| 第 2 次 | 77.1 | **+1.4** |
+| 第 3 次 | 90.5 | **+13.4** |
+
+3. 对照（未设 parent-first 时）：+1.6 / **+13.0 / +13.2 / +13.1 / +13.4**。
+
+**结论（已验证）**：那个 **+13 MiB 的稳态增量在 parent-first 下依然出现**，
+且轮间波动（+1.4 / +13.4）与未设置时同型。样本量小（各 3~5 轮），
+但足以说明"**parent-first 不是解决办法**"，不能把希望寄托在这个配置上。
+
+### 处置
+
+按 AGENTS.md「出错后先回滚建立在错误前提上的实现」，该配置**已回滚**，没有留在仓库里——
+它既无收益，又会改变类解析顺序（`child-first` 是默认，parent-first 可能引入依赖冲突），
+留着只会让后人以为"这是修过的配置"。
