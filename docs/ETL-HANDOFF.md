@@ -175,7 +175,7 @@ bash deploy/scripts/loop-stack.sh up
 | 计算列允许比对、禁止用作组合键 | **已实现**（`create` 校验） |
 | 金样：非 ETL 任务核对 SQL 逐字符不变 | **已测**（`JdbcReconcileRowSourceTest`） |
 | 报告记录 `etlRulesVersion` + 快照 checksum | 未做 |
-| 行数计 filter（`sourceRows` 过滤后语义） | 未做 |
+| 行数计 filter | **已覆盖**（源侧扫描谓词已并入 filter，而 `sourceRows` 取的就是源侧扫描键数；注意它等于键数而非物理行数，主键唯一时等价） |
 | settle 窗口（未满足只降级结论强度） | 未做 |
 | 全表残留扫描（受归属范围限制） | 未做 |
 | 归属范围护栏（共享表删除默认禁止） | 未做 |
