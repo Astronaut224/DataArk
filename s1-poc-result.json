@@ -1,0 +1,41 @@
+[
+  {
+    "job": 1,
+    "cluster_ready_s": 9.5,
+    "platform_ready_s": 11.1,
+    "submit_to_running_s": 9.5,
+    "teardown_s": 0.6,
+    "jm_metaspace_base_mb": 43.8,
+    "jm_metaspace_running_mb": 77.9,
+    "jm_metaspace_delta_mb": 34.1,
+    "loaders_base": 0,
+    "loaders_running": 6,
+    "jm_rss_mb": 526.0
+  },
+  {
+    "job": 2,
+    "cluster_ready_s": 9.2,
+    "platform_ready_s": 9.0,
+    "submit_to_running_s": 8.4,
+    "teardown_s": 0.6,
+    "jm_metaspace_base_mb": 43.8,
+    "jm_metaspace_running_mb": 78.0,
+    "jm_metaspace_delta_mb": 34.2,
+    "loaders_base": 0,
+    "loaders_running": 6,
+    "jm_rss_mb": 527.0
+  },
+  {
+    "job": 3,
+    "cluster_ready_s": 9.4,
+    "platform_ready_s": 9.0,
+    "submit_to_running_s": 8.5,
+    "teardown_s": 0.5,
+    "jm_metaspace_base_mb": 43.7,
+    "jm_metaspace_running_mb": 78.0,
+    "jm_metaspace_delta_mb": 34.3,
+    "loaders_base": 0,
+    "loaders_running": 6,
+    "jm_rss_mb": 530.0
+  }
+]
