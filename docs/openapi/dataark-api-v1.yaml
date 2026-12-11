@@ -122,6 +122,54 @@ paths:
         '403':
           description: ETL 未启用（ETL_DISABLED）
 
+  /v1/reconciliations/{jobId}/residual-scan:
+    get:
+      tags: [reconcile]
+      operationId: reconcileResidualScan
+      summary: 全表残留扫描（不看分片边界）
+      description: |
+        找「目标端有、源端没有」的键，**不带**分片/范围谓词；源侧仍应用 ETL 行过滤
+        （被过滤掉的行本来就不该出现在目标端）。
+
+        用途：分片核对的 `extraKeys` 只覆盖各片谓词之内；收紧过滤或改过范围列后，
+        **边界外的残留行**不会被发现，而它们正是"该删没删"的数据。
+
+        **只读**：不删数据。清理仍走 B29 两步确认（并受共享目标表护栏约束）。
+        `truncated=true` 表示触顶，集合不完整，不能据此删除。
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 1000 }
+      responses:
+        '200':
+          description: 残留键集合
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      jobId: { type: string }
+                      taskId: { type: string }
+                      sinkTable: { type: string }
+                      keyColumns: { type: array, items: { type: string } }
+                      truncated: { type: boolean, description: 'true = 触顶，集合不完整，禁止据此删除' }
+                      scannedSinkKeys: { type: integer }
+                      extras:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            keyText: { type: string }
+                            keyValues: { type: array, items: { type: string } }
+                            values: { type: array, items: { type: string } }
   /v1/etl/tasks/{taskId}/impact-preview:
     post:
       tags: [etl]

@@ -163,6 +163,47 @@ def main() -> int:
     else:
         p3.bad("差异样本定位到 c_amount", f"实际列={sorted(x for x in columns if x)}")
 
+    # 3.5) 全表残留扫描（P4 第 5 维度）：边界外的残留必须能被发现
+    #      造两条"目标端有、源端没有"的行，id 都在分片范围之外
+    p3.doris_root_script(
+        f"INSERT INTO {p3.DB}.p3_orders (id, qty, amount, s1, status, ver, updated_at,"
+        f" c_amount, c_qty_big, c_upper) VALUES"
+        f" (900001, 1, 2.0000, 'residual', 'NEW', 1, '2026-01-01 00:00:00', 1.0, 1, 'RESIDUAL'),"
+        f" (900002, 1, 4.0000, 'residual2', 'NEW', 1, '2026-01-01 00:00:00', 2.0, 1, 'RESIDUAL2');")
+
+    # 先建一个只覆盖 id<1000 的核对作业：它的 extraKeys 里看不到 900001/900002
+    narrow_body = {
+        "tableName": "p3_orders", "keyColumns": ["id"], "comparedColumns": ["id", *computed],
+        "rangeMode": "KEY", "rangeColumn": "id", "rangeStart": "1", "rangeEnd": "1000",
+        "maxKeys": 5000, "sampleLimit": 100, "shards": 1, "allowWhileWriting": True,
+    }
+    status, narrow = p3.api("POST", f"/api/v1/tasks/{task_id}/reconciliations", narrow_body)
+    if status == 201:
+        nid = narrow["data"]["id"]
+        p3.api("POST", f"/api/v1/reconciliations/{nid}/start", None)
+        def narrow_done():
+            _, payload = p3.api("GET", f"/api/v1/reconciliations/{nid}")
+            st = payload["data"]["status"]
+            return payload["data"] if st in ("SUCCEEDED", "DIFF_FOUND", "FAILED", "CANCELED") else None
+        nview = p3.wait_until(narrow_done, 600, "窄范围核对终态", interval=3.0)
+        p3.check("窄范围核对看不到边界外的残留（extraKeys=0）", nview["extraKeys"], 0)
+
+        # limit 必须 ≥ 目标端总行数：残留扫描是"取目标端前 N 个键再和源端比"，
+        # 触顶就会漏（API 会诚实返回 truncated=true，但断言必须用够大的窗口）
+        sink_total = len(p3.doris_rows())
+        _, residual = p3.api("GET", f"/api/v1/reconciliations/{nid}/residual-scan?limit={sink_total + 100}")
+        keys = {item["keyText"] for item in residual["data"]["extras"]}
+        if {"1=900001", "1=900002"} <= keys or any("900001" in key for key in keys):
+            p3.ok(f"全表残留扫描发现了边界外的残留（{len(keys)} 个）")
+        else:
+            p3.bad("全表残留扫描发现边界外残留", f"实际={sorted(keys)[:5]}")
+        p3.check("残留扫描未触顶", residual["data"]["truncated"], False)
+
+        # 清理这两条残留，避免影响后续断言
+        p3.doris_root_script(f"DELETE FROM {p3.DB}.p3_orders WHERE id IN (900001, 900002);")
+    else:
+        p3.bad("创建窄范围核对", f"{status} {narrow}")
+
     # 4) 修回后必须恢复一致（只验证"能被重新判定为一致"，修复动作本身仍走 B29 流程）
     fix_row(11)
     view4 = reconcile_round(task_id, ["id", *computed], "修复后的核对")

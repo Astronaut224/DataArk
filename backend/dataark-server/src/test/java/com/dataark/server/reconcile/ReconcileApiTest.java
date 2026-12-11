@@ -362,4 +362,33 @@ class ReconcileApiTest {
         int base = SERVER_ID_SEQ.addAndGet(10);
         return base + "-" + (base + 4);
     }
+
+    @Test
+    @DisplayName("P4 全表残留扫描：不带分片/范围谓词，能看见边界外的残留键")
+    void residualScanIgnoresShardPredicate() throws Exception {
+        // 目标端有一条源端没有的键（边界外残留）
+        when(sourceReader.scan(any())).thenReturn(new ReconcileRowSource.ScanResult(
+                List.of(row("1=1", "1", "a")), false));
+        when(sinkReader.scan(any())).thenReturn(new ReconcileRowSource.ScanResult(
+                List.of(row("1=1", "1", "a"), row("1=99", "99", "residual")), false));
+
+        String taskId = createTask("残留扫描-" + UUID.randomUUID(), null);
+        String jobId = createAndStart(taskId);
+
+        org.mockito.ArgumentCaptor<ReconcileRowSource.ScanRequest> captor =
+                org.mockito.ArgumentCaptor.forClass(ReconcileRowSource.ScanRequest.class);
+        org.mockito.Mockito.clearInvocations(sourceReader, sinkReader);
+
+        mockMvc.perform(get("/api/v1/reconciliations/" + jobId + "/residual-scan?limit=100"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.extras.length()").value(1))
+                .andExpect(jsonPath("$.data.extras[0].keyText").value("1=99"))
+                .andExpect(jsonPath("$.data.truncated").value(false));
+
+        org.mockito.Mockito.verify(sourceReader).scan(captor.capture());
+        // 关键：全表扫描不能带任何范围谓词（否则边界外的残留永远看不见）
+        assertThat(captor.getValue().predicate()).isNull();
+        org.mockito.Mockito.verify(sinkReader).scan(captor.capture());
+        assertThat(captor.getValue().predicate()).isNull();
+    }
 }

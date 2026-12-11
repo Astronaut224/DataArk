@@ -155,6 +155,14 @@ bash deploy/scripts/loop-stack.sh up
 
 ### 7.4 下一步（按序）
 
+> **2026-12-11 补充（已写入 `docs/S1-METASPACE-ANALYSIS.md` §8）**：
+> ① 穷举 `flink-dist` 的 `jobmanager.*` 配置键，**不存在**"限制保留作业"的开关；
+> ② 穷举 REST 路由，**不存在** `DELETE /jobs/:jobid`；
+> ③ 4 次提交后 JM 内 `ChildFirstClassLoader` 与 `ArchivedExecutionGraph` 各为 **4**，一一对应；
+> ④ `unregisterJob` 唯一调用点在 `JobMaster`。
+> ⇒ 可用修复只剩：应用模式/每作业独立 JM（架构变更）、升级或打补丁 Flink（引擎变更）、
+> 或把该成本写进容量模型并在阈值处明确拒绝提交。前两项**需先取得明确许可**。
+
 1. **谁持有那 3 个 `ChildFirstClassLoader`**：`jcmd 1 GC.heap_dump` + 引用链分析（MAT 或
    `jhsdb jmap --heap`）；已排除"归档没开"这一条。
 2. 对照：普通 CDC vs ETL CDC 的每轮增量（ETL 侧多一路 projection/Janino，但本轮 plain CDC 已 +18MB/轮，
@@ -177,7 +185,7 @@ bash deploy/scripts/loop-stack.sh up
 | 报告记录 `etlRulesVersion` + 快照 checksum + 口径是否已变更 | **已实现**（`TaskService.etlProvenance`；视图 4 字段；前端"口径已变更"标签；单测 2 例 + 前端用例 1 例） |
 | 行数计 filter | **已覆盖**（源侧扫描谓词已并入 filter，而 `sourceRows` 取的就是源侧扫描键数；注意它等于键数而非物理行数，主键唯一时等价） |
 | settle 窗口 | **已实现（更强：默认拒绝）**：`ReconcileProperties.settleSeconds`（默认 120s，可配）；有活跃运行或最近运行结束不足 N 秒 → 创建核对 409，显式 `allowWhileWriting=true` 才放行并在结论留痕 |
-| 全表残留扫描（不受分片边界限制） | 未做（现有 `extraKeys` 受分片谓词限制） |
+| 全表残留扫描（不受分片边界限制） | **已实现 + 真机验证**：`GET /reconciliations/{id}/residual-scan`（只读）；窄范围核对的 `extraKeys=0`，残留扫描找到边界外 2 条残留 |
 | 归属范围护栏（共享表删除默认禁止） | **已实现**：`TaskService.sinkTableWriters` + `RepairService.plan` 默认 409，`acknowledgeSharedTable=true` 才放行并写审计/告警日志 |
 | 软删除独立口径 | **本期不实现**（平台无软删除概念，见设计 §2.6） |
 

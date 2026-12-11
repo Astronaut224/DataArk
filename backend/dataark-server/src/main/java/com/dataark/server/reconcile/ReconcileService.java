@@ -908,6 +908,28 @@ public class ReconcileService {
     // ------------------------------------------------------------------ 工具
 
     /**
+     * 全表残留扫描（P4 §6.5 第 5 维度）：**不带分片/范围谓词**地看目标端有哪些源端没有的键。
+     *
+     * <p>为什么单独提供：分片核对里的 {@code extraKeys} 只覆盖各片谓词之内。
+     * 用户把过滤条件收紧、或改过范围列之后，**边界外的残留行**永远不会被发现，
+     * 而它们恰恰是"该删没删"的那批数据。
+     *
+     * <p>与 {@link #scanExtraKeys} 的区别只有一个：谓词为空（源侧仍带 ETL filter——
+     * 被过滤掉的行本来就不该出现在目标端）。其余（上限、截断语义、键文本）完全一致。
+     *
+     * <p>只读：不删任何数据。修复仍走既有 B29 两步确认流程。
+     *
+     * @param limit 本次最多扫描多少个键（触顶即 `truncated=true`，结论不完整）
+     */
+    public ExtraKeyScan scanExtraKeysFullTable(String jobId, int limit) {
+        if (limit <= 0) {
+            throw ApiException.badRequest("扫描上限必须为正数");
+        }
+        ReconcileJobRecord job = requireJob(jobId);
+        return scanExtras(job, limit, false);
+    }
+
+    /**
      * B29：按核对作业自己的参数**重新扫描**，返回「当前确实多余」的键（源端没有、目标端有）。
      *
      * <p>为什么不复用已存的差异行：那张表只保存抽样（`sampleLimit`），删样本等于假装修完。
@@ -923,6 +945,16 @@ public class ReconcileService {
             throw ApiException.badRequest("扫描上限必须为正数");
         }
         ReconcileJobRecord job = requireJob(jobId);
+        return scanExtras(job, limit, true);
+    }
+
+    /**
+     * 多余的键集合（共享实现）。
+     *
+     * @param bounded {@code true} = 按作业自己的范围/分片谓词扫描（B29 修复用）；
+     *                {@code false} = 全表扫描（P4 残留识别用，看边界外的残留）
+     */
+    private ExtraKeyScan scanExtras(ReconcileJobRecord job, int limit, boolean bounded) {
         // 用创建核对时冻结的版本：修复必须与核对基于同一份配置，否则删错行的风险由用户承担
         TaskSpecDocument document = taskService.documentOfVersion(job.taskId(), job.taskVersion());
         TableRouteSpec route = document.routes().stream()
@@ -938,7 +970,7 @@ public class ReconcileService {
         List<String> comparedColumns = splitColumns(job.comparedColumns());
         String password = decrypt(source);
         String sinkPassword = decrypt(sink);
-        String predicate = buildPredicateFromJob(job);
+        String predicate = bounded ? buildPredicateFromJob(job) : null;
 
         // 与分片扫描同一套口径：源侧带 ETL 表达式与行过滤条件。
         // 不带 filter 会把"本该被过滤掉的行"当成"源端仍然存在"，于是真正的残留行不会被判为多余键——

@@ -295,3 +295,69 @@ submit_exit_code, cancel_ok
 | 4 | `VM.metaspace` 是否给出 classloader 计数 | 同上（jcmd 可用后） |
 | 5 | JM/TM 侧的 loader 持有链 | 需 `VM.classloader_stats` + 必要时 `GC.class_histogram` |
 | 6 | 普通 CDC 每轮增量 | 按 §5.4 跑 A 段（≤3 次提交） |
+
+---
+
+## 8. 2026-12-11 实测补充：配置与 REST 层已排除
+
+这一节只写真跑出来的结论，不写推断。
+
+### 8.1 Flink 1.20 没有"限制保留作业 / 释放类加载器"的配置项
+
+从 `flink-dist-1.20.1.jar` 里解出 `org/apache/flink/configuration/*.class` 后穷举
+`jobmanager.*` 键，**全部**只有这些（节选）：
+
+```
+jobmanager.archive.fs.dir
+jobmanager.execution.attempts-history-size
+jobmanager.execution.failover-strategy
+jobmanager.memory.jvm-metaspace.size
+jobmanager.partition.release-during-job-execution
+...
+```
+
+`jobmanager.execution.retained-jobs` 之类的键**不存在**（之前只是假设，现已证伪）。
+唯一与"作业保留"相关的是 `jobmanager.archive.fs.dir`，而它只对 **FINISHED** 作业生效；
+本平台的作业全部以 cancel/stop 结束，因此归档路径在本场景下**用不上**（这解释了此前"开归档无效"的实测）。
+
+### 8.2 REST 层也没有"移除已终止作业"的接口
+
+穷举 `org/apache/flink/runtime/rest/**` 里的 `jobs/:jobid*` 路由：
+
+```
+jobs/:jobid
+jobs/:jobid/accumulators | checkpoints | config | exceptions | execution | metrics
+jobs/:jobid/plan | resource | status | vertices/:vertexid/*
+```
+
+**没有** `DELETE /jobs/:jobid`（第 3 轮实测返回 404 `Not found: /jobs/{id}`）。
+所以平台侧**没有任何受支持的调用**能让 Flink 丢弃一个已取消作业的归档图与其类加载器。
+
+### 8.3 持有关系对齐
+
+同一 JM 进程内（4 次提交后）：
+
+| 计数 | 值 |
+|---|---|
+| `org.apache.flink.util.ChildFirstClassLoader` | **4** |
+| `org.apache.flink.runtime.executiongraph.ArchivedExecutionGraph` | **4** |
+| `org.apache.flink.runtime.executiongraph.ExecutionGraphID` | 4 |
+
+一个提交对应一个用户代码类加载器，且与归档图数量一一对应。
+`unregisterJob` 的唯一调用点在 `JobMaster`（`grep` 解包后的 class 得出），
+说明释放动作绑定在 JobMaster 的生命周期上；既然类加载器仍在，说明**这些 JobMaster/归档图没有被真正回收**。
+
+### 8.4 由此产生的可行修复方向（都需要架构/引擎决策）
+
+1. **应用模式（application mode）/ 每作业独立 JM**：JM 随作业结束而退出，天然不累积。
+   代价：调度模型与资源占用变化，属架构变更。
+2. **升级或自行打补丁的 Flink 版本**：等上游修复该保留行为。
+   代价：引擎版本变更，需重新跑 P1–P4 全部真机验收。
+3. **平台侧不接受该行为**：把"每次提交都会永久占用 JM 类加载器"写进容量模型，
+   按 `metaspace ≈ 18MB × 累计提交次数` 预留，并在接近阈值时**明确拒绝新提交**（而不是等 OOM）。
+
+方向 1、2 属于"改动架构/引擎实现"，按协作规则必须先取得明确许可；方向 3 只是把已知成本显式化，
+不改变语义，可先做（但仍不解决"长期运行必然增长"）。
+
+**当前状态**：S1 仍为**未修复**。测试环境用 `DATAARK_LOOP_JM_METASPACE_MB=512` 顶住验收，
+这**不是**修复，G 门禁因此仍未通过。

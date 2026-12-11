@@ -98,6 +98,21 @@ public class ReconcileController {
         return ApiResponse.ok(reconcileService.diffs(jobId, kind, limit), traceId());
     }
 
+    /**
+     * 全表残留扫描（P4）：**不看分片边界**，找目标端有、源端没有的键。
+     *
+     * <p>为什么需要它：分片核对的 `extraKeys` 只覆盖各片谓词之内。收紧过滤条件或改过范围列之后，
+     * 边界外的残留行永远不会被发现——而它们正是"该删没删"的那批数据。
+     *
+     * <p>**只读**：不删任何数据；真要清理仍走既有 B29 两步确认（并受共享表护栏约束）。
+     */
+    @GetMapping("/reconciliations/{jobId}/residual-scan")
+    public ApiResponse<ExtraKeyScan> residualScan(
+            @PathVariable String jobId,
+            @RequestParam(defaultValue = "1000") int limit) {
+        return ApiResponse.ok(reconcileService.scanExtraKeysFullTable(jobId, limit), traceId());
+    }
+
     private String traceId() {
         return TraceIdFilter.currentTraceId();
     }
