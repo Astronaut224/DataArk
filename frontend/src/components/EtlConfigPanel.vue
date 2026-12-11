@@ -261,6 +261,17 @@ const statusText = computed(() => (result.value ? ETL_STATUS_TEXT[result.value.s
         :disabled="disabled"
         @update:model-value="patchFilter"
       />
+      <!-- GL6：过滤带来的"被过滤掉多少行 / 失败多少行"当前没有采集。
+           按 UI 规范（A8）必须写"未接入 + 原因"，不能留空让人以为一切正常。 -->
+      <el-alert
+        v-if="hasFilter"
+        type="info"
+        :closable="false"
+        show-icon
+        data-test="etl-filter-observability"
+        title="过滤行数与失败行数当前不可观测"
+        description="平台未接入 Flink 侧的行级计数指标：无法告诉你「今天被过滤掉多少行」「有多少行写失败」。请以 Doris 侧行数与核对结论为准；该限制已记录在上线门禁 GL6。"
+      />
       <el-alert
         v-if="hasPreviousFilter && hasFilter"
         type="warning"

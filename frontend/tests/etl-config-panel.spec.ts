@@ -269,4 +269,27 @@ describe('ETL 数据转换面板', () => {
     expect(block.text()).toContain('未估算')
     expect(block.text()).toContain('不代表没有影响')
   })
+
+  it('GL6：启用行过滤时必须明确写「不可观测」，不能留空让人以为正常', async () => {
+    const wrapper = mountPanel({
+      filter: {
+        expression: {
+          type: 'binary',
+          operator: 'GT',
+          left: { type: 'column', name: 'qty' },
+          right: { type: 'literal', kind: 'number', value: '0' },
+        },
+      },
+    })
+    const notice = wrapper.find('[data-test="etl-filter-observability"]')
+    expect(notice.exists()).toBe(true)
+    expect(notice.text()).toContain('不可观测')
+    // 必须给替代口径，而不是只抛一句"不支持"
+    expect(notice.text()).toContain('核对结论')
+  })
+
+  it('GL6：没有过滤条件时不显示该声明（避免噪音）', async () => {
+    const wrapper = mountPanel({ filter: undefined as never })
+    expect(wrapper.find('[data-test="etl-filter-observability"]').exists()).toBe(false)
+  })
 })
