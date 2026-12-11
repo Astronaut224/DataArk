@@ -170,7 +170,7 @@ bash deploy/scripts/loop-stack.sh up
 
 | 项 | 状态 |
 |---|---|
-| 期望值渲染：计算列参与核对（源库按同一份 AST 快照算） | **已实现**（`EtlBackfillRenderer.renderComputedTexts` + `ScanRequest.expressions` + `JdbcReconcileRowSource.buildSql`） |
+| 期望值渲染：计算列参与核对（源库按同一份 AST 快照算） | **已实现 + 真机验证**（`EtlBackfillRenderer.renderComputedTexts` + `ScanRequest.expressions` + `JdbcReconcileRowSource.buildSql`；`tests/etl-p4-reconcile/driver.py` 11/11） |
 | 源侧谓词并入 filter（`(分片) AND (filter)`，两侧加括号） | **已实现**（`ReconcileService.sourcePredicate`） |
 | 计算列允许比对、禁止用作组合键 | **已实现**（`create` 校验） |
 | 金样：非 ETL 任务核对 SQL 逐字符不变 | **已测**（`JdbcReconcileRowSourceTest`） |
@@ -181,9 +181,12 @@ bash deploy/scripts/loop-stack.sh up
 | 归属范围护栏（共享表删除默认禁止） | 未做 |
 | 软删除独立口径 | **本期不实现**（平台无软删除概念，见设计 §2.6） |
 
-**P4 下一步**：按上表顺序补"规则版本/checksum → 行数计 filter → settle → 残留扫描/归属"，
-每项都要有单测；真机验证新建 `tests/etl-p4-reconcile/`（造 ETL 任务 → 核对 0 差异 →
-故意改坏目标端一行 → 必须被发现）。
+**P4 真机证据（2026-12-11）**：`PYTHONUTF8=1 python3 tests/etl-p4-reconcile/driver.py`
+→ 11/11 通过：计算列参与核对 0 差异（含"只比计算列"）、把目标端某行 `c_amount` 改坏后
+判 `DIFF_FOUND` 且样本定位到 `c_amount`、按原规则修回后重新判 `SUCCEEDED`。
+
+**P4 下一步**：规则版本/checksum（报告可见）→ settle 窗口 → 全表残留扫描/归属范围护栏，
+每项都要有单测 + 真机证据。
 
 ## 8. 下一步任务（可直接执行）
 
