@@ -105,6 +105,31 @@ export interface EtlTrial {
 export type EtlValidateStatus = 'PASSED' | 'FAILED' | 'L4_UNAVAILABLE' | 'UNVERIFIED'
 
 /** 校验响应。 */
+/**
+ * 影响预览结果（P5）。
+ *
+ * 数字全部来自服务端两侧 COUNT：前端不做估算，也不把"估不出来"显示成 0。
+ */
+export interface EtlImpactResult {
+  /** 源表总行数；-1 = 未能估算 */
+  sourceRows: number
+  /** 满足过滤条件的行数（无过滤时等于 sourceRows） */
+  matchedRows: number
+  /** 会被过滤掉的行数（-1 = 未估算） */
+  filteredOutRows: number
+  /** 目标表当前行数 */
+  sinkRows: number
+  /** 收紧后预计删除的目标行数（≤0 表示不会删） */
+  estimatedDeleted: number
+  /** NONE / WARN / DANGER / UNKNOWN */
+  risk: 'NONE' | 'WARN' | 'DANGER' | 'UNKNOWN'
+  /** 人话结论（服务端生成，前端直接展示） */
+  message: string
+  /** false 表示计数没跑成：此时所有数字都不可信 */
+  estimated: boolean
+  filterText?: string | null
+}
+
 export interface EtlValidateResult {
   status: EtlValidateStatus
   stages: EtlStage[]

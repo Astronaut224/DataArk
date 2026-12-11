@@ -10,6 +10,7 @@ import com.dataark.server.task.etl.dto.EtlValidateResponse;
 import jakarta.validation.Valid;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -30,10 +31,16 @@ public class EtlController {
 
     private final EtlGate gate;
     private final EtlValidateService validateService;
+    private final EtlImpactService impactService;
+    private final com.dataark.server.task.TaskService taskService;
 
-    public EtlController(EtlGate gate, EtlValidateService validateService) {
+    public EtlController(EtlGate gate, EtlValidateService validateService,
+                         EtlImpactService impactService,
+                         com.dataark.server.task.TaskService taskService) {
         this.gate = gate;
         this.validateService = validateService;
+        this.impactService = impactService;
+        this.taskService = taskService;
     }
 
     /**
@@ -70,6 +77,37 @@ public class EtlController {
         gate.requireEnabled();
         EtlValidateResponse response = validateService.validate(request);
         return ApiResponse.ok(response, TraceIdFilter.currentTraceId());
+    }
+
+    /**
+     * 影响预览（P5）：保存**之前**告诉用户这条规则会把目标端改成什么样。
+     *
+     * <p>为什么必须有：行过滤是「当前状态型」语义——把 {@code qty > 0} 改成 {@code qty > 100}
+     * 在界面上只是改个数字，实际动作是**删除目标端大量既有行**且不可回滚。
+     *
+     * <p>只读：对源库/目标库各执行 COUNT，不改任何配置、不落库。
+     */
+    @PostMapping("/tasks/{taskId}/impact-preview")
+    public ApiResponse<EtlImpactService.ImpactView> impactPreview(
+            @PathVariable String taskId,
+            @Valid @RequestBody ImpactPreviewRequest request) {
+        gate.requireEnabled();
+        com.dataark.server.task.spec.TaskSpecDocument document = taskService.currentDocument(taskId);
+        return ApiResponse.ok(
+                impactService.preview(taskId, request.tableName(), request.etl(), document),
+                TraceIdFilter.currentTraceId());
+    }
+
+    /**
+     * 影响预览请求。
+     *
+     * @param tableName 表名（裸名或 {@code db.table}，与任务配置里的源表匹配）
+     * @param etl       草稿配置；传 null 表示"这次要关掉 ETL"
+     */
+    public record ImpactPreviewRequest(
+            @jakarta.validation.constraints.NotBlank(message = "必须指定表")
+            String tableName,
+            com.dataark.server.task.spec.EtlTableConfig etl) {
     }
 
     /** 能力清单响应。 */

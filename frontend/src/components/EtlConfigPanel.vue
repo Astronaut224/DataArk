@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import type { EtlCapabilities, EtlTableConfig, EtlValidateResult, ExpressionNode } from '@/types/etl'
 import { ETL_STATUS_TEXT } from '@/types/etl'
-import { validateEtl } from '@/api/etl'
+import { previewEtlImpact, validateEtl } from '@/api/etl'
 import ExpressionBuilder from './ExpressionBuilder.vue'
 
 /**
@@ -24,12 +24,20 @@ const props = defineProps<{
   capabilities: EtlCapabilities | null
   /** 该表在上一版本里是否已有过滤条件（用于"改过滤"的风险提示）。 */
   hasPreviousFilter?: boolean
+  /**
+   * 已有任务 id（新建时没有）。影响预览要在两侧库上 COUNT，必须先有已保存的任务；
+   * 新建任务时不显示该入口——此时还不存在"会被影响的目标数据"。
+   */
+  taskId?: string
   disabled?: boolean
 }>()
 
 const emit = defineEmits<{ 'update:modelValue': [EtlTableConfig] }>()
 
 const validating = ref(false)
+const impact = ref<import('@/types/etl').EtlImpactResult | null>(null)
+const impactLoading = ref(false)
+const impactError = ref('')
 const result = ref<EtlValidateResult | null>(null)
 const errorMessage = ref('')
 
@@ -104,6 +112,23 @@ function payload(sampleTrial: boolean) {
     expressionAstVersion: props.modelValue.expressionAstVersion,
     sampleTrial,
     sampleLimit: sampleRows.value,
+  }
+}
+
+/** 影响预览：服务端在源库/目标库各算一次 COUNT，前端只负责展示。 */
+async function runImpactPreview() {
+  if (!props.taskId || props.disabled) return
+  impactLoading.value = true
+  impactError.value = ''
+  try {
+    impact.value = await previewEtlImpact(props.taskId, props.sourceTable, props.modelValue)
+  } catch (error) {
+    // 失败必须显式说"没估算出来"，不能留一个看起来正常的空结果
+    impact.value = null
+    const candidate = error as { message?: string }
+    impactError.value = candidate?.message ?? '影响预览失败'
+  } finally {
+    impactLoading.value = false
   }
 }
 
@@ -259,12 +284,53 @@ const statusText = computed(() => (result.value ? ETL_STATUS_TEXT[result.value.s
       >
         样本试算
       </el-button>
+      <el-button
+        v-if="taskId"
+        size="small"
+        :loading="impactLoading"
+        :disabled="disabled"
+        data-test="etl-impact-preview"
+        @click="runImpactPreview"
+      >
+        影响预览
+      </el-button>
       <span class="etl-panel__status">
         <el-tag :type="statusType" effect="plain" size="small">{{ statusText }}</el-tag>
       </span>
     </div>
 
     <el-alert v-if="errorMessage" type="error" :closable="false" show-icon :title="errorMessage" />
+    <el-alert
+      v-if="impactError"
+      type="error"
+      :closable="false"
+      show-icon
+      data-test="etl-impact-error"
+      title="影响预览失败"
+      :description="impactError + '（未估算影响，不代表没有影响）'"
+    />
+
+    <!-- 影响预览：数字全部来自服务端两侧 COUNT，前端不加工 -->
+    <div v-if="impact" class="etl-panel__impact" data-test="etl-impact-result">
+      <div class="etl-panel__head">
+        <p class="etl-panel__title">影响预览</p>
+        <el-tag
+          :type="impact.risk === 'DANGER' ? 'danger' : impact.risk === 'WARN' ? 'warning' : 'info'"
+          size="small"
+          effect="plain"
+          data-test="etl-impact-risk"
+        >
+          {{ impact.risk === 'DANGER' ? '会删除数据' : impact.risk === 'WARN' ? '会少同步' : impact.risk === 'UNKNOWN' ? '未估算' : '无影响' }}
+        </el-tag>
+      </div>
+      <div class="etl-panel__impact-row">
+        <span>源表总行数 <b class="da-num">{{ impact.sourceRows >= 0 ? impact.sourceRows : '未估算' }}</b></span>
+        <span>满足过滤 <b class="da-num">{{ impact.matchedRows >= 0 ? impact.matchedRows : '未估算' }}</b></span>
+        <span>目标现有 <b class="da-num">{{ impact.sinkRows >= 0 ? impact.sinkRows : '未估算' }}</b></span>
+        <span>预计删除 <b class="da-num">{{ impact.estimated ? impact.estimatedDeleted : '未估算' }}</b></span>
+      </div>
+      <p class="etl-panel__hint" data-test="etl-impact-message">{{ impact.message }}</p>
+    </div>
 
     <template v-if="result">
       <div class="etl-panel__stages">
@@ -484,5 +550,25 @@ const statusText = computed(() => (result.value ? ETL_STATUS_TEXT[result.value.s
 
 .etl-panel__warn {
   margin: 0;
+}
+
+.etl-panel__impact {
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  padding: 10px 12px;
+  background: var(--da-surface-2);
+}
+
+.etl-panel__impact-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--da-text-secondary);
+  margin: 6px 0;
+}
+
+.etl-panel__impact-row .da-num {
+  color: var(--da-text-primary);
 }
 </style>

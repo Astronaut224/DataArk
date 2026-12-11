@@ -122,6 +122,60 @@ paths:
         '403':
           description: ETL 未启用（ETL_DISABLED）
 
+  /v1/etl/tasks/{taskId}/impact-preview:
+    post:
+      tags: [etl]
+      operationId: etlImpactPreview
+      summary: 影响预览（保存前看这条规则会怎么改目标端）
+      description: |
+        在**源库与目标库各执行一次只读 COUNT**，回答"保存这条规则会删多少行"。
+
+        为什么必须有：行过滤是「当前状态型」语义（ADR-0042），把 `qty > 0` 改成 `qty > 100`
+        在界面上只是改个数字，实际动作是**删除目标端既有行且不可回滚**。
+
+        计数失败（超时/无权限）时 `estimated=false` 且 `risk=UNKNOWN`：
+        **不得**把"估不出来"显示成"没有影响"。
+
+        受服务端开关 `dataark.etl.enabled` 控制：关闭时 403 + ETL_DISABLED。
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tableName]
+              properties:
+                tableName: { type: string, description: '裸表名或 db.table' }
+                etl:
+                  type: object
+                  description: '草稿 ETL 配置；传 null 表示这次要关掉 ETL'
+      responses:
+        '200':
+          description: 影响预览
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      sourceRows: { type: integer, description: '源表总行数；-1 = 未估算' }
+                      matchedRows: { type: integer, description: '满足过滤条件的行数' }
+                      filteredOutRows: { type: integer, description: '会被过滤掉的行数' }
+                      sinkRows: { type: integer, description: '目标表当前行数' }
+                      estimatedDeleted: { type: integer, description: '预计会被删除的目标行数' }
+                      risk: { type: string, enum: [NONE, WARN, DANGER, UNKNOWN] }
+                      message: { type: string, description: '人话结论，前端直接展示' }
+                      estimated: { type: boolean, description: 'false = 计数没跑成，数字不可信' }
+                      filterText: { type: string, nullable: true }
   /v1/etl/validate:
     post:
       tags: [etl]

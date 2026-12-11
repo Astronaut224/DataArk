@@ -968,6 +968,7 @@ const columnCount = computed(() =>
                   :columns="table.columns.map((column) => column.sourceColumn)"
                   :capabilities="etlCapabilities"
                   :has-previous-filter="Boolean(previousEtlFilter(table.sourceTable))"
+                  :task-id="task?.id"
                   @update:model-value="patchEtl(table, $event)"
                 />
               </div>

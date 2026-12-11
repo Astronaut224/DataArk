@@ -16,11 +16,13 @@ import type { EtlCapabilities, EtlTableConfig, EtlValidateResult } from '@/types
  */
 vi.mock('@/api/etl', () => ({
   validateEtl: vi.fn(),
+  previewEtlImpact: vi.fn(),
   getEtlCapabilities: vi.fn(),
   isEtlDisabled: vi.fn(() => false),
 }))
 
 const validateMock = vi.mocked(etlApi.validateEtl)
+const impactMock = vi.mocked(etlApi.previewEtlImpact)
 
 const capabilities: EtlCapabilities = {
   enabled: true,
@@ -64,6 +66,7 @@ function mountPanel(overrides: Partial<EtlTableConfig> = {}) {
       sinkTable: 'db.orders',
       columns: ['amount', 'qty', 's1'],
       capabilities,
+      taskId: 'task_1',
     },
     global: { plugins: [ElementPlus] },
   })
@@ -212,5 +215,58 @@ describe('ETL 数据转换面板', () => {
 
     expect(wrapper.text()).toContain('不会自动清理')
     expect(wrapper.text()).toContain('不会自动 TRUNCATE')
+  })
+
+  it('P5 影响预览：收紧过滤会删目标行时必须显示 DANGER 与具体条数', async () => {
+    impactMock.mockResolvedValue({
+      sourceRows: 1000,
+      matchedRows: 200,
+      filteredOutRows: 800,
+      sinkRows: 900,
+      estimatedDeleted: 700,
+      risk: 'DANGER',
+      message: '按新规则，目标端预计会被删除 700 行（目标现有 900 行，满足过滤条件的只有 200 行）。',
+      estimated: true,
+      filterText: '(`qty` > 100)',
+    })
+
+    const wrapper = mountPanel()
+    await wrapper.find('[data-test="etl-impact-preview"]').trigger('click')
+    await flushPromises()
+
+    const block = wrapper.find('[data-test="etl-impact-result"]')
+    expect(block.exists()).toBe(true)
+    // 风险必须说人话，不能只给 DANGER 这种枚举
+    expect(wrapper.find('[data-test="etl-impact-risk"]').text()).toContain('会删除数据')
+    // 关键数字必须露出来：用户才知道"保存"意味着删多少行
+    const text = block.text()
+    expect(text).toContain('1000')
+    expect(text).toContain('200')
+    expect(text).toContain('900')
+    expect(text).toContain('700')
+    expect(text).toContain('预计会被删除 700 行')
+  })
+
+  it('P5 影响预览：估不出来时必须说「未估算」，不能显示成没有影响', async () => {
+    impactMock.mockResolvedValue({
+      sourceRows: -1,
+      matchedRows: -1,
+      filteredOutRows: -1,
+      sinkRows: -1,
+      estimatedDeleted: -1,
+      risk: 'UNKNOWN',
+      message: '未能完成计数（超时或无权限），影响未估算；这不代表没有影响',
+      estimated: false,
+      filterText: null,
+    })
+
+    const wrapper = mountPanel()
+    await wrapper.find('[data-test="etl-impact-preview"]').trigger('click')
+    await flushPromises()
+
+    const block = wrapper.find('[data-test="etl-impact-result"]')
+    expect(wrapper.find('[data-test="etl-impact-risk"]').text()).toContain('未估算')
+    expect(block.text()).toContain('未估算')
+    expect(block.text()).toContain('不代表没有影响')
   })
 })

@@ -1,7 +1,13 @@
 import { http } from './http'
 import { unwrap } from './envelope'
 import type { ApiEnvelope } from '@/types/api'
-import type { EtlCapabilities, EtlValidatePayload, EtlValidateResult } from '@/types/etl'
+import type {
+  EtlCapabilities,
+  EtlImpactResult,
+  EtlTableConfig,
+  EtlValidatePayload,
+  EtlValidateResult,
+} from '@/types/etl'
 
 const BASE = '/v1/etl'
 
@@ -26,6 +32,26 @@ export function getEtlCapabilities(): Promise<EtlCapabilities> {
  */
 export function validateEtl(payload: EtlValidatePayload): Promise<EtlValidateResult> {
   return unwrap(http.post<ApiEnvelope<EtlValidateResult>>(`${BASE}/validate`, payload, { timeout: 20000 }))
+}
+
+/**
+ * 影响预览（P5）：保存**之前**看这条规则会把目标端改成什么样。
+ *
+ * 为什么必须调服务端：行过滤是「当前状态型」语义，收紧条件会**删除**目标端既有行。
+ * 前端算不出"会删多少行"（要在两侧库上 COUNT），所以这里的数字全部来自服务端，前端不再加工。
+ */
+export function previewEtlImpact(
+  taskId: string,
+  tableName: string,
+  etl: EtlTableConfig | null,
+): Promise<EtlImpactResult> {
+  return unwrap(
+    http.post<ApiEnvelope<EtlImpactResult>>(
+      `/v1/etl/tasks/${taskId}/impact-preview`,
+      { tableName, etl },
+      { timeout: 20000 },
+    ),
+  )
 }
 
 /** 判断是否为"能力未启用"的 403（用于隐藏入口，而不是报错）。 */
