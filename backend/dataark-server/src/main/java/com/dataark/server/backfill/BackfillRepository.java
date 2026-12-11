@@ -269,6 +269,38 @@ public class BackfillRepository {
                 Instant.now().toString(), jobId);
     }
 
+    /**
+     * 启动收敛：把「进程死亡时正在跑」的分片标记为失败（保持可重试）。
+     *
+     * <p>为什么标 FAILED 而不是删掉：{@code resetFailedShards} 只认 FAILED——
+     * 标成 FAILED 之后 {@code retry-failed} 才能接手（会把 attempts 清零后重跑）。
+     *
+     * <p>为什么安全：补数的每批 Stream Load 用固定 label，重跑同一批不会写重（label 幂等已实测）。
+     */
+    public int markInterruptedShards(String jobId, String reason) {
+        return jdbcTemplate.update(
+                """
+                UPDATE sync_backfill_shard
+                   SET status = 'FAILED', last_error = ?, ended_at = ?, updated_at = ?
+                 WHERE job_id = ? AND status = 'RUNNING'
+                """,
+                reason, Instant.now().toString(), Instant.now().toString(), jobId);
+    }
+
+    /** 启动收敛：所有「未结束」的补数作业 id（PLANNED / RUNNING）。 */
+    public List<String> findUnfinishedJobIds() {
+        return jdbcTemplate.queryForList(
+                "SELECT id FROM sync_backfill_job WHERE status IN ('PLANNED', 'RUNNING')",
+                String.class);
+    }
+
+    /** 启动收敛：作业级状态 + 说明（不覆盖 notes）。 */
+    public void markJobInterrupted(String jobId, BackfillStatus status, String message) {
+        jdbcTemplate.update(
+                "UPDATE sync_backfill_job SET status = ?, message = ?, updated_at = ? WHERE id = ?",
+                status.name(), message, Instant.now().toString(), jobId);
+    }
+
     /** 取消时把未执行的分片标记为 SKIPPED。 */
     public int skipPendingShards(String jobId) {
         return jdbcTemplate.update(

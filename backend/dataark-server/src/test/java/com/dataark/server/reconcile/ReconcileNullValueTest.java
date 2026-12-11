@@ -48,8 +48,10 @@ class ReconcileNullValueTest {
 
         assertThatCode(() -> JdbcReconcileRowSource.toRow(values.subList(0, 1), values))
                 .doesNotThrowAnyException();
+        // 2026-12-11 改为 \N 标记：原来用 "<null>" 会与**字面量字符串** "<null>" 撞车
+        // （那样两个不同的键会被当成同一个键，核对会静默漏报）。
         assertThat(JdbcReconcileRowSource.toRow(values.subList(0, 1), values).keyText())
-                .isEqualTo("1=<null>");
+                .isEqualTo("1=\\N");
     }
 
     @Test
