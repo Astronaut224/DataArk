@@ -37,8 +37,8 @@ def start_realtime(task_id: str) -> dict:
     return run
 
 
-def reconcile_round(task_id: str, compared: list[str], desc: str) -> dict:
-    """建一条核对作业并跑到终态，返回作业视图。"""
+def reconcile_create(task_id: str, compared: list[str], allow_while_writing: bool | None = None):
+    """建核对作业（不启动）。返回 (status, payload)，让调用方自己断言状态码。"""
     body = {
         "tableName": "p3_orders",
         "keyColumns": ["id"],
@@ -47,7 +47,16 @@ def reconcile_round(task_id: str, compared: list[str], desc: str) -> dict:
         "sampleLimit": 200,
         "shards": 1,
     }
-    status, created = p3.api("POST", f"/api/v1/tasks/{task_id}/reconciliations", body, expect=201)
+    if allow_while_writing is not None:
+        body["allowWhileWriting"] = allow_while_writing
+    return p3.api("POST", f"/api/v1/tasks/{task_id}/reconciliations", body)
+
+
+def reconcile_round(task_id: str, compared: list[str], desc: str) -> dict:
+    """建一条核对作业并跑到终态，返回作业视图。"""
+    status, created = reconcile_create(task_id, compared, allow_while_writing=True)
+    if status != 201:
+        raise RuntimeError(f"{desc}：创建核对失败 {status} {created}")
     job_id = created["data"]["id"]
     p3.api("POST", f"/api/v1/reconciliations/{job_id}/start", None, expect=200)
 
@@ -125,6 +134,17 @@ def main() -> int:
     # 2) 只比计算列（证明它真的被单独纳入，而不是"因为比了别的列才碰巧一致"）
     view2 = reconcile_round(task_id, ["id", *computed], "只比计算列")
     p3.check("只比计算列（含键）时仍一致", view2["status"], "SUCCEEDED")
+
+    # 2.5) settle：实时**正在写入**时，默认必须拒绝核对（R-6）
+    status, payload = reconcile_create(task_id, ["id", *computed])
+    p3.check("实时运行中默认拒绝核对（409）", status, 409)
+    p3.check("拒绝文案给出 allowWhileWriting 这条路",
+             "allowWhileWriting" in payload.get("message", ""), True)
+
+    status, created_w = reconcile_create(task_id, ["id", *computed], allow_while_writing=True)
+    p3.check("显式确认后允许核对（201）", status, 201)
+    p3.check("结论首行留痕：存在写入活动",
+             "存在写入活动" in (created_w["data"].get("message") or ""), True)
 
     # 3) 把目标端某一行的 c_amount 改坏 → 必须被发现，且定位到 c_amount
     corrupt_computed_value(11)

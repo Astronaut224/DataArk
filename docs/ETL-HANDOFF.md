@@ -182,8 +182,9 @@ bash deploy/scripts/loop-stack.sh up
 | 软删除独立口径 | **本期不实现**（平台无软删除概念，见设计 §2.6） |
 
 **P4 真机证据（2026-12-11）**：`PYTHONUTF8=1 python3 tests/etl-p4-reconcile/driver.py`
-→ 11/11 通过：计算列参与核对 0 差异（含"只比计算列"）、把目标端某行 `c_amount` 改坏后
-判 `DIFF_FOUND` 且样本定位到 `c_amount`、按原规则修回后重新判 `SUCCEEDED`。
+→ **15/15 通过**：计算列参与核对 0 差异（含"只比计算列"）、实时运行中默认为 409 且提示
+`allowWhileWriting`、确认后 201 且结论留痕、把目标端某行 `c_amount` 改坏后判 `DIFF_FOUND`
+且样本定位到 `c_amount`、按原规则修回后重新判 `SUCCEEDED`。
 
 **P4 下一步**：settle 窗口（需要可证伪的写入活动信号 + 迁移）→ 全表残留扫描 → 归属范围护栏，
 每项都要有单测 + 真机证据。
