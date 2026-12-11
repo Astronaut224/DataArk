@@ -177,6 +177,10 @@ class Cluster:
                "-e", f"DATAARK_ENGINE_CLIENT_OPTIONS=-Drest.address={self.jm},"
                      f"-Djobmanager.rpc.address={self.jm}",
                "-e", "DATAARK_ENGINE_JARS=/opt/flink-cdc/lib/mysql-connector-j-8.4.0.jar",
+               # 停止/重启要从 savepoint 恢复：目录必须可写且与 JM 共享（真机踩到：
+               # 不挂这个目录，stop 会一直等不到 STOPPED）
+               "-e", "DATAARK_ENGINE_SAVEPOINT_DIRECTORY=file:///tmp/savepoints",
+               "-v", f"{os.path.join(STATE, 'savepoints')}:/tmp/savepoints",
                "-e", "DATAARK_ENGINE_MIN_FREE_MEMORY_MB=0",
                "-e", "DATAARK_ETL_ENABLED=true",
                IMAGE)

@@ -2,6 +2,8 @@
 
 - 日期：2026-12-11
 - 结论：**不具备生产发布条件**（10/14 通过、1 部分、2 未通过、2 不适用）
+- 本轮决策落地情况：S1 方向已定（A 的 POC 已做，见 [ADR-0062](ADR/ADR-0062-s1-per-job-jm.md)）；
+  GL5 已定位机制并实现部分修复，**验收未全通过，护栏保留**；GL10/GL14 继续暂缓
 - 生产开关：`dataark.etl.enabled` **必须保持 false**
 - 明细台账：[ETL-G-GATE](ETL-G-GATE.md)；S1 专项：[S1-METASPACE-ANALYSIS](S1-METASPACE-ANALYSIS.md)
 
@@ -60,12 +62,24 @@
 **已排除的五条便宜方案**：`parent-first`、升级 Flink（无修复证据）、驱动 jar 进 lib、
 等 TTL 自动回收、缩短 `blob.service.cleanup.interval`。
 
-**剩余选择**：
+**剩余选择（已按决策推进）**：
 
 | 方案 | 效果 | 代价 | 状态 |
 |---|---|---|---|
-| **A. 每作业独立 JM**（应用模式） | **能根治**（进程退出即回收） | 架构变更：部署形态、资源核算、运维习惯 | **需授权** |
-| **C. 容量模型 + 拒绝新提交** | 不根治，但避免"新提交把在跑的任务一起 OOM 掉" | 累计约 40 次作业后需重启 JM | **已实现并真机验证** |
+| **A. 每作业独立 JM** | **能根治**：POC 实测 3 套新集群基线极差 **0.1 MiB**（不累积） | 每作业约 500 MB JM + 运维编排 | **POC 已完成**，见 [ADR-0062](ADR/ADR-0062-s1-per-job-jm.md) |
+| **C. 容量模型 + 拒绝新提交** | 不根治，但避免"新提交把在跑的任务一起 OOM 掉" | 累计约 40 次作业后需重启 JM | **已实现并真机验证，长期保留** |
+
+**POC 关键数据**（`tests/etl-s1-metaspace/poc-perjob-jm.py`）：
+
+| 作业 | 集群就绪 | 提交→RUNNING | 销毁 | 基线 Metaspace | JM RSS |
+|---|---|---|---|---|---|
+| 1 | 9.5s | 9.5s | 0.6s | 43.8 | 526M |
+| 2 | 9.2s | 8.4s | 0.6s | 43.8 | 527M |
+| 3 | 9.4s | 8.5s | 0.5s | 43.7 | 530M |
+
+场景验证：TM kill 后恢复 RUNNING（通过）、取消后重建基线回到 43.6 MiB（通过）、
+stop+savepoint 正常生成保存点（通过，单独复现）、并发 2 套集群互不影响（通过）。
+**HA 未验证**（standalone HA 需 ZK，本栈没有）。
 
 **当前生产建议（在 A 与 C 之间取 C）**：设 `dataark.engine.min-jm-metaspace-headroom-mb`，
 例如 JM 上限 640 MiB 时设 **200 MiB**（约 15 次作业余量），并纳入值班巡检"JM Metaspace 使用率"。
@@ -75,7 +89,19 @@
 **已验证**：`partial_columns=true` 时源端 DELETE **不传播**（全列任务开该开关同样如此，A/B 已验）。
 平台现已**默认拒绝**该组合，除非显式传 `partialColumnDeleteAccepted=true`。
 
-**修复可行性已探明**（`tests/etl-g-gate/gl5-delete-channel.py`）：
+**本轮已定位机制并实现部分修复**（详见 [ETL-G-GATE](ETL-G-GATE.md) 的 GL5 节）：
+
+1. `columns` 是 Stream Load **白名单**，删除标记 `__DORIS_DELETE_SIGN__` 不在其中就被丢弃
+   ⇒ "删"退化成"什么都没做"（这就是静默错误的机制）；
+2. Doris **禁止**声明 `__DORIS_*` 列，但唯一键表自带隐藏删除标记列 ⇒ **不需要 DDL**；
+3. **sequence 表第二层约束**：删除行 sequence 值为空时 Doris 返回 `Success` 但**不删**。
+
+已实现：白名单追加删除标记 + 下发 `sink.ignore.update-before=false` + 3 个单测。
+**验证分两半**：参考场景 `gl5` **7/7 通过**（④ 删除生效、⑤ 不复活，非空断言）；
+自建组合场景**仍失败**，两表 DDL 一致、差异只剩映射列集合，**未定位**。
+⇒ **GL5 不判定通过，默认拒绝护栏保持不变**。
+
+**通道可行性**（`tests/etl-g-gate/gl5-delete-channel.py`）：
 
 | 通道 | 实测 |
 |---|---|
