@@ -86,3 +86,9 @@ nohup.out
 
 # 构建「带 CDC 引擎」镜像时的临时上下文（CDC 发行版拷贝，约 84MB）
 /.engine/
+
+# P1 真机验证的渲染产物（由 run.sh / RenderRunner 生成，不入库）
+tests/etl-p1-engine/rendered.txt
+
+# P2 真机验证的渲染产物（由 run.sh / EtlRunner 生成，不入库）
+tests/etl-p2-engine/rendered.txt

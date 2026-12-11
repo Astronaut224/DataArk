@@ -80,11 +80,20 @@ public final class FlinkCdcYamlGenerator {
             yaml.append("    sink-table: ").append(quote(route.sinkTable())).append('\n');
         }
 
-        if (!spec.transforms().isEmpty()) {
+        List<TableTransform> transforms = TransformRenderer.effective(spec.transforms());
+        if (!transforms.isEmpty()) {
             yaml.append("transform:\n");
-            for (TableTransform transform : spec.transforms()) {
+            for (TableTransform transform : transforms) {
                 yaml.append("  - source-table: ").append(quote(transform.sourceTable())).append('\n');
-                yaml.append("    projection: ").append(quote(projection(transform))).append('\n');
+                String projection = TransformRenderer.projection(transform);
+                if (!projection.isEmpty()) {
+                    yaml.append("    projection: ").append(quote(projection)).append('\n');
+                }
+                // 只输出 CDC 3.7 原生属性：filter 与 projection 同级，键名固定
+                String filter = TransformRenderer.filter(transform);
+                if (filter != null) {
+                    yaml.append("    filter: ").append(quote(filter)).append('\n');
+                }
             }
         }
         return yaml.toString();
@@ -112,19 +121,14 @@ public final class FlinkCdcYamlGenerator {
         return derived;
     }
 
-    /** {@code id, order_no AS order_code, amount}：未改名的列不带 AS。 */
+    /**
+     * {@code id, order_no AS order_code, amount}：未改名的列不带 AS。
+     *
+     * <p>P2 起计算列也在这里拼装，实际逻辑已移到 {@link TransformRenderer}；
+     * 本方法保留为兼容入口（既有测试与调用方无需改动）。
+     */
     public static String projection(TableTransform transform) {
-        StringBuilder projection = new StringBuilder();
-        for (ColumnProjection column : transform.columns()) {
-            if (!projection.isEmpty()) {
-                projection.append(", ");
-            }
-            projection.append(column.sourceColumn());
-            if (column.renamed()) {
-                projection.append(" AS ").append(column.sinkColumn());
-            }
-        }
-        return projection.toString();
+        return TransformRenderer.projection(transform);
     }
 
     /** 双引号包裹并转义，避免密码/名称中的引号、反斜杠破坏 YAML 结构。 */

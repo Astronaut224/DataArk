@@ -212,13 +212,16 @@ public final class TaskSpecValidator {
                     && !spec.source().tables().contains(transform.sourceTable())) {
                 problems.add("transform.source-table 不在 source.tables 中：" + transform.sourceTable());
             }
-            if (transform.columns() == null || transform.columns().isEmpty()) {
+            // P2：允许"只做过滤、不改列"的表（columns 为空但 filter 存在）
+            boolean onlyFilter = (transform.columns() == null || transform.columns().isEmpty())
+                    && transform.filter() != null;
+            if ((transform.columns() == null || transform.columns().isEmpty()) && !onlyFilter) {
                 problems.add("transform 的列映射不能为空：" + transform.sourceTable());
                 continue;
             }
             Set<String> sourceColumns = new HashSet<>();
             Set<String> sinkColumns = new HashSet<>();
-            for (ColumnProjection column : transform.columns()) {
+            for (ColumnProjection column : transform.columns() == null ? List.<ColumnProjection>of() : transform.columns()) {
                 if (column == null || column.sourceColumn() == null
                         || !IDENTIFIER.matcher(column.sourceColumn()).matches()) {
                     problems.add("列名不合法（" + transform.sourceTable() + "）："
@@ -235,6 +238,21 @@ public final class TaskSpecValidator {
                 if (!sinkColumns.add(column.sinkColumn())) {
                     problems.add("目标列重复（" + transform.sourceTable() + "）：" + column.sinkColumn());
                 }
+            }
+            // P2：计算列的目标列同样要过标识符白名单与重复校验（与字段映射共用命名空间）
+            for (ComputedColumn column : transform.computedColumns() == null
+                    ? List.<ComputedColumn>of() : transform.computedColumns()) {
+                if (column.sinkColumn() == null || !IDENTIFIER.matcher(column.sinkColumn()).matches()) {
+                    problems.add("计算列的目标列名不合法（" + transform.sourceTable() + "）：" + column.sinkColumn());
+                    continue;
+                }
+                if (!sinkColumns.add(column.sinkColumn())) {
+                    problems.add("目标列重复（字段映射与计算列不能同名列，"
+                            + transform.sourceTable() + "）：" + column.sinkColumn());
+                }
+            }
+            if (transform.filter() != null && transform.filter().isBlank()) {
+                problems.add("filter 不能为空白字符串（不需要过滤时请留空）：" + transform.sourceTable());
             }
         }
     }
