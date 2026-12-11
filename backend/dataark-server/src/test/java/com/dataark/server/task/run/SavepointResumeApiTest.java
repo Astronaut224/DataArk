@@ -5,11 +5,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.dataark.server.task.engine.CdcEngineClient;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -172,9 +175,15 @@ class SavepointResumeApiTest {
                 .path("data").path("id").asText();
     }
 
+    /** createTask 用到的数据源（"改配置"类用例需要原值回填）。 */
+    private String lastSourceId;
+    private String lastSinkId;
+
     private String createTask() throws Exception {
         String sourceId = datasource("mysql", "MYSQL", "demo");
         String sinkId = datasource("doris", "DORIS", "ods");
+        this.lastSourceId = sourceId;
+        this.lastSinkId = sinkId;
 
         Map<String, Object> table = new LinkedHashMap<>();
         table.put("sourceTable", "demo.orders");
@@ -220,5 +229,50 @@ class SavepointResumeApiTest {
                 .andReturn();
         return objectMapper.readTree(result.getResponse().getContentAsString())
                 .path("data").path("id").asText();
+    }
+
+    @Test
+    @DisplayName("§6.3.5 结构变更后禁止用旧保存点恢复（列映射变化 = 结构变更）")
+    void refusesResumeAfterStructuralChange() throws Exception {
+        String taskId = createTask();
+        // 先正常提交一次：产生一条 v1 的 run，恢复时的"上一版"就是它
+        mockMvc.perform(post("/api/v1/tasks/" + taskId + "/submit"))
+                .andExpect(status().isCreated());
+
+        // 改字段映射（删一列）→ 结构变更（v2）。不需要 ETL，因此不依赖 L4 桩。
+        JsonNode current = objectMapper.readTree(
+                mockMvc.perform(get("/api/v1/tasks/" + taskId)).andReturn()
+                        .getResponse().getContentAsString()).path("data");
+        Map<String, Object> table = new LinkedHashMap<>();
+        table.put("sourceTable", "demo.orders");
+        table.put("sinkTable", "ods.orders");
+        table.put("columns", List.of(Map.of("sourceColumn", "id", "sinkColumn", "id")));
+        Map<String, Object> update = new LinkedHashMap<>();
+        update.put("name", current.path("name").asText());
+        update.put("sourceDatasourceId", lastSourceId);
+        update.put("sinkDatasourceId", lastSinkId);
+        update.put("parallelism", 1);
+        update.put("serverId", current.path("serverId").asText());
+        update.put("sharedTableWriteAcknowledged", true);
+        update.put("tables", List.of(table));
+        MvcResult updated = mockMvc.perform(put("/api/v1/tasks/" + taskId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(update))).andReturn();
+        assertThat(updated.getResponse().getStatus())
+                .as("改配置失败就没法验证拦截：%s", updated.getResponse().getContentAsString())
+                .isEqualTo(200);
+
+        mockMvc.perform(post("/api/v1/tasks/" + taskId + "/resume")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "savepointPath", "file:///tmp/savepoints/sp-structural"))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("结构")))
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("新建作业")))
+                // 必须给出可执行的下一步，而不是只说"不能恢复"
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("不带 -s")));
     }
 }

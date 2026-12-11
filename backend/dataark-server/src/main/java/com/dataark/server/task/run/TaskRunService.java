@@ -445,6 +445,14 @@ public class TaskRunService {
         // 也可能是容器里另一个文件系统）。硬拦「本机路径不存在」会把合法部署挡在门外 ——
         // 比漏报更糟。所以把结论写进 run 消息，用户当场就知道这次恢复没有经过内容预检；
         // 而 scheme 写错、裸路径这类**永远是错**的输入，直接 400。
+        // §6.3.5 保存点兼容：**结构变更禁止直接 -s 恢复**（列增减/sequence/过滤开关）。
+        //
+        // 为什么必须拦：保存点里存的是算子状态（含列布局与序列语义）。结构变了再用旧保存点恢复，
+        // Flink 可能拒绝、也可能"恢复成功但按旧结构写新表"——后者是静默的数据错位，比启动失败更糟。
+        // 判据用"最近一次运行所用的版本 vs 当前版本"：恢复本来就是对刚停的那个任务做的，
+        // 若期间改过结构，就必须新建作业重新拉起。
+        assertStructureUnchangedForResume(taskId);
+
         String validated = SavepointPaths.requireValid(savepointPath);
         SavepointPaths.Preflight preflight = SavepointPaths.preflight(validated,
                 properties.flinkHome() == null || properties.flinkHome().isBlank()
@@ -452,6 +460,47 @@ public class TaskRunService {
         // 本机确认是有效保存点时不打扰用户；否则把预检结论带进消息（含"无法预检"）
         return launch(taskId, validated, "RESUME",
                 preflight.checked() && preflight.usable() ? null : preflight.detail());
+    }
+
+    /**
+     * 恢复前的结构兼容校验（§6.3.5）。
+     *
+     * <p>只拦"结构级"变更（列增减 / sequence / 过滤开关 / 表移除），
+     * 字面量或函数参数这类**同结构**的规则调整允许恢复（但会提示"恢复后按新规则生效"）。
+     */
+    private void assertStructureUnchangedForResume(String taskId) {
+        var task = taskService.require(taskId);
+        var runs = runRepository.findByTask(taskId);
+        if (runs.isEmpty()) {
+            return; // 没有历史运行：无从判断，不拦（首次恢复本来就无法比较）
+        }
+        int previousVersion = runs.get(0).taskVersion();
+        int currentVersion = task.currentVersion();
+        if (previousVersion == currentVersion) {
+            return;
+        }
+        com.dataark.server.task.spec.TaskSpecDocument before;
+        com.dataark.server.task.spec.TaskSpecDocument after;
+        try {
+            before = taskService.documentOfVersion(taskId, previousVersion);
+            after = taskService.documentOfVersion(taskId, currentVersion);
+        } catch (RuntimeException e) {
+            throw ApiException.conflict("恢复前无法比较版本结构（v" + previousVersion + " vs v"
+                    + currentVersion + "）：" + e.getMessage() + "；为安全起见请新建作业重新拉起");
+        }
+        var diff = com.dataark.server.task.etl.EtlChangeClassifier.classify(
+                before, after, before.sequenceColumn(), after.sequenceColumn());
+        if (diff.structural()) {
+            throw ApiException.conflict("任务结构在保存点之后变更过（v" + previousVersion + " → v"
+                    + currentVersion + "），**不能用该保存点恢复**："
+                    + diff.changes().stream()
+                            .map(com.dataark.server.task.etl.EtlChangeClassifier.Change::detail)
+                            .reduce((left, right) -> left + "；" + right).orElse("结构变更")
+                    + "。请新建作业重新拉起（不带 -s）；若只是改了字面量/函数参数，"
+                    + "请先把结构改回去再恢复");
+        }
+        log.info("恢复前结构校验通过（仅规则参数变化）：task={} v{} → v{}：{}",
+                taskId, previousVersion, currentVersion, diff.summary());
     }
 
     /**

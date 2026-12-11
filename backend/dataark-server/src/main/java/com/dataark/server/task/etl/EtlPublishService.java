@@ -123,9 +123,12 @@ public class EtlPublishService {
                     + "（范围外仍是旧口径，这一点会在报告里标明）");
         }
 
-        // 重算类策略必须先做资源评估（§6.3.1：全量重算"执行前必须资源评估"）
+        // 资源评估：全量重算**必须**做（§6.3.1）；过滤条件变化时也做——
+        // 那是"会删掉多少个目标行"的唯一具体数字，比任何文字警告都管用。
+        boolean filterTouched = diff.changes().stream()
+                .anyMatch(change -> change.kind().startsWith("FILTER_"));
         String estimate = null;
-        if (strategy == EtlPublishRecord.Strategy.FULL_RECOMPUTE) {
+        if (strategy == EtlPublishRecord.Strategy.FULL_RECOMPUTE || filterTouched) {
             estimate = estimateOf(taskId, current);
         }
 
