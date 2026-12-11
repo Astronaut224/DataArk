@@ -55,6 +55,9 @@ class EtlLaunchGuardTest {
     private MockMvc mvc;
 
     @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+
+    @Autowired
     private ObjectMapper objectMapper;
 
     @MockitoBean
@@ -118,9 +121,19 @@ class EtlLaunchGuardTest {
 
     /** @return 任务 id；withFilter=true 时带行过滤 */
     private MvcResult createTask(String name, boolean withFilter, boolean acknowledge) throws Exception {
+        return createTask(name, withFilter, acknowledge, "ods.orders");
+    }
+
+    /**
+     * @param sinkTable 目标表。用例之间共享同一套 SQLite 数据，**同一张目标表上的任务会互相影响**
+     *                  （行过滤 × 共享目标表是硬拦），因此需要独立语义的用例要换一张表；
+     *                  metadataService 的桩与表名无关，换表不影响校验。
+     */
+    private MvcResult createTask(String name, boolean withFilter, boolean acknowledge,
+                                 String sinkTable) throws Exception {
         Map<String, Object> table = new LinkedHashMap<>();
         table.put("sourceTable", "demo.orders");
-        table.put("sinkTable", "ods.orders");
+        table.put("sinkTable", sinkTable);
         table.put("columns", List.of(Map.of("sourceColumn", "id", "sinkColumn", "id")));
         if (withFilter) {
             table.put("etl", Map.of("filter", Map.of("expression", filterExpression())));
@@ -140,7 +153,11 @@ class EtlLaunchGuardTest {
     }
 
     private String createOk(String name, boolean withFilter) throws Exception {
-        MvcResult result = createTask(name, withFilter, true);
+        return createOk(name, withFilter, "ods.orders");
+    }
+
+    private String createOk(String name, boolean withFilter, String sinkTable) throws Exception {
+        MvcResult result = createTask(name, withFilter, true, sinkTable);
         assertThat(result.getResponse().getStatus())
                 .as(result.getResponse().getContentAsString()).isEqualTo(201);
         return objectMapper.readTree(result.getResponse().getContentAsString()).path("data").path("id").asText();
@@ -168,5 +185,35 @@ class EtlLaunchGuardTest {
         mvc.perform(post("/api/v1/tasks/" + taskB + "/submit"))
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
                         .status().isCreated());
+    }
+
+    @Test
+    @DisplayName("GL12：开启 ETL 必须写进审计（谁开了、哪版规则、几列计算、有没有过滤）")
+    void enablingEtlIsAudited() throws Exception {
+        String name = "audit-etl-" + UUID.randomUUID();
+        String taskId = createOk(name, true, "ods.audit_orders");
+
+        String detail = jdbcTemplate.queryForObject(
+                "SELECT detail FROM sync_audit_log WHERE action = 'TASK_CREATE' AND object_id = ?"
+                        + " ORDER BY created_at DESC LIMIT 1",
+                String.class, taskId);
+
+        assertThat(detail)
+                .as("只记一个 TASK_CREATE 等于没有信息：事后无法回答'谁给这个任务开了 ETL'")
+                .contains("etl=true")
+                .contains("filter=true");
+    }
+
+    @Test
+    @DisplayName("GL12：未开 ETL 的任务审计里明确写 etl=false（不能靠'查不到'推断）")
+    void plainTaskAuditSaysEtlFalse() throws Exception {
+        String taskId = createOk("audit-plain-" + UUID.randomUUID(), false, "ods.audit_plain");
+
+        String detail = jdbcTemplate.queryForObject(
+                "SELECT detail FROM sync_audit_log WHERE action = 'TASK_CREATE' AND object_id = ?"
+                        + " ORDER BY created_at DESC LIMIT 1",
+                String.class, taskId);
+
+        assertThat(detail).contains("etl=false");
     }
 }

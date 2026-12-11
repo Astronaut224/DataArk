@@ -154,7 +154,8 @@ public class TaskService {
         // 与业务写入同一事务：回滚了就不该留下「已创建」的审计。
         auditLogRepository.record("TASK_CREATE", "task", id,
                 "name=" + task.name() + ",version=" + version.version()
-                        + sharedWriteAuditSuffix(validated.document(), id));
+                        + sharedWriteAuditSuffix(validated.document(), id)
+                        + etlAuditSuffix(validated.document()));
         return toView(task, version, validated.source(), validated.sink(),
                 conflictWarnings(validated.document(), id));
     }
@@ -191,7 +192,8 @@ public class TaskService {
         auditLogRepository.record("TASK_UPDATE", "task", id,
                 "name=" + updated.name() + ",version=" + nextVersion
                         + ",previous=" + existing.currentVersion()
-                        + sharedWriteAuditSuffix(validated.document(), id));
+                        + sharedWriteAuditSuffix(validated.document(), id)
+                        + etlAuditSuffix(validated.document()));
         return toView(updated, version, validated.source(), validated.sink());
     }
 
@@ -414,6 +416,33 @@ public class TaskService {
      * <p>为什么必须落审计：这是一个人为放行的风险决定，事后要能回答
      * 「谁在什么时候、认可了和哪个任务在哪张表的哪些列上互相覆盖」。
      */
+    /**
+     * ETL 相关的审计片段（GL12：「打开需要 ADMIN + 审计」）。
+     *
+     * <p>为什么必须记：ETL 会改变**写入语义**（计算列、行过滤会删目标行）。事后追查
+     * "谁在什么时候给这个任务开了 ETL、按哪一版规则、加了几列、有没有过滤条件"，
+     * 只能靠审计；只记一个 TASK_UPDATE 等于没有信息。
+     *
+     * <p>不记表达式正文：审计是长期留存，正文属于任务快照（版本可追），
+     * 这里只记足以定位的元信息。
+     */
+    private static String etlAuditSuffix(TaskSpecDocument document) {
+        if (document == null || !document.etlEnabled()) {
+            return ",etl=false";
+        }
+        int computed = 0;
+        boolean hasFilter = false;
+        for (TableRouteSpec route : document.routes()) {
+            if (route.etl() == null || route.etl().isEmpty()) {
+                continue;
+            }
+            computed += route.etl().computedColumns().size();
+            hasFilter = hasFilter || route.etl().filter() != null;
+        }
+        return ",etl=true,rules=" + document.etlRulesVersion()
+                + ",computedColumns=" + computed + ",filter=" + hasFilter;
+    }
+
     private String sharedWriteAuditSuffix(TaskSpecDocument document, String excludeTaskId) {
         if (!document.sharedTableWriteAcknowledged()) {
             return "";
