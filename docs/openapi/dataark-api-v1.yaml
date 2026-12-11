@@ -37,6 +37,8 @@ tags:
     description: 系统自检与运行信息
   - name: datasource
     description: 数据源登记与连接测试
+  - name: etl
+    description: 实时 ETL 校验与试算（受 dataark.etl.enabled 控制）
   - name: metadata
     description: 表与字段元数据只读读取
   - name: task
@@ -67,6 +69,181 @@ security:
   - bearerAuth: []
 
 paths:
+  /v1/etl/capabilities:
+    get:
+      tags: [etl]
+      operationId: etlCapabilities
+      summary: 实时 ETL 能力清单（函数白名单、类型、限制、禁止项）
+      description: |
+        函数白名单与限制的**唯一真源**，前端不得重复维护一套规则。
+
+        受服务端开关 `dataark.etl.enabled` 控制：关闭时返回 **403 + ETL_DISABLED**
+        （语义是"本环境未启用该能力"，不是参数错误）。
+      responses:
+        '200':
+          description: 能力清单
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      enabled: { type: boolean }
+                      functions:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            name: { type: string }
+                            arity: { type: integer }
+                            arguments:
+                              type: array
+                              items: { type: string }
+                      types:
+                        type: array
+                        items: { type: string }
+                      limits:
+                        type: object
+                        properties:
+                          decimalPrecision: { type: integer }
+                          roundScale: { type: integer }
+                          astVersion: { type: integer }
+                          sampleRows: { type: integer }
+                      forbidden:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            code: { type: string }
+                            text: { type: string }
+        '403':
+          description: ETL 未启用（ETL_DISABLED）
+
+  /v1/etl/validate:
+    post:
+      tags: [etl]
+      operationId: etlValidate
+      summary: 校验 + 可选样本试算（不落库）
+      description: |
+        三段式结论，**不可折叠**：
+        1. `static`：类型/白名单/禁止项（走 P1 ExpressionCompiler）；
+        2. `compile`：L4 用 Flink CDC 自己的编译器离线校验（**不提交 Flink 作业**）；
+        3. `trial`：可选真实样本试算（只读、限行、有审计，仅回显被引用的源列）。
+
+        `status` 四态：`PASSED` / `FAILED` / `L4_UNAVAILABLE` / `UNVERIFIED`。
+        **`L4_UNAVAILABLE` 不等于通过**，前端必须显示"未验证"。
+
+        受服务端开关 `dataark.etl.enabled` 控制：关闭时 403 + ETL_DISABLED。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sourceDatasourceId, sinkDatasourceId, sourceTable, sinkTable]
+              properties:
+                sourceDatasourceId: { type: string }
+                sinkDatasourceId: { type: string }
+                sourceTable: { type: string, description: 'db.table' }
+                sinkTable: { type: string, description: 'db.table' }
+                computedColumns:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      sinkColumn: { type: string }
+                      expression: { type: object, description: 'AST JSON（唯一真实来源）' }
+                      comment: { type: string }
+                filter:
+                  type: object
+                  properties:
+                    expression: { type: object, description: 'AST JSON；仅可引用源表字段' }
+                expressionAstVersion: { type: integer }
+                sampleTrial: { type: boolean, description: '是否执行样本试算（会只读查询源库）' }
+                sampleLimit: { type: integer, description: '样本行数，服务端有硬上限' }
+      responses:
+        '200':
+          description: 校验结论
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      status:
+                        type: string
+                        enum: [PASSED, FAILED, L4_UNAVAILABLE, UNVERIFIED]
+                      stages:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            name: { type: string, enum: [static, compile, trial] }
+                            executed: { type: boolean }
+                            passed: { type: boolean }
+                            detail: { type: string }
+                      problems:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            code: { type: string }
+                            field: { type: string, nullable: true }
+                            message: { type: string }
+                            suggestion: { type: string }
+                      columns:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            sinkColumn: { type: string }
+                            cdcText: { type: string }
+                            mysqlText: { type: string }
+                            type: { type: string }
+                            nullable: { type: boolean }
+                      filter:
+                        type: object
+                        nullable: true
+                        properties:
+                          cdcText: { type: string }
+                          mysqlText: { type: string }
+                      l4:
+                        type: object
+                        properties:
+                          available: { type: boolean }
+                          compiled: { type: boolean }
+                          detail: { type: string }
+                      trial:
+                        type: object
+                        nullable: true
+                        properties:
+                          sourceColumns:
+                            type: array
+                            items: { type: string }
+                          computedColumns:
+                            type: array
+                            items: { type: string }
+                          rows:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                source: { type: object }
+                                computed: { type: object }
+                                filterPassed: { type: boolean, nullable: true }
+                          truncated: { type: boolean }
+                          warnings:
+                            type: array
+                            items: { type: string }
+        '403':
+          description: ETL 未启用（ETL_DISABLED）
+
   /v1/auth/login:
     # 登录本身当然不能要求登录
     security: []

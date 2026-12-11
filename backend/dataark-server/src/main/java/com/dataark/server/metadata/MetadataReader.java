@@ -20,4 +20,12 @@ public interface MetadataReader {
      * <p>只执行固定 SQL：{@code SELECT MIN(col), MAX(col)}，列名与表名均经白名单校验。
      */
     TableBounds bounds(ConnectionTarget target, String table, String column);
+
+    /**
+     * 目标表当前行数（只执行固定 SQL {@code SELECT COUNT(*)}）。
+     *
+     * <p>用途：**判断 Filter 变更是否危险**——ETL 的 Filter 变化不会自动清理按旧规则写入的行，
+     * 目标表非空时改动过滤条件必须被拦下（ETL-P2-DESIGN §6.3、你的决策 1）。
+     */
+    long countRows(ConnectionTarget target, String table);
 }

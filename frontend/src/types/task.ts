@@ -1,3 +1,4 @@
+import type { EtlTableConfig } from './etl'
 /** 任务状态：T005 只表达“是否启用”，运行状态在 T006 的 run 中。 */
 export type TaskStatus = 'ENABLED' | 'DISABLED'
 
@@ -5,6 +6,7 @@ export interface ColumnMapping {
   sourceColumn: string
   sinkColumn: string
 }
+
 
 export interface TableRouteSpec {
   sourceTable: string
@@ -14,6 +16,13 @@ export interface TableRouteSpec {
    * 空数组 = 全列直通（由源表结构与 SELECT 决定），非空 = 只同步这些列（生成 projection）。
    */
   columns: ColumnMapping[]
+  /**
+   * ETL 配置（计算列 + 过滤）。
+   *
+   * 缺省表示该表不做 ETL；旧任务读出来就是缺省，**不需要重新配置**。
+   * AST JSON 是唯一真实来源，`expressionText` 只是预览。
+   */
+  etl?: EtlTableConfig
 }
 
 export interface TaskDatasourceRef {
@@ -46,6 +55,8 @@ export interface SyncTask {
   latestChecksum?: string
   createdAt: string
   updatedAt: string
+  /** 是否启用实时 ETL（旧任务缺省为 false）。 */
+  etlEnabled?: boolean
 }
 
 export interface TaskVersion {
@@ -74,6 +85,12 @@ export interface TaskPayload {
   sequenceColumn?: string
   partialColumnUpdate?: boolean
   sharedTableWriteAcknowledged?: boolean
+  /**
+   * 是否启用实时 ETL。
+   *
+   * 缺省等同 false；启用还要求服务端开关 `dataark.etl.enabled=true`，否则接口 403。
+   */
+  etlEnabled?: boolean
 }
 
 export interface TaskValidationResult {

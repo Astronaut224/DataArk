@@ -180,6 +180,98 @@ class E2E:
         print(f"  耗时 {elapsed:.1f}s，分片 " + ", ".join(
             f"#{s['shardIndex']}:{s['rowsRead']}" for s in shards["data"]))
 
+    def rename_scenario(self):
+        """表级映射（ADR-0060）：源表 t_busiform 写到**改了名**的目标表 t_order_master。
+
+        这条用例只在真实环境有意义：配置层「能不能存」有单测，但
+        「补数真的写进改名后的表、核对也去那张表比对、Doris 里没有同名表」
+        只有连真库才能证明。重点看最后两条：
+        - Doris 里**没有** t_busiform → 数据不是写到同名表里；
+        - 核对任务按 route.sinkTable 找表 → 若它错用了源表名，Doris 查不到表会直接失败。
+        """
+        db = self.args.database
+        rows = self.args.rename_rows
+        source_table = "t_busiform"
+        sink_table = "t_order_master"
+        print(f"\n[表级映射] {db}.{source_table} → {db}.{sink_table}（表名与列名都不同）")
+
+        columns = [
+            {"sourceColumn": "id", "sinkColumn": "id"},
+            {"sourceColumn": "busi_name", "sinkColumn": "order_name"},
+            {"sourceColumn": "amount", "sinkColumn": "amount"},
+            {"sourceColumn": "created_at", "sinkColumn": "created_at"},
+        ]
+        code, body = self.api("POST", "/tasks", {
+            "name": "e2e-rename-busiform",
+            "sourceDatasourceId": self.source_ds,
+            "sinkDatasourceId": self.sink_ds,
+            "parallelism": 1,
+            "tables": [{"sourceTable": f"{db}.{source_table}",
+                        "sinkTable": f"{db}.{sink_table}",
+                        "columns": columns}]})
+        self.check("建任务：目标表名可以和源表不同（201）", code == 201, f"{code} {body}")
+        if code != 201:
+            return
+        task_id = body["data"]["id"]
+
+        _, detail = self.api("GET", f"/tasks/{task_id}")
+        actual_sink = detail["data"]["tables"][0]["sinkTable"]
+        self.check("任务快照保存的是改名后的目标表", actual_sink == f"{db}.{sink_table}", actual_sink)
+
+        # 引擎产出的 YAML 才是真正提交给 Flink 的东西，route 段必须指向改名后的表
+        _, version = self.api("GET", f"/tasks/{task_id}/versions/1")
+        yaml = (version["data"].get("yamlPreview") or "")
+        self.check("YAML route.sink-table 指向改名后的表",
+                   f'sink-table: "{db}.{sink_table}"' in yaml, yaml[:300])
+        self.check("YAML 没有回落到源表名",
+                   f'sink-table: "{db}.{source_table}"' not in yaml, yaml[:300])
+
+        # 补数：唯一能证明「写到哪张表」的路径（不需要 Flink）
+        code, body = self.api("POST", f"/tasks/{task_id}/backfills", {
+            "tableName": source_table, "mode": "KEY", "rangeColumn": "id",
+            "rangeStart": "1", "rangeEnd": str(rows + 1), "shardCount": 2,
+            "batchSize": 100, "maxAttempts": 3})
+        assert code == 201, body
+        job = body["data"]["id"]
+        self.api("POST", f"/backfills/{job}/start")
+        data = self.wait_job(f"/backfills/{job}", ("SUCCEEDED", "PARTIAL", "FAILED", "CANCELED"))
+        self.check("补数成功", data["status"] == "SUCCEEDED",
+                   f"{data['status']} msg={data.get('message')}")
+        self.check(f"补数写入 {rows} 行", data["rowsLoaded"] == rows, f"实际 {data['rowsLoaded']}")
+
+        count = self.sql_doris(f"SELECT COUNT(*) FROM {db}.{sink_table};")
+        self.check(f"{sink_table} 有 {rows} 行（数据落到了改名后的表）",
+                   count == str(rows), f"实际 [{count}]")
+
+        # 关键反证：Doris 里不允许存在同名表，否则上面那条计数说明不了问题
+        same_name = self.sql_doris(f"SHOW TABLES FROM {db} LIKE '{source_table}';")
+        self.check("Doris 里没有同名 t_busiform 表", same_name == "", f"实际 [{same_name}]")
+
+        # 列改名（busi_name → order_name）也要生效
+        src_name = self.sql_mysql(f"SELECT busi_name FROM {source_table} WHERE id = 1;")
+        dst_name = self.sql_doris(f"SELECT order_name FROM {db}.{sink_table} WHERE id = 1;")
+        self.check("列改名后数据落对列（busi_name → order_name）",
+                   src_name == dst_name and src_name != "", f"源=[{src_name}] 目标=[{dst_name}]")
+
+        # 核对：只能靠 route.sinkTable 找到目标表；用源表名会直接查不到表
+        code, body = self.api("POST", f"/tasks/{task_id}/reconciliations", {
+            "tableName": source_table, "keyColumns": ["id"],
+            "comparedColumns": ["id", "amount", "created_at"],
+            "maxKeys": rows + 10, "shards": 1})
+        assert code == 201, body
+        rec = body["data"]["id"]
+        self.api("POST", f"/reconciliations/{rec}/start")
+        rec_data = self.wait_job(f"/reconciliations/{rec}",
+                                 ("SUCCEEDED", "DIFF_FOUND", "FAILED", "CANCELED"))
+        self.check("核对成功（按改名后的目标表比对）", rec_data["status"] == "SUCCEEDED",
+                   f"{rec_data['status']} msg={rec_data.get('message')}")
+        self.check(f"核对两侧各 {rows} 行",
+                   rec_data["sourceRows"] == rec_data["sinkRows"] == rows,
+                   f"{rec_data['sourceRows']}/{rec_data['sinkRows']}")
+        self.check("核对 0 差异",
+                   rec_data["missingKeys"] == rec_data["extraKeys"] == rec_data["fieldDiffs"] == 0,
+                   f"{rec_data['missingKeys']}/{rec_data['extraKeys']}/{rec_data['fieldDiffs']}")
+
     def timezone_check(self):
         print("\n[时区] 源端与 Doris 的时间字段必须逐字节相同")
         for key in (1, 2, self.args.expected_rows):
@@ -648,6 +740,7 @@ class E2E:
         self.setup_task()
         self.backfill()
         self.timezone_check()
+        self.rename_scenario()
         self.reconcile_clean()
         self.reconcile_sharded()
         self.reconcile_truncated()
@@ -680,6 +773,8 @@ def main():
     parser.add_argument("--doris-pwd", required=True)
     parser.add_argument("--database", required=True)
     parser.add_argument("--expected-rows", type=int, default=5000)
+    parser.add_argument("--rename-rows", type=int, default=200,
+                        help="表级映射场景的行数（t_busiform → t_order_master）")
     parser.add_argument("--wait-seconds", type=int, default=600,
                         help="单个作业的等待上限（秒）；百万级建议 1800")
     parser.add_argument("--admin-user", required=True)

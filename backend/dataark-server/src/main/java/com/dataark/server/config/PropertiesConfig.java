@@ -2,6 +2,7 @@ package com.dataark.server.config;
 
 import com.dataark.server.auth.sso.SsoProperties;
 import com.dataark.server.datasource.probe.ProbeProperties;
+import com.dataark.server.task.etl.EtlProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
 
@@ -10,10 +11,12 @@ import org.springframework.context.annotation.Configuration;
  *
  * <p>{@code StorageProperties} 由 SQLite 配置类启用，{@code SecretProperties} 由加解密组件启用，
  * 这里登记连接探测参数、CDC 引擎参数与切换参数（B04），保持每处 @EnableConfigurationProperties 语义清晰。
- * 统一登录（SSO）的配置也登记在这里。
+ * 统一登录（SSO）与实时 ETL 的配置也登记在这里；ETL 默认关闭（{@code dataark.etl.enabled=false}），
+ * 生产环境在 G 门禁通过前必须保持关闭。
  */
 @Configuration
 @EnableConfigurationProperties({ProbeProperties.class, EngineProperties.class,
-        SwitchoverProperties.class, RepairProperties.class, SsoProperties.class})
+        SwitchoverProperties.class, RepairProperties.class, SsoProperties.class,
+        EtlProperties.class})
 public class PropertiesConfig {
 }

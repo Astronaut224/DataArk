@@ -24,6 +24,8 @@ MYSQL_PORT="${E2E_MYSQL_PORT:-13306}"
 E2E_DB="dataark_e2e"
 # 造数行数（B24：可提到百万级做真实规模验证；默认保持 5000，日常 E2E 不该变慢）
 E2E_ROWS="${E2E_ROWS:-5000}"
+# 表级映射场景（ADR-0060）的行数：t_busiform → t_order_master，默认 200 行够断言、不拖慢主链路
+E2E_RENAME_ROWS="${E2E_RENAME_ROWS:-200}"
 # 隔离容器的口令：优先用 E2E_MYSQL_PWD，否则**运行时随机生成**——
 # 仓库里不出现任何口令字面量（避免被误当作真实凭据，也避免有人拿去复用）。
 # 只取字母数字：token_urlsafe 会产生 '-'/'_'，以 '-' 开头时会被 argparse/mysql CLI 当成选项
@@ -103,20 +105,30 @@ log "造数（$E2E_ROWS 行）"
 # seed.sql 里 __TARGET_ROWS__ 是占位符：行数由 E2E_ROWS 决定，避免维护两份造数脚本
 SEED_SQL="$WORK_DIR/seed.generated.sql"
 mkdir -p "$WORK_DIR"
-sed "s/__TARGET_ROWS__/$E2E_ROWS/g" "$ROOT_DIR/tests/e2e/seed.sql" > "$SEED_SQL"
+sed -e "s/__TARGET_ROWS__/$E2E_ROWS/g" -e "s/__RENAME_ROWS__/$E2E_RENAME_ROWS/g" \
+  "$ROOT_DIR/tests/e2e/seed.sql" > "$SEED_SQL"
 docker exec -i "$MYSQL_CONTAINER" mysql -h127.0.0.1 -uroot -p"$MYSQL_ROOT_PWD" "$E2E_DB" < "$SEED_SQL" 2>/dev/null
 SOURCE_COUNT=$(docker exec -i "$MYSQL_CONTAINER" mysql -h127.0.0.1 -uroot -p"$MYSQL_ROOT_PWD" -N "$E2E_DB" \
   -e "SELECT COUNT(*) FROM orders;" 2>/dev/null | tr -d '[:space:]')
 [[ "$SOURCE_COUNT" == "$E2E_ROWS" ]] || fail "造数失败：源端 $SOURCE_COUNT 行（期望 $E2E_ROWS）"
-log "源端 $SOURCE_COUNT 行"
+RENAME_COUNT=$(docker exec -i "$MYSQL_CONTAINER" mysql -h127.0.0.1 -uroot -p"$MYSQL_ROOT_PWD" -N "$E2E_DB" \
+  -e "SELECT COUNT(*) FROM t_busiform;" 2>/dev/null | tr -d '[:space:]')
+[[ "$RENAME_COUNT" == "$E2E_RENAME_ROWS" ]] || fail "造数失败：t_busiform $RENAME_COUNT 行（期望 $E2E_RENAME_ROWS）"
+log "源端 $SOURCE_COUNT 行（orders）、$RENAME_COUNT 行（t_busiform）"
 
 # ---------------------------------------------------------------- 2. Doris 目标表
-log "创建 Doris 目标库表（$E2E_DB.orders，UNIQUE KEY）"
+log "创建 Doris 目标库表（$E2E_DB.orders + $E2E_DB.t_order_master，UNIQUE KEY）"
+# 注意：**故意不建** $E2E_DB.t_busiform —— 表级映射用例要证明数据真的写进了「改了名的」目标表，
+# 而不是同名表；最后一条断言会检查 Doris 里没有同名 t_busiform。
 doris_sql -e "
 DROP DATABASE IF EXISTS $E2E_DB;
 CREATE DATABASE $E2E_DB;
 CREATE TABLE $E2E_DB.orders (
   id BIGINT, order_no VARCHAR(64), amount DECIMAL(10,2), created_at DATETIME
+) UNIQUE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 2
+  PROPERTIES('replication_num'='1','enable_unique_key_merge_on_write'='true');
+CREATE TABLE $E2E_DB.t_order_master (
+  id BIGINT, order_name VARCHAR(64), amount DECIMAL(10,2), created_at DATETIME
 ) UNIQUE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 2
   PROPERTIES('replication_num'='1','enable_unique_key_merge_on_write'='true');" >/dev/null
 
@@ -163,6 +175,7 @@ PYTHONUTF8=1 PYTHONIOENCODING=utf-8 "$PY" "$ROOT_DIR/tests/e2e/e2e.py" \
   --doris-pwd="$DORIS_PWD" \
   --database="$E2E_DB" \
   --expected-rows="$SOURCE_COUNT" \
+  --rename-rows="$RENAME_COUNT" \
   --wait-seconds="${E2E_WAIT_SECONDS:-600}" \
   --admin-user="$E2E_ADMIN_USER" \
   --admin-password="$E2E_ADMIN_PASSWORD" \

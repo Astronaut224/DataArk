@@ -33,6 +33,19 @@ public class ApiExceptionHandler {
                 .body(ApiResponse.failure(ex.code(), ex.getMessage(), traceId(), ex.errors()));
     }
 
+    /**
+     * ETL 开关关闭：**403**，不是 400。
+     *
+     * <p>语义上这是"该环境没开这个能力"，与用户填错配置（400）完全不同，
+     * 前端据此决定"隐藏入口"还是"提示改正"。
+     */
+    @ExceptionHandler(com.dataark.server.task.etl.EtlGate.EtlDisabledException.class)
+    public ResponseEntity<ApiResponse<Void>> handleEtlDisabled(
+            com.dataark.server.task.etl.EtlGate.EtlDisabledException ex) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(ApiResponse.failure(ErrorCodes.ETL_DISABLED, ex.getMessage(), traceId(), null));
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResponse<Void>> handleValidation(MethodArgumentNotValidException ex) {
         Map<String, String> errors = new LinkedHashMap<>();

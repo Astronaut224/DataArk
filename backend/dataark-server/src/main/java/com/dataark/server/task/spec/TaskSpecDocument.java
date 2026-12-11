@@ -35,11 +35,40 @@ public record TaskSpecDocument(
         String serverId,
         String sequenceColumn,
         boolean partialColumnUpdate,
-        boolean sharedTableWriteAcknowledged) {
+        boolean sharedTableWriteAcknowledged,
+        boolean etlEnabled,
+        int etlRulesVersion) {
+
+    /** 当前 ETL 规则格式版本（与 {@link EtlTableConfig#CURRENT_EXPRESSION_AST_VERSION} 独立演进）。 */
+    public static final int CURRENT_ETL_RULES_VERSION = 1;
 
     public TaskSpecDocument {
         sourceTables = sourceTables == null ? List.of() : List.copyOf(sourceTables);
         routes = routes == null ? List.of() : List.copyOf(routes);
+        if (etlRulesVersion <= 0) {
+            etlRulesVersion = CURRENT_ETL_RULES_VERSION;
+        }
+    }
+
+    /**
+     * 兼容旧调用（不带 ETL 字段）：**ETL 默认关闭、规则版本取当前值**。
+     *
+     * <p>这是"旧任务不需要重新配置"的关键：既有保存路径一行不改，落盘时 {@code etlEnabled=false}。
+     */
+    public TaskSpecDocument(
+            String sourceDatasourceId,
+            String sinkDatasourceId,
+            List<String> sourceTables,
+            List<TableRouteSpec> routes,
+            int parallelism,
+            String schemaChangeBehavior,
+            String serverId,
+            String sequenceColumn,
+            boolean partialColumnUpdate,
+            boolean sharedTableWriteAcknowledged) {
+        this(sourceDatasourceId, sinkDatasourceId, sourceTables, routes, parallelism,
+                schemaChangeBehavior, serverId, sequenceColumn, partialColumnUpdate,
+                sharedTableWriteAcknowledged, false, CURRENT_ETL_RULES_VERSION);
     }
 
     /** 兼容旧调用（不带共享写入确认）。 */

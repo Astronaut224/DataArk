@@ -25,6 +25,8 @@ public final class ErrorCodes {
     /** 查询并发已满：明确拒绝而不是排队，避免浏览器长时间空等。 */
     public static final String QUERY_BUSY = "QUERY_BUSY";
     public static final String ENGINE_CALL_FAILED = "ENGINE_CALL_FAILED";
+    /** ETL 能力未启用（服务端开关关闭）；不是用户配置错误。 */
+    public static final String ETL_DISABLED = "ETL_DISABLED";
     public static final String INTERNAL_ERROR = "INTERNAL_ERROR";
 
     /* ---------- 统一登录（SSO，docs/SSO-INTEGRATION-PLAN.md） ---------- */

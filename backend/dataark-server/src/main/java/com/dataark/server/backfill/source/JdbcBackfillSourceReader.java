@@ -45,9 +45,20 @@ public class JdbcBackfillSourceReader implements BackfillSourceReader {
             }
         }
         String projection = allColumns ? "*" : columnList.toString();
+        // ETL 计算列：表达式文本来自作业创建时固化的快照（MysqlRenderer 产出），此处只做拼接，
+        // **不在执行期重新渲染**——否则"运行中改配置"会让同一作业前后两个分片用不同规则。
+        if (request.computedColumns() != null && !request.computedColumns().isEmpty()) {
+            StringBuilder withComputed = new StringBuilder(projection);
+            for (ComputedColumn computed : request.computedColumns()) {
+                SqlIdentifiers.requireIdentifier(computed.sinkColumn(), "目标列");
+                withComputed.append(", ").append(computed.mysqlText())
+                        .append(" AS ").append(SqlIdentifiers.quote(computed.sinkColumn()));
+            }
+            projection = withComputed.toString();
+        }
         String sql = "SELECT " + projection + " FROM "
                 + SqlIdentifiers.quote(request.database()) + "." + SqlIdentifiers.quote(request.table())
-                + " WHERE " + request.predicate()
+                + " WHERE " + predicate(request)
                 // 必须确定性排序：批次边界稳定才能让「label = 分片 + 批次序号」在重试时保持幂等
                 + " ORDER BY " + SqlIdentifiers.quote(
                         SqlIdentifiers.requireIdentifier(request.orderByColumn(), "排序列"));
@@ -73,6 +84,11 @@ public class JdbcBackfillSourceReader implements BackfillSourceReader {
                                 row.put(pair.sinkColumn(), normalize(rs.getObject(index++)));
                             }
                         }
+                        if (request.computedColumns() != null) {
+                            for (ComputedColumn computed : request.computedColumns()) {
+                                row.put(computed.sinkColumn(), normalize(rs.getObject(index++)));
+                            }
+                        }
                         batch.add(row);
                         total++;
                         if (batch.size() >= request.batchSize()) {
@@ -89,6 +105,20 @@ public class JdbcBackfillSourceReader implements BackfillSourceReader {
             throw new IllegalStateException("读取分片失败：" + e.getMessage(), e);
         }
         return total;
+    }
+
+    /**
+     * 分片谓词 + ETL 行过滤。
+     *
+     * <p>顺序与语义：分片谓词始终在最前（作用在主键/时间列上，保证走索引），
+     * filter 用括号整体追加，避免 `A OR B AND C` 这类优先级歧义。
+     */
+    public static String predicate(ShardReadRequest request) {
+        String shardPredicate = "(" + request.predicate() + ")";
+        if (request.filterText() == null || request.filterText().isBlank()) {
+            return shardPredicate;
+        }
+        return shardPredicate + " AND (" + request.filterText() + ")";
     }
 
     private Connection open(ShardReadRequest request) throws SQLException {

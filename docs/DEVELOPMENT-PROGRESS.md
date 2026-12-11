@@ -124,14 +124,14 @@ KJB/KTR 仅做安全解析并生成 TaskSpec，**不在平台内运行 Kettle**�
 
 ## 3. 进度总览
 
-### 3.1 里程碑状态（截至 2026-12-09）
+### 3.1 里程碑状态（截至 2026-12-11）
 
 | 模块 | 核心能力 | 里程碑 | 状态 |
 |---|---|---|---|
 | 工程基线 | Monorepo、健康检查、最小首页、CI、测试框架 | T001 | 已交付 |
 | 数据源 CRUD | MySQL/Doris 新增编辑删除、AES-GCM 凭据加密、分级连接测试 | T002 | 已交付 |
 | 数据源元数据 | MySQL/Doris 库表字段、索引、Doris Key 模型与分桶（只读） | T003 | 已交付 |
-| 同步任务 | TaskSpec、字段映射、合法性校验、版本不可变、server-id 唯一 | T005 | 已交付 |
+| 同步任务 | TaskSpec、字段映射、**表级映射（目标表从 Doris 清单选、可改名，ADR-0060）**、合法性校验、版本不可变、server-id 唯一 | T005 | 已交付 |
 | CDC 编排 | Flink CDC 3.7 YAML 生成、CLI 提交、状态/停止/恢复 | T004–T006 | 已交付（真实集群验证） |
 | 历史补数 | 时间/主键分片、Stream Load、重试、断点续跑 | T007 | 已交付（真实 E2E） |
 | 数据核对 | 月/日计数、组合键差异、字段差异、分片与表结构对比 | T008 | 已交付 |
@@ -159,10 +159,11 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 | 范围 | 数量 | 说明 |
 |---|---|---|
 | 后端 | 737 | server 650 + engine 52 + migrator 35 |
-| 前端 | 284（30 个文件） | Vitest 组件与工具函数用例 |
+| 前端 | 296（31 个文件） | Vitest 组件与工具函数用例 |
 | 浏览器 E2E | 8 条断言 | 真实浏览器 + 真实后端 + 假引擎（不证明真实同步） |
 | 鉴权冒烟 | 45 项断言 | 真实进程；含 20 项 SSO 断言（假身份源） |
-| 真实 MySQL→Doris E2E | 83 项断言 | 需 Doris 环境 |
+| 真实 MySQL→Doris E2E | 95 项断言 | 需 Doris 环境（含表级映射 12 项） |
+| 真实 CDC E2E（改名） | 19 项断言 | 需 Flink CDC 集群 + Doris；[tests/e2e-cdc](../tests/e2e-cdc/README.md) |
 
 > 用例数量随迭代变化，以当次 `mvn verify` / `pnpm test` 输出为准。
 
@@ -175,7 +176,7 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 |---|---|---|
 | 后端测试 + 打包 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS，`Tests run: 737, Failures: 0`（server 650 / engine 52 / migrator 35） |
 | 前端类型检查 | `cd frontend && pnpm typecheck` | 通过（无错误输出） |
-| 前端单元测试 | `cd frontend && pnpm test` | 30 个文件 / 284 个用例通过 |
+| 前端单元测试 | `cd frontend && pnpm test` | 31 个文件 / 296 个用例通过（本轮用 node 22 直跑 `vitest run`，见 §7 2026-12-10 表级映射） |
 | 前端生产构建 | `cd frontend && pnpm build` | 通过 |
 | 浏览器 E2E | `bash tests/e2e-browser/run.sh` | 登录→启动→RUNNING→停止→STOPPED + 截图（需 Docker） |
 | 鉴权冒烟 | `bash tests/auth-smoke/run.sh` | 45 项断言（含 20 项 SSO：假身份源 + 真实出站 HTTP） |
@@ -184,7 +185,8 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 | 干净克隆构建 | `bash tests/ci/clean-clone-build.sh` | 克隆到临时目录后跑后端 verify + 前端 typecheck/test/build |
 | 备份恢复演练 | `bash tests/backup-restore/run.sh` | 18 项断言 |
 | 压测 | `bash tests/perf/run.sh 200000` | 需 Doris；结论见 `docs/PERF.md` |
-| 真实 E2E | `bash tests/e2e/run.sh` | 需 Doris；83 项断言 |
+| 真实 E2E | `bash tests/e2e/run.sh` | 需 Doris；95 项断言（本轮实跑全绿） |
+| 真实 CDC E2E | `bash tests/e2e-cdc/run.sh` | 需 Flink+Doris；19 项断言（2026-12-10 真实集群全绿） |
 | 黑盒冒烟 | `bash tests/smoke/health-smoke.sh` | `SMOKE OK` |
 
 CI（`.github/workflows/ci.yml`）在 push / PR 时执行后端 verify、前端 typecheck/test/build，
@@ -216,9 +218,49 @@ SQLite 文件检索确认不含明文密码。
 | 未验证 | **M12** 真实 Kettle 样本覆盖率 | 解析只在自造样本上验证过 | 3–5 组脱敏 KJB/KTR 样本 |
 | 未验证 | **H12** 真实单 slot 集群排队 | 排队逻辑只用假引擎覆盖决策路径 | 隔离 Flink 集群（单 slot） |
 | 约束 | **B37** 仅支持单实例 | 会话/排队推进/巡检都在进程内，多实例会掉登录 + 重复推进 | 多实例前换共享会话 + 分布式锁 |
+| P3 | **补数端到端未验证**（编排停→补→恢复、并发、删除竞争、续跑） | 核心链路已实现并通过 686 例回归 + 真机 SQL/双引擎 8 断言，但端到端一致性与并发时序**没有真机证据** | 真实集群执行 ETL-HANDOFF §8 任务 3–5，逐主键核对并留证据 |
+| **P1 硬门禁** | **S1 Flink JM/TM Metaspace 持续增长与进程重启**（详见 §5.3） | 作业反复提交后 JM/TM 类滞留，Metaspace 触顶 → 进程退出重启；**未解决** | 无持续增长（24h 波动 ≤5%）+ 连续提交 20 次增量 ≤10%，见 ETL-PLAN G4 |
 | 已知限制 | 任务列表未分页 | 任务上千后响应体变大（语句数已恒定） | 列表分页（前后端一起改） |
 
 > **未验证不等于通过**。上表中的"未验证"项有实现、有单元/契约测试，但没有在真实环境闭环。
+
+### 5.3 S1：Flink JM/TM Metaspace 稳定性专项（**未解决，生产发布硬门禁**）
+
+**登记**：2026-12-11。专项编号 **S1**，纳入 §5.1 与 ETL G 门禁（G4 资源上限 / G1 长稳）。
+
+**已取得的实测证据**（`tests/etl-p2-engine/metaspace-baseline.sh`，指标
+`Status.JVM.Memory.Metaspace.Used` / `Status.JVM.ClassLoader.Classes{Loaded,Unloaded}`，
+端点 `/jobmanager/metrics` 与 `/taskmanagers/{id}/metrics`）：
+
+| 时点 | JM | TM |
+|---|---|---|
+| 基线 | 226.4 MB / 39,370 类 / 卸载 573 | 167.7 MB / 29,749 / 401 |
+| 第 1 轮后 | 246.7 MB / 42,695 / 573 | 187.2 MB / 33,235 / 895 |
+| 第 2 轮（提交失败） | 0.0 MB / 8,845（**进程重启**） | 187.6 MB / 33,359 / 895 |
+| 第 3 轮后 | 79.6 MB / 15,380 / 0 | 210.3 MB / 37,222 / 895 |
+
+- 每轮提交+取消：JM/TM 各 **+20 MB / +3.4k 类**；上限仅 **256 MB**，JM 基线已 88%；
+- TM `ClassesUnloaded` 稳定在 895 不涨（Loaded 29,749 → 37,222）；
+- 测量期间 JM `restarts` 4 → 5（`OOMKilled=false`，与 `ExitOnOutOfMemoryError` 吻合）。
+
+**明确不下的结论**：`ClassesUnloaded` 未增长**不等于**已定位到永久性泄漏根因。
+仍须区分四类成因：
+(a) 动态类加载的正常成本；(b) GC 尚未触发的待卸载；(c) 真实引用残留；
+(d) 仅是容量不足（256 MB 上限偏低）。
+
+**重启后的数据不得与重启前当作同一进程的连续增长**（上表第 2 行就是重启，只作"发生过重启"的证据）。
+
+**待办（按序）**：
+1. 普通 CDC 任务 vs ETL CDC 任务**对照**（ETL 是否额外加载表达式引擎相关类）；
+2. `LibraryCacheManager` / `JobClassLoader` 生命周期（作业终态是否释放）；
+3. Flink CDC / Janino / JDBC 驱动 / 静态缓存 / 后台线程的引用残留；
+4. CLI 提交方式（`flink-cdc.sh` 每次新起 client JVM）与动态类加载的关系；
+5. 作业终止 + 显式 GC 后的类卸载验证（`jcmd GC.class_histogram` 需 JDK，当前镜像只有 JRE）；
+6. 结合容器内存与 Flink 内存模型评估 `jobmanager.memory.jvm-metaspace.size`；
+7. 每次测试记录：进程标识、运行时长、类加载数、Metaspace、GC、重启次数。
+
+**禁止**：以"调大 Metaspace"或"定期重启"作为最终解决方案；在风险受控前**不扩大**
+重复提交、故障注入、长稳与千万级压测规模。诊断配置的临时调整必须如实记录。
 
 ### 5.2 B34 的出口条件分级
 
@@ -246,6 +288,7 @@ L2 未完成时，对外只能说"已按 L1 验证平台侧能力"，不得给�
 |---|---|---|---|
 | **P0** | **0.3.0 打包与发版验证** | 跑完整 `build-bundle.sh`（含 `docker build`，此前只有 `--check`）；离线包在一台干净机器装一次 | 交付包 MANIFEST 版本/提交与 `git rev-parse` 一致；装完后 `/api/v1/health` 返回 0.3.0 + commit；`smoke.sh` 通过 |
 | **P0** | **B69 全链路真实验收** | 平台的作业恢复只在单元/API 层验证过；B1 的手工实测用的是 Flink 示例作业 | 真实 MySQL + Doris：提交 CDC 作业 → 重建 JM → 「作业恢复」一键拉起 → 核对追平；**顺带验证本轮新增的挂卷/retention 真的生效** |
+| **P0 进行中** | **受限 ETL V1.1（P0–P5 + 门禁 G）** | D1–D6 + Q1–Q3 已决策（[ADR-0061](ADR/ADR-0061-etl-constrained-expressions.md)）；P0 已完成 R1（离线 L4 可行 6/6）、filter 未投影列复测、[函数白名单 v1](ETL-FUNCTION-WHITELIST.md)；待 R3/R4 | 门禁 GL1–GL12 全过（含故障注入不丢不重、千万级压测、既有功能零回归）才允许打开功能开关；见 [ETL-PLAN](ETL-PLAN.md) §9 |
 | P1 | AF15 删除与实时写入并发 | 真实 Doris 上的语法/影响行数/分块已实测，并发未测 | 持续写入的同时执行多余键修复，逐键核对无丢数 |
 | P1 | AE14 切换真实双跑 | 状态机有覆盖，"无空窗无回退"未在集群上证明 | 双跑期间持续写入，切换后逐键核对 |
 | P1 | B34-L2 产能承诺 | 上线后在低峰窗口用生产规格集群补测 | 3BE + replica3 下的吞吐/SLA 数字（未达成前不得对外承诺产能） |
@@ -258,6 +301,622 @@ L2 未完成时，对外只能说"已按 L1 验证平台侧能力"，不得给�
 ——这些条目在台账中已关闭或不存在，继续列着会让人以为还有一堆历史债。
 
 ## 7. 变更记录
+
+> **交接摘要（2026-12-11 10:30）**：分支 `main`，HEAD `2a62a4b`，**134 个文件已暂存未提交**。
+> P0/P1/P2 功能已验收；P2 生产稳定性未通过；**P3 开发中、不进行阶段验收**；S1 未解决。
+> 完整状态、测试命令、环境恢复与下一步见 **[ETL-HANDOFF](ETL-HANDOFF.md)**。
+
+### 2026-12-11（同日三续）P3 正式开发：补数接入 ETL
+
+#### 一、表达式与规则版本同源
+
+| 项 | 实现 |
+|---|---|
+| 同源 | 补数表达式一律走 `ExpressionCompiler`（与实时同一个类），只取 `mysqlText`；无第二套转换逻辑 |
+| 绑定 | 新表 `sync_backfill_job_etl`：`task_version` + `rules_version` + `snapshot_hash` + `projection_json` + `filter_sql` |
+| 不可变 | 绑定只在创建时写入（**无 update 方法**）；执行/续跑只读它，运行中改配置不影响在跑作业 |
+| 修掉的老缺陷 | `columnsOf(job)` 原用 `currentDocument`（续跑读当前配置）→ 改为 `documentOfVersion(job.taskVersion())` |
+
+#### 二、补数 SQL 形状
+
+- 读取器新增 `computedColumns` + `filterText`；
+- 投影：`SELECT 源列, <mysqlText> AS 目标列`（表达式文本来自固化快照，执行期不重算）；
+- 谓词：`(分片谓词) AND (filter)`——分片条件在最前保证走索引，filter 整体加括号避免优先级歧义；
+- 兼容构造器保证非 ETL 请求**逐字符**与改造前一致（有金样测试）。
+
+#### 三、并发与禁止项护栏（服务端，覆盖创建/启动/重试）
+
+`EtlBackfillGuard`（纯函数，8 例单测）：
+
+| 场景 | 行为 |
+|---|---|
+| ETL 任务临时选择部分输出字段 | 拒绝，并说明"未选的列会保留旧值" |
+| ETL + `partial_columns` | 拒绝（列归属无法确定） |
+| ETL + 共享目标表 | 拒绝，给出"改用独占目标表"出路 |
+| 行过滤 + 实时正在跑 | 拒绝，指向受控编排（停实时→补数→恢复） |
+| 非 ETL 旧任务 | **一条都不拦**（保留原有部分列补数能力） |
+
+受控编排复用既有 `OrchestrationService`：`runService.stop()`（stop-with-savepoint）→ 补数 → `runService.resume(savepoint)`，符合决策一。
+
+#### 四、真机验证（PASS=8 / FAIL=0）
+
+`tests/etl-p3-backfill/run.sh`：非 ETL 形状、ETL 形状、filter 生效、除法/乘法/UPPER 数值、
+被过滤行不出现。**关键发现**：MySQL `ROUND(x,2)` 返回 `5.25`，Doris `DECIMAL(20,6)` 落库 `5.250000`
+——数值相等、文本 scale 不同，双引擎对照必须比数值（已写进 README 与断言）。
+
+#### 五、测试规模
+
+| 项 | 结果 |
+|---|---|
+| 后端 | **686 例全绿**（671 + 15：护栏 8 / SQL 形状 3 / 渲染器 4） |
+| 迁移指纹 | V035 已加入 `SchemaMigratorTest` 指纹（34 → 35），防止"迁移没打进包" |
+
+顺带第二次修掉**同一类注入隐患**：`BackfillService` 加构造器后 Spring 无法选择，
+导致 350 例上下文失败——已加 `@Autowired`（与 `TaskSpecAssembler` 同类问题，值得在评审里注意）。
+
+#### 六、P3 未完成（明确留待，不冒充完成）
+
+| 项 | 状态 |
+|---|---|
+| 编排端到端（真实停→补→恢复追平，逐主键核对） | **未验证**（需真实集群；S1 风险受控前不扩大提交） |
+| 并发补数与实时同跑（有版本列放行场景） | 未验证（设计已给矩阵与禁止项） |
+| DELETE 竞争不复活 | 未验证（设计已给边界） |
+| 断点续跑用绑定版本的端到端 | 逻辑已改，缺真机证据 |
+| ETL 部分列补数未来开放 | 本期禁止（设计见 P3 §12.4） |
+
+
+### 2026-12-11（同日二续）P2 补充收尾 + S1 登记 + P3 设计提交
+
+#### 一、Filter 护栏前移到启动/恢复（不只保存期）
+
+| 项 | 实现 |
+|---|---|
+| 判定规则 | 同一目标表被两个任务写、且**任一侧**启用行过滤 → 冲突（删除是整行的，与列是否重叠无关） |
+| 保存期 | 早期反馈（400） |
+| **提交/恢复/切换/排队推进** | `TaskRunService#doSubmit` → `TaskService#assertEtlSafeToLaunch`，**409 硬拦** |
+| 为什么必须在提交期 | 两条并发保存可能各自"看起来没问题"；提交是真正占资源的动作，在那里判定才能保证不安全作业跑不起来 |
+
+顺带修掉一个**会影响真实运行的注入 bug**：`TaskSpecAssembler` 有两个构造器且没标注，
+Spring 在某些上下文会选中无参构造 → ETL 装配直接 500。已加 `@Autowired` 并有用例覆盖
+（此问题只有跑完整 Spring 上下文才暴露，之前的直连单测覆盖不到）。
+
+用例：`EtlLaunchGuardTest`（提交期硬拦 + 无过滤任务仍可共享表并正常提交）。
+
+#### 二、真实浏览器验证（真实 Chromium + 桩 API）
+
+工具：`ego-browser`（真实 Chromium）；后端用 `frontend/tests/e2e/stub-api.mjs` 桩
+（**如实标注**：ETL 校验需要真实 MySQL/Doris，本机没有；后端语义由 669 例 + 真机脚本保证）。
+
+| 场景 | 结果 |
+|---|---|
+| 创建 ETL 任务（选源/目标/表、开 ETL） | 通过 |
+| 配置计算列（ROUND(amount/2)）+ 行过滤（qty>0） | 通过 |
+| 校验 | 「校验通过」+ 静态/编译两阶段 + 渲染预览 `ROUND((amount / 2), 2)` / `DECIMAL(20,2)` |
+| 样本试算 | 2 行，`保留` / `被过滤` 标注 + 提示语 |
+| 保存后重开 | AST 完整恢复（目标列 `c_amount`、嵌套表达式、过滤、风险提示） |
+| 非法配置（裸除法） | 「校验未通过」+ `E120 c_amount` + 原因 + **可执行建议** |
+| L4 不可用 | 「未验证（缺少引擎编译校验）」+ 「这不等于通过，保存会被拒绝」 |
+| ETL 关闭 | 开关与面板均不出现；新建/取消/列表行为不变 |
+| 关闭再启用（同会话） | 配置保留（`c_amount` 仍在） |
+
+**跨保存的语义（需记住）**：关闭 ETL 后保存 → 该版本不含 ETL 配置（重新打开需重配）；
+同一编辑会话内开关来回切换不会丢配置。
+
+#### 三、S1 专项登记（Metaspace，未解决）
+
+见 §5.3。要点：指标名此前用错导致"拿不到数据"的结论是错的；
+现在每轮提交+取消 JM/TM 各 +20 MB/+3.4k 类，上限 256 MB，JM 基线 88%，测量期间 JM 重启一次。
+**不因 `ClassesUnloaded` 未增长就认定已定位永久泄漏根因**，待办 7 项已列。
+
+#### 四、P3 设计提交
+
+[ETL-P3-DESIGN](ETL-P3-DESIGN.md)：12 项齐全；三条前置结论（双引擎算表达式、WHERE/filter 条件等价、
+filter+共享表补数同样禁止）、并发冲突矩阵、Label 幂等边界、软删除边界、量化门禁与 11.5 人日估算。
+
+
+### 2026-12-11 P2 收尾：试算接口、前端面板、增量真机验证、Metaspace 基线
+
+#### 一、ETL 校验/试算接口（后端）
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/v1/etl/capabilities` | 函数白名单/类型/限制/禁止项的**唯一真源**，前端不再维护第二套 |
+| `POST /api/v1/etl/validate` | 三段式：静态（`ExpressionCompiler`）→ L4 离线编译 → 可选样本试算 |
+
+- 结论**四态不可折叠**：`PASSED / FAILED / L4_UNAVAILABLE / UNVERIFIED`；
+  `L4_UNAVAILABLE` 必须显示"未验证"（有专门用例锁住）。
+- 问题结构化：`code` + `field` + `message` + `suggestion`（可执行建议）。
+- 样本试算复用只读查询通道（同一套并发闸门/超时/限行/审计/单元格截断），
+  只回显**被引用的源列**，逐行标注 `filterPassed`，`truncated` 如实标注。
+- **不提交 Flink 作业**：静态与 L4 都在服务端离线完成，前端频繁校验不会堆作业。
+- 两个接口都受 `dataark.etl.enabled` 控制，关闭时 **403 + ETL_DISABLED**（有用例）。
+
+#### 二、前端配置面板
+
+- `EtlConfigPanel.vue`：计算列（结构化构建 + 目标字段 + 渲染预览 + 推断类型）、行过滤、
+  校验/试算、四态状态、问题码+建议、试算结果表（标出"保留/被过滤"）。
+- `ExpressionBuilder.vue`：**没有 SQL 输入框**，只能选字段/运算/白名单函数/CAST；
+  函数列表来自服务端能力清单。
+- `TaskEditDialog.vue`：任务级 ETL 开关 + 每表面板；**ETL 关闭时 payload 完全不带 ETL 字段**
+  （抽成纯函数 `etlPayloadOf` 并有单测），旧任务保存行为不变。
+- 门禁：typecheck 0 错、**303 例全绿**（296 + 7 新）、build 通过、硬编码颜色 0 命中。
+
+#### 三、增量真机验证（12/12 通过）
+
+`tests/etl-p2-engine/run-incremental.sh`（真实 CDC 3.7.0 + Doris）：
+
+| 场景 | 结果 |
+|---|---|
+| 快照：满足过滤 2 行进、被过滤 id=3 不进 | PASS |
+| INSERT 满足 / 不满足过滤 | 进 / 不进 |
+| UPDATE 后计算列重算（`c_amount`、`c_qty_big`） | PASS |
+| **UPDATE 跨出过滤** | 目标行被**删除**（行数 1→0） |
+| UPDATE 跨入过滤 | 行出现，`c_qty_big=49` |
+| DELETE | 目标行消失 |
+| 同版本停止→重启 | RUNNING，行数一致，重启后新 INSERT 仍被捕获 |
+
+**重要语义纠正**：行跨越过滤条件时是**删除**而不是"保留最后匹配值"。
+由此新增服务端拦截：**行过滤 + 共享目标表 → 拒绝保存**（`guardFilterOnSharedTable`），
+避免删除其它任务写入的行；Filter 变更护栏（目标表非空即拒）保留，平台永不自动 TRUNCATE。
+
+#### 四、JM/TM Metaspace 基线（**未解决**，但已量化）
+
+指标名用错导致此前认为"拿不到数据"：正确的是 `Status.JVM.Memory.Metaspace.Used` 与
+`Status.JVM.ClassLoader.Classes{Loaded,Unloaded}`（`/jobmanager/metrics`、`/taskmanagers/{id}/metrics`）。
+
+| 时点 | JM | TM |
+|---|---|---|
+| 基线 | 226.4 MB / 39,370 类 / 卸载 573 | 167.7 MB / 29,749 / 401 |
+| 第 1 轮后 | 246.7 MB / 42,695 / 573 | 187.2 MB / 33,235 / 895 |
+| 第 2 轮（提交失败） | **0.0 MB / 8,845（JM 重启）** | 187.6 MB / 33,359 / 895 |
+| 第 3 轮后 | 79.6 MB / 15,380 | 210.3 MB / 37,222 / 895 |
+
+- 每轮提交+取消：JM/TM 各 **+20 MB、+3.4k 类**；
+- **TM `ClassesUnloaded` 始终 895 不涨** → 作业取消后用户代码类未及时卸载，**是真滞留**；
+- 两者 Metaspace 上限 **256 MB**，JM 基线已 88%，测量期间 JM 重启一次
+  （`restarts` 4→5，`OOMKilled=false`，符合 `ExitOnOutOfMemoryError`）。
+- **未解决**；下一步查 Flink CDC `LibraryCacheManager`/静态缓存与 CLI 提交方式，
+  禁止用"加大 Metaspace/定期重启"掩盖。
+
+
+### 2026-12-10（同日八续）P2 实时 ETL 接入：模型 / 校验 / 渲染 / 真机验证
+
+按评审通过的设计实现，**未改既有任务语义**；ETL 关闭时路径与原版本完全一致。
+
+#### 已完成（有测试与真机证据）
+
+| 项 | 实现 | 证据 |
+|---|---|---|
+| spec_json 扩展 | `etlEnabled`、`etlRulesVersion`、`routes[].etl`（计算列/过滤/AST 版本） | 旧 7/10 参构造器全部保留，650 既有用例不改即绿 |
+| AST JSON 契约 | `ExpressionJson`（白名单驱动、节点/深度上限、版本不匹配拒绝） | 13 个用例 |
+| 双渲染 + 计算列 | `TableTransform` 增 `computedColumns`/`filter`；新增 `TransformRenderer` 专职映射 CDC 原生属性 | 7 个 YAML 用例（含"无 ETL 逐字节不变"） |
+| 保存期校验 | `EtlConfigValidator`：源表结构→类型校验+L4→目标表存在/容量/键列→过滤只引用源列 | 10 个用例 |
+| 功能开关 | `dataark.etl.enabled` 默认 false；`EtlGate` 服务端闸门（非前端隐藏） | 开关关闭时 `requireEnabled` 抛 403 |
+| Filter 变更护栏 | 过滤条件变化且目标表已有行 → **拒绝发布**并说明不自动清理；永不 TRUNCATE | `countRows` 只读固定 SQL |
+| 真机验证 | ETL 表 4 行（过滤生效）、计算列 4×7 逐格与 MySQL 一致、无 ETL 表 2 行不串扰 | `tests/etl-p2-engine` |
+
+#### 未完成（明确留待下一步，不冒充已完成）
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| `POST /api/v1/etl/validate` 试算接口 | **未实现** | 后端校验能力已具备（`EtlConfigValidator` 单测覆盖），仅差 Controller 暴露 |
+| 前端配置面板 | **未实现** | 后端 DTO 已就绪；UI 需按 UI-GUIDELINES 实现 |
+| Savepoint 跨 transform 实验 | 未做（按决策 1 **本期保持禁止**） | 后续实验验证后再决定是否放开 |
+| JM/TM Metaspace 基线 | 未完成 | 镜像无 JDK 工具、`/metrics` 不可用；计划见 ETL-P2-DESIGN §10.3 |
+
+#### 本轮新发现的实现缺陷（已修）
+
+`EtlConfigValidator` 最初"表里任何一列类型不支持就拒绝整表"——真实表常带 `text/json` 列，
+会让整张表无法配置 ETL。改为**只在表达式引用到该列时**才拒绝，并给出该列的具体原因。
+
+
+### 2026-12-10（同日七续）P2 设计提交 + P1 遗留：类加载器泄漏定位并修复
+
+P1 验收通过后按"先设计、再开发"的要求，**未改任何生产集成代码**，只做排查、修一个 P1 遗留缺陷、出设计。
+
+#### 一、类加载器泄漏：实测定位 → 修复 → 复测
+
+| 阶段 | Metaspace | 已加载类 | 卸载类 |
+|---|---|---|---|
+| 基线 | 0.6 MB | 884 | 0 |
+| 修复前：每轮新建 validator × 25 | **477.7 MB** | **78,659** | **0** |
+| 修复前：复用同一 validator × 25 | 496.7 MB（持平） | 78,715（持平） | 0 |
+| 修复后：每轮新建 validator × 25 | **25.5 MB（持平）** | **5,353（持平）** | 0 |
+
+- 根因：L4 适配器原本"每实例一个 `URLClassLoader` 且从不关闭"；CDC/Janino 的静态缓存持有 loader，
+  `System.gc()` 也回收不掉（`unloadedClasses=0`）。
+- 修复：`CdcClassLoaderCache` 按「CDC 目录 + Flink 目录」进程级复用，失败结果也缓存。
+- 回归：`CdcClassLoaderCacheTest` 5 例；引擎测试 130 → **135 全绿**。
+- 测量脚本：[tests/etl-l4/LoaderProbe.java](../tests/etl-l4/LoaderProbe.java)（只做编译校验，不提交作业）。
+
+#### 二、Flink JM/TM 的 Metaspace OOM：另一类问题，未验证
+
+- 跨进程：L4 在 server 进程，不可能造成 JM/TM 泄漏（已用测量反驳"是本次 loader 引起"）；
+- 该部署 JM/TM 只有 `JAVA_OPTS=-XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError`，
+  **无 `MaxMetaspaceSize`**，OOM 后直接退出（与 `restarts=4` 吻合）；
+- **未验证**的是"作业终态后 loader 是否释放"：镜像只有 JRE（无 jcmd/jstat/jmap），
+  REST `/metrics` 在本部署返回 `Unable to load requested file /metrics`，拿不到数值；
+- 处理计划（不靠加大 metaspace 掩盖）见 [ETL-P2-DESIGN](ETL-P2-DESIGN.md) §10.3；
+  在完成基线测量前，**不扩大**反复提交作业的测试规模（P2 真机验证每轮 ≤ 5 个作业）。
+
+#### 三、P2 设计交付
+
+[ETL-P2-DESIGN.md](ETL-P2-DESIGN.md)：任务模型扩展（AST JSON 入 `spec_json`、**不加表列**）、
+**零 DDL** 的迁移结论、旧任务默认关闭与 YAML 逐字节兼容、API/前端结构、YAML 集成与执行顺序、
+生命周期与 savepoint 约束、功能开关与生产隔离、测试与验收、工作量 11 人日（区间 8–12）、
+**G 门禁量化定义（G1–G5）**。另按你的要求给函数白名单补了 §9「界面文案与操作手册约束」。
+
+**待确认 3 点**：savepoint 跨 transform 默认禁止恢复；filter 引用计算列本期拒绝；
+是否允许在测试环境为 JM/TM 打开可观测性（否则永远无法区分资源不足与真泄漏）。
+
+
+### 2026-12-10（同日六续）P1 交付：受限表达式引擎（AST / TypeChecker / 双渲染 / L4）
+
+P0 验收通过后按 [ETL-PLAN](ETL-PLAN.md) §6.14 启动 P1，**未改既有 spec/模型、未引入新依赖**。
+代码集中在 `backend/dataark-engine/src/main/java/com/dataark/engine/etl/`（13 个类）。
+
+#### 交付内容
+
+| 能力 | 实现 |
+|---|---|
+| 表达式 AST | `Expression`（sealed，6 类节点；新增节点会编译失败强制补齐） |
+| 受限解析 | `RestrictedExpressionParser`（IN/子查询/注释/分号在语法层拒绝） |
+| 类型系统 | `SqlType`（只加宽不缩窄，超 38 位报错） |
+| 类型校验 | `TypeChecker`（逐层推断、自动 CAST、整数提升、NULL/除零/容量拦截） |
+| 函数白名单 | `FunctionRegistry`（V1 仅 ROUND / UPPER） |
+| 除法闸门 | `DivisionSupport`（只放行实测一致的组合） |
+| 双渲染 | `CdcRenderer` / `MysqlRenderer`（类型名按方言映射） |
+| L4 | `CdcClasspathL4Validator`（运行时加载 CDC jar，反射编译；不可用=未校验） |
+| 门面 | `ExpressionCompiler`（解析→校验→渲染→L4） |
+
+#### 真机验证抓到的两个产品缺陷（都已修 + 加回归）
+
+1. **MySQL CAST 方言**：MySQL 不认 `CAST(x AS BIGINT)`，报 `ERROR 1064`；只认 `SIGNED`/`CHAR(n)`。
+   → `MysqlRenderer` 单独映射类型名。
+2. **校验通过但渲染用了未规范化 AST**：`ROUND(amount / 2, 2)` 渲染成 `(amount / 2)`，
+   插入的 CAST 被丢弃，CDC 报 `divides(BigDecimal, int)` 无匹配。
+   → `TypeChecker` 改为用规范化参数重建 `Call` 节点。
+
+这两条**只有真引擎能发现**，正是 P1 验收第 6/7 条存在的意义。
+
+#### 验收证据
+
+| 项 | 结果 |
+|---|---|
+| 引擎模块单测 | **130 个全绿**（新增 68 个：SqlType/Parser/TypeChecker/Renderer/矩阵/门面） |
+| P0 70 格矩阵回归 | `P0MatrixRegressionTest`：10 形态各有确定结论（8 放行 / 2 明确拒绝） |
+| L4 真机（适配器） | `tests/etl-l4/L4Check` **11/11**：可加载、可编译、能拒坑 1 与未知列 |
+| 真机结果比对 | `tests/etl-p1-engine`：**7 行 × 10 列全部一致**，含 `2000000000*2 = 4000000000` |
+| 向下兼容 | 未改 task/model/spec；原有 62 个用例仍绿 |
+| 资源清理 | 服务器 0 残留库/容器/作业；平台健康 200 |
+
+#### 环境事故（如实记录）
+
+今天反复提交验证作业，导致 **Flink JobManager 与 TaskManager 先后 `OutOfMemoryError: Metaspace`**
+（JM `restarts=4`）。Flink 的提示是"多次作业重提交后的类加载泄漏"。已重启恢复，
+最终状态 `jm=running / tm=running`、2 slot 可用、平台 200。
+**运维建议**：现场应调大 `jobmanager.memory.jvm-metaspace.size` /
+`taskmanager.memory.jvm-metaspace.size`，或定期滚动重启；这也是 G 阶段长稳压测要覆盖的项。
+
+#### 已知边界（P1 不覆盖）
+
+- 除法仅 `DECIMAL(12,4) + ROUND(_,2)` 放行，其他组合拒绝（待真机矩阵扩充，不许推断加）；
+- 可空列算术/比较默认拒绝（开关=用户确认风险，不改变引擎会抛异常的事实）；
+- 数值↔字符串 CAST 不支持（格式化规则未验证）；
+- 未接 YAML 生成 / 任务模型（P2）、补数 SQL（P3）、核对期望值（P4）。
+
+
+### 2026-12-10（同日五续）P0 收尾：R3 指标探明、R4 数值语义量清
+
+用户确认 R3/R4 并允许写验证脚本与最小 PoC。**未进入 P1 功能开发**，只做验证与文档。
+
+#### R3：实时侧指标——结论是"拿不到专有指标，但找得到可靠替代"
+
+| 实测 | 结果 |
+|---|---|
+| sink 算子指标枚举 | 94 个全是**通用 Flink 指标**，**没有任何 doris 专有计数器** |
+| `DorisWriteMetrics`（`totalFlushFilteredRows` 等） | 属 writer 路径；pipeline 走 **batch** 路径（`DorisBatchStreamLoad`），未注册 |
+| `numRecordsSend` / `numBytesSend` | **恒为 0**，即使行已成功落库（2PC 在 checkpoint 提交） |
+| `numRecordsSendErrors` | Doris 以 `DATA_QUALITY_ERROR` 拒绝、checkpoint `failed=1` 时**仍为 0** |
+| 计数器 | **随重启重置**（`numRecordsIn` 3 → 2） |
+| 坏数据行为 | **不静默跳过**：目标端一行未增（含同批正常行），作业对外仍 `RUNNING`，实际在 failed→restore 循环 |
+| 可用替代方案 | 异常文本里的 `DATA_QUALITY_ERROR` + **Doris ErrorURL**（坏值明细地址）；`SHOW LOAD` 查不到（stream load 2PC） |
+
+→ 写进 [ETL-PLAN](ETL-PLAN.md) §6.12 的"三不得"：不得把不可获取显示为 0、不得把 RUNNING 当数据完整、
+不得把 `numRecordsIn` 当目标记录数；并区分四类"没进去"。PRD 新增 §6.37.9（O1–O8）。
+
+#### R4：数值语义——**不能套用 SQL 规则，实测有五处分歧**
+
+70 格对照（同批边界数据同时喂 CDC 与 MySQL）中 **8 格不一致**，三个根因：
+
+| 场景 | CDC | MySQL |
+|---|---|---|
+| `DECIMAL(30,10)/(30,10)`，`10/3` | `3.0000000000` | `3.3333` |
+| `DECIMAL(12,4)/(12,4)`，`2.5/3` | `0.8333000000` | `0.83333333` |
+| `2000000000 * 2` | `-294967296`（int 回绕） | `4000000000` |
+| `x / 0` | `ArithmeticException` → **作业死** | `NULL` |
+| `NULL + 2` | `NullPointerException` → **作业死** | `NULL` |
+
+**一致的**：同型加减、`DECIMAL*DECIMAL`、`ROUND`、`CAST`、`CASE`、比较；`ROUND(a/b,n)` 全部一致。
+
+→ 规则表进 [ETL-PLAN](ETL-PLAN.md) §6.13.2：裸除法禁止（必须 `ROUND(a/b,n)`）、整数算术必须提升、
+含 NULL 列算术禁止（先 `COALESCE`）、分母为 0 禁止未保护、`IN/NOT IN` 字面量列表禁止。
+白名单同步收窄，PRD 新增 §6.37.10（N1–N8）。
+
+**另一个重要发现**：`filter: id <> 7 AND id <> 8` 生效了，但 **projection 先于 filter 求值**——
+被过滤行的除零/空值照样打死作业。所以**不能用 filter 规避表达式坏值**，界面文案也不得暗示。
+
+#### 过程中的两次自伤（如实记录）
+
+1. `id NOT IN (7,8)` 作为 filter 直接编译失败（`notIn(Long,int,int)` 无匹配）——顺手变成一个白名单禁止项；
+2. 反复提交作业把 **TaskManager Metaspace 打爆**（`OutOfMemoryError: Metaspace`），
+   重启 TM 后恢复（平台健康 200、2 slot 可用）。之后改为"一个作业一件事"，避免连续提交。
+
+#### 新增测试资产
+
+| 目录 | 作用 |
+|---|---|
+| [tests/etl-l4](../tests/etl-l4/README.md) | 表达式离线编译可行性（6 项断言，已跑通） |
+| [tests/etl-metrics](../tests/etl-metrics/README.md) | 实时侧指标探针（枚举 + 坏数据注入） |
+| [tests/etl-numeric-semantics](../tests/etl-numeric-semantics/README.md) | CDC vs MySQL 数值语义矩阵 |
+
+#### P0 状态
+
+R1/R3/R4 与 filter 复测**全部结案**，白名单 V1 定稿，ADR-0061 现有 14 条决策。
+**P0 可提交验收**；P1 待启动（按 [ETL-PLAN](ETL-PLAN.md) §7 的顺序）。
+
+
+### 2026-12-10（同日四续）P0 启动：两个悬空问题当场结案，一个方案落定
+
+用户确认 Q1/Q2/Q3 并批准启动 P0。本轮交付 P0 的两项实测 + 三处决策回写，**未动产品代码**。
+
+**P0-a：`filter` 引用未投影的源列——已定论（可以）**
+
+受控复测三次（A1 未投影列过滤、A2 同配置重复、B 把列投影进去做对照），
+判定改用**精确 id 集合**（源库 PAID 的 id 与目标端 id 全等）：
+
+```
+[A1] rows=10 ids=1,4,7,10,13,16,19,22,25,28   MATCH
+[A2] rows=10 ids=1,4,7,10,13,16,19,22,25,28   MATCH
+[B ] rows=10 ids=1,4,7,10,13,16,19,22,25,28   MATCH
+```
+
+**上一轮那个"两次观测冲突"的真因是我的测试缺陷**：判定谓词用 `id % 3 <> 1` 当"非 PAID"的代理，
+而主用例前面插入过 `id=101`（status=PAID，但 `101%3=2`），于是把一条合法 PAID 行误判成非 PAID。
+引擎行为一直是确定的。教训写进脚本注释：**判定"某行是否满足条件"必须用源库实算集合，
+不能用 id 取模之类的代理谓词**；仓库脚本 `tests/e2e-etl` 的能力 B 已同步改为集合比对。
+
+**P0-b：R1（表达式 L4 校验）——已验证可行，方案落定为"离线编译"**
+
+思路：既然坑 1 是**运行期** Janino 编译失败，就复用 CDC 自己的解析器与编译器，
+在**提交前**跑一遍同样的编译——不启动作业。
+
+环境限制与绕法（都是真卡点）：容器镜像只有 `jlink` 裁剪的 JRE（无 `javac`、无 `jdk.compiler`，
+单文件源码模式报 `Module jdk.compiler not in boot Layer`）→ 改为**本机 javac 编译反射探针**、
+只上传 `.class`，在容器里 `java -cp '/tmp/probe:/opt/flink-cdc/lib/*:/opt/flink/lib/*'` 运行。
+
+摸清的公开入口（`flink-cdc-dist-3.7.0-1.20.jar` 内）：
+
+| 入口 | 作用 |
+|---|---|
+| `TransformParser.generateProjectionColumns(String, List<Column>, List<String>, SupportedMetadataColumn[])` | Calcite 解析 + 列校验 + 重写成 Janino 脚本 |
+| `TransformExpressionCompiler.compileExpression(TransformExpressionKey, List)` | Janino 真实编译 |
+| `TransformExpressionKey.of(expr, scriptExpr, argNames, argClasses, retClass, columnNameMap)` | 键构造；**关键约定**：`argNames` 是 `[$0,$1,…,__time_zone__,$__epoch_time__]`，末尾两个固定参数不能省 |
+
+实测结果（[tests/etl-l4](../tests/etl-l4/run.sh)，6/6 PASS）：
+
+| 表达式 | 结果 |
+|---|---|
+| `ROUND(price * qty, 2)`（DECIMAL×INT） | **被拒**：`No applicable ... times(BigDecimal, Integer)` |
+| `ROUND(... * 1.06, 2)`（double 字面量） | **被拒**：`times(BigDecimal, double)` |
+| `UPPER(no_such_col)` | **被拒**：`Column 'no_such_col' not found in any table`（Calcite 阶段） |
+| 全 BigDecimal / `UPPER`+`CASE` / 列改名 | **通过** |
+
+→ 结论：**坑 1 类问题可以在提交前拦住**，不需要"影子迷你作业"（省掉作业槽位与 20–40s 开销）。
+P1 的落地要求：把 `flink-cdc-dist` 作为**编译期依赖**（探针为通用性用了反射），并纳入单测。
+
+**三处决策回写**：Q1（软删除只做运行期 DELETE 捕获，明确不承诺历史重建，且"不做重建"≠"允许删除事件丢"→ 新门禁 GL13）、
+Q2（四策略 + **默认「暂不发布」**，并写明"不能用发布时间推断行级口径"）、
+Q3（基准+8 类对照，损耗门槛由实测确定，新增门禁 GL14）。
+
+**仍未验证**：端到端 Exactly-Once 与故障恢复、sequence×部分列×删除组合、`filter`×`SOFT_DELETE` 组合、
+实时侧质量指标可得性（R3）、自动 CAST 精度策略（R4）、函数白名单逐项语义矩阵（P1）、
+Flink SQL 真实作业（P6 预研）。
+
+
+### 2026-12-10（同日三续）ETL 计划评审修订：把"能算列"改成"数据可信"
+
+用户对 v1 计划提出 8 条架构要求 + 6 项决策确认，核心是**不许把正确性问题推到后面**。
+本轮不改产品代码，只做"复核工程现状 → 修订计划/PRD/ADR"。
+
+**复核后有三个发现，改变了计划写法**：
+
+| 发现 | 证据 | 影响 |
+|---|---|---|
+| 有些要求**已经做到了**，不必重做 | 补数 `strict_mode=true` 且 `NumberFilteredRows>0` 即判失败（`HttpDorisStreamLoadClient#parse`，PRD §6.14 O4/O5）；label = `dataark_bf_{jobId}_{分片}_{批次}`，重试复用、重跑换新（重试/重跑天然可区分）；无 sequence 时双向拦截并发写（`WriteConcurrency`，PRD §6.10 K1–K9 有真实 Doris 实测） | D1 的一半要求是"复用 + 暴露"，不是"新建" |
+| 但有一个**真空白** | Flink CDC 的 doris sink 在作业内部，平台**看不到**它的过滤行与坏值明细；补数看得见、实时看不见 | 新增 R3 预研 + 门禁 GL6（"不可观测"必须显式标注），否则"部分失败判成功"的风险仍在实时侧 |
+| 还有一处**文档过期** | PRD §6.10 注着"暂停实时→补数→恢复的自动编排未实现（登记 B18）"，实际 B18 已交付（`OrchestrationStatus` 状态机 + §6.28 AC1–AC10） | 已修正该注，避免以过期文档为前提做设计 |
+
+**本轮新增的两个预防性判断**：
+
+1. **`MySQL 能算 ≠ Flink 能编译`**：v1 已实测 `ROUND(price*qty,2)` 在 MySQL 合法、在 CDC 3.7 运行期崩。
+   因此四层验证里的 L4（Flink 侧真实编译）不能省，且 **L3 通过不得当作 L4 通过**；
+   L4 的落地方式（离线调用 CDC 编译器 / 影子迷你作业）列为 P0 预研 R1，未定前功能开关保持关闭。
+2. **`UNIQUE KEY 幂等 ≠ 端到端 Exactly-Once`**：写进 PRD §5 第 8 条验收原则与门禁 GL4/GL11，
+   报告必须分别陈述四种"一致性"，禁止混称。
+
+**产物**：重写 [ETL-PLAN.md](ETL-PLAN.md)（v2：六决策落点、并发/规则版本/软删除/核对六维度/
+四层验证/生产保护/兼容矩阵/SQL 与维表边界、P0–P5 + 门禁 G 的阶段与人日、测试矩阵、GL1–GL12 上线门禁、
+R-1–R-12 风险登记、已验证/未验证/需预研三清单）；新增
+[ADR-0061](ADR/ADR-0061-etl-constrained-expressions.md)；PRD 改 §3.1（分阶段范围表）、
+§5（+2 条原则）、新增 §6.37（六组共 42 条 ETL 验收）、修正 §6.10 过期注。
+
+**工作量如实上调**：P0–P5 从 29–43 人日升到 **50–72**，加门禁 G（8–12）与 P6 预研（4–6），
+本轮合计 **62–90 人日**。涨的不是功能而是正确性成本（规则版本、核对六维度、四层验证、可靠性门禁）。
+若预算必须压缩，砍 P5 交互精致度与 P6 预研，**不砍 P4 与 G**。
+
+**仍未验证（本轮没有装样子去"补验证"）**：端到端 Exactly-Once 与故障恢复、sequence×部分列×删除组合、
+`filter`×`SOFT_DELETE` 组合、实时侧质量指标可得性、MySQL→Flink SQL→Doris 真实作业、
+UDF 维表、千万级规模、「filter 引用未投影列」的冲突观测（待受控复测）。
+
+### 2026-12-10（同日续）ETL 可行性分析与开发计划：先量清引擎边界，再谈功能
+
+用户提出「项目已到需要 ETL 的阶段」，引用官方 Streaming ETL 教程，要求分析代码能否支持并给出计划。
+产出：[docs/ETL-PLAN.md](ETL-PLAN.md)（草案，含 6 个待决策项）+ 新测试资产
+[tests/e2e-etl](../tests/e2e-etl/README.md)。**本轮只做分析与验证，未改任何产品代码。**
+
+**先纠正一个提法**：用户引用的官方教程是 **Flink SQL**（`CREATE TABLE ... WITH ('connector'='mysql-cdc')`
++ `INSERT INTO ... SELECT ... JOIN`），不是本项目在用的 **pipeline YAML**。这两条通道能力完全不同，
+"加个 ETL 功能"在本项目里等于**两条执行路径**，不是给表单加输入框。
+
+**代码盘点（三条通路都被同一个假设绑住）**：实时（`FlinkCdcYamlGenerator` 只会渲染 `projection`）、
+补数（`JdbcBackfillSourceReader` 直接 `SELECT 源列`）、核对（`SchemaComparator` 要求「映射的源列必须
+存在于源表」并比对两侧同名列的值）——都默认**目标列值 = 源端同名列值**。ETL 一进来，三条通路同时失效，
+而它们是三套独立实现。所以成本不在 YAML，在**口径统一**。
+
+**真实集群实测**（公司测试服既有部署：Flink 1.20.1 + flink-cdc 3.7.0 + Doris 3.x + MySQL 8.0；
+自建 `etl_verify*` 库，跑完全部 DROP，未触碰既有库，平台健康检查 200）：
+
+| 项 | 结果 |
+|---|---|
+| 表达式计算列（`CAST`/`ROUND`/`UPPER`/`CASE`/链式算术）+ 列改名 | **已验证**：`3.00` / `3.18` / `paid` 逐列算对（15 项断言全绿，`jobId=aee26c47…`） |
+| `filter` 按投影列（含计算列）过滤 | **已验证**：30 源 → 20 行，CANCEL 行不落库 |
+| `SOFT_DELETE` 转换器 | **已验证**：DELETE 后行保留且 `op_type=-D`（快照与增量都验） |
+| 增量 INSERT/UPDATE 是否走同一套表达式 | **已验证**：是的（9.90×3=29.70、3.00×10=30.00） |
+| 预建目标表类型是否被 `evolve` 改掉 | **实测未改**：仍是 `decimalv3(18, 2)`/`varchar(16)`，推断出的 `DECIMAL(19,2)`/`STRING` 写入时收窄 |
+| 多表 JOIN / 聚合 / 窗口 | **不能**（pipeline 只有一个 `source:` 块、transform 无 join 语义）；属结构性判断，**未做否定实测** |
+
+**踩到并固化的两个坑（都是"提交成功、运行期才炸"）**：
+
+1. **数值完全不做隐式提升，连字面量都要 CAST**：`ROUND(price * qty, 2)`（DECIMAL×INT）运行期 Janino
+   报 `No applicable ... times(BigDecimal, Integer)`；改成 `* 1.06`（字面量编成 `double`）同样报
+   `times(BigDecimal, double)`。两次都把作业打进 RESTARTING 循环。→ 平台必须**自动包 CAST**，
+   并且在提交前拦（见计划 P1/P2）。
+2. **表达式零校验 → 提交成功、运行期才炸**：`ROUND(price * qty, 2)`（DECIMAL×INT）运行期 Janino
+   报 `No applicable ... times(BigDecimal, Integer)`；改成 `* 1.06`（字面量编成 `double`）同样报
+   `times(BigDecimal, double)`。两次都把作业打进 RESTARTING 循环。子查询表达式也是提交不报错、
+   运行期 `TransformException`。→ 平台必须在**提交前**做类型规则校验 + 干跑（计划 P1/P2）。
+
+3. **一个被我判错两次、最终定性为"未定论"的点**：`filter` 引用未投影的源列。
+   先按"等 12 秒看到 0 行"记成**静默丢行**并写进风险表；轮询 150 秒重测又变成"只进 10 行 PAID、
+   过滤完全生效"，据此改了文档；再合并进 E2E 脚本跑，又出现**11 行含 1 行非 PAID**。
+   三次互相矛盾，只能确定两件事：**①CDC 快照从提交到出第一批行要 10–60 秒**
+   （`t≈10–30s` 还可能 RESTARTING），任何行数断言必须轮询到收敛；
+   **②这一细分的语义目前不可断言**，计划里按保守口径处理——P2 校验要求 filter 引用的列出现在
+   projection 里（多写一列的代价几乎为零）。**没定论的事就不要写成结论**。
+
+**意外收获（影响 SQL 任务的成本估算）**：镜像里的 `flink-cdc-pipeline-connector-doris.jar`
+**已包含** `DorisDynamicTableFactory` 并注册了 Flink `table.factories.Factory`，mysql 侧 jar 同样含
+`MySqlTableSourceFactory`。所以 Flink SQL 通道的前提从"补 2 个 jar"降级为"把已有 jar 放进 classpath
+并实测"——**但真实 SQL 作业仍未验证**，不得据此承诺可用。
+
+**仍未验证（已写进计划 §9）**：JOIN 的否定实测、目标表不存在时是否自动建表、`exactly-once`
+（写入中 kill TM）、UDF 通路、大表吞吐与 checkpoint 大小。
+
+**这一步的结论对排期的意义**：受限 ETL（P0–P5）估算 29–43 人日，JOIN/聚合（P6）再 15–25 人日；
+且必须先做「表达式 AST 双渲染 + 三条通路同口径」，否则上线即"实时对、补数错、核对全红"。
+
+### 2026-12-10（同日续）CDC 改名端到端验证：真实 Flink CDC 跑通 `t_busiform` → `t_order_master`
+
+上一轮用补数 + 核对验证了改名，但 **CDC 侧只有 YAML 断言**（`route.sink-table` 指向改名表）。
+本轮把它跑成真实作业：Debezium 快照 + binlog 增量 → Flink CDC → Doris Stream Load，
+目标是「目标表名与源表名不同、列也改名」这条链路全部生效。
+
+**环境**：公司测试服上已有的 DataArk + Flink 部署（平台 0.3.0-sso 镜像、Flink JM/TM 1.20.1、
+`/opt/flink-cdc` 3.7）；**缺 MySQL 源库**，因此自建隔离容器。做法是"复用 Flink、其余全部隔离"：
+
+| 组件 | 做法 |
+|---|---|
+| MySQL 源 | 新建隔离容器（`binlog_format=ROW`、`ROW_IMAGE=FULL`、独立 server-id），加入既有 docker 网络，让 Flink TM 能连 |
+| Doris | 宿主机上的测试集群，独立库 `cdc_verify`，**只建** `t_order_master`（故意不建同名表） |
+| 平台 | 同镜像再起一个实例：独立 SQLite 卷、独立管理员、只监听 `127.0.0.1:18199`，引擎 env 从既有容器拷贝 → 复用同一 Flink |
+| 清理 | 跑完删容器/卷/DROP 库；既有 18098/18099 与 Flink 作业未受影响（复核 API 200、无残留） |
+
+**结果：19 项断言一次通过。**
+
+| 观测 | 结果 |
+|---|---|
+| 引擎 YAML | `route: sink-table: "cdc_verify.t_order_master"`；`projection: "id, busi_name AS order_name, amount, created_at"` |
+| 作业 | `jobId=c0d515fd2ff62aa373b30ba25a8752c5`（首次手工验证那一次），提交后进入 RUNNING；随后用入库的 `tests/e2e-cdc/run.sh` 独立复跑一次，同样 19 项全绿 |
+| 快照 | 200 行全部落到改名表；`busi_name → order_name` 值正确 |
+| 反证 | Doris 里**没有**同名 `t_busiform`（`SHOW TABLES` 只有 `t_order_master`） |
+| 增量 | INSERT（id=1001）秒级到达；UPDATE（amount=8888.00）生效；改名列 UPDATE（order_name=BUSI-UPDATED）生效；DELETE（id=6）在目标端消失 |
+| 停止 | `POST /runs/{id}/stop` → `STOPPED` + 保存点 `savepoint-c0d515-…` |
+
+**三个实测坑（都不是从文档推的，已写进脚本注释与 README）**
+
+1. **慢盘上 MySQL 初始化会卡住**：数据目录放在 `/data` 时 `mysqld` 4 分钟仍未 ready、
+   日志无报错；改放 `/dev/shm`（内存盘）后 8 秒就绪。
+2. **不能用 `ready for connections` 判断就绪**：官方镜像的初始化临时实例也打这一行，
+   随后容器重启真实实例，此刻连接仍被拒（6 秒看到标记、紧接着 `ERROR 2003`）→ 改为真实连接重试。
+3. **`/runs/{id}/refresh` 是 POST**：脚本首版写成 GET 拿到 405，状态读成 `None`，
+   被自己的断言抓出来（数据类断言全过、状态类两条失败 → 恰好证明断言不是摆设）。
+
+**已入库为可复跑场景**：[`tests/e2e-cdc`](../tests/e2e-cdc/README.md)（`run.sh` + `verify.py` + README）。
+参数化：`E2E_ENGINE_SOURCE_CONTAINER`（拷引擎 env 与网络）+ `DORIS_HOST/DORIS_PWD`，
+可选 `E2E_ROWS`/`E2E_API_PORT`/`E2E_MYSQL_TMPFS`/`E2E_KEEP`。**仓库内不含任何地址与口令。**
+
+**仍未验证（不得写成结论）**
+
+- 多并行度、HDFS/S3 保存点、作业恢复（B69 全链路）、切换双跑——本用例只覆盖单并行度提交与优雅停止；
+- 目标表**不存在**的场景（平台不建表是既定口径，本用例假定表已建好）；
+- 真实业务规模（默认 200 行只为快速断言，大表见 `docs/PERF.md`）。
+
+### 2026-12-10 表级映射：目标表从 Doris 真实清单里选（`t_busiform` → `t_order_master`）
+
+用户问「不同表名同步能不能配」：源表 `t_busiform` 写到目标库的 `t_order_master`。
+排查后确认**后端与引擎早就支持**（`tables[].sinkTable` 是自由 `db.table`，引擎已有
+`sink-table: ods.dwd_orders` 用例，补数/核对也按同一个 `route.sinkTable()` 读写），
+缺的只是界面入口——选表时目标表名被前端写死成「目标库.源表名」。
+本轮只动前端 + E2E，后端与 OpenAPI 契约**零改动**。决策见 [ADR-0060](ADR/ADR-0060-target-table-name-mapping.md)。
+
+| 项 | 改动 |
+|---|---|
+| 编辑态数据模型 | `EditableRoute` 由存 `db.table` 改为存**裸表名** `sinkTableName`；库名前缀由目标数据源推导，统一经 `qualifiedSink()` 出口（payload / 结构体检 / Key 模型读取三处同源） |
+| 界面 | 每张表的折叠面板内新增「目标表」行：`库名（只读灰字前缀） + 目标表下拉 + 同名/改名标签`；**下拉选项来自 Doris 真实表清单**（`GET /datasources/{sinkId}/tables`，过滤 VIEW），默认仍与源表同名 |
+| 下拉的边界 | 历史任务指向已删表时把当前值补进选项并标「不在目标库」（否则下拉显示空值、随手保存就改了配置）；读不到清单时提示原因 + 退回允许手输 + 可重试，不阻断配置 |
+| 保存前守卫 | 非法标识符（空/含 `-`/空格/超 64，手输退化路径才会出现）、**同一任务内两张源表指向同一目标表**一律拦住且不发请求——这两种后端本来就 400 |
+| 改名后的联动 | 重读目标表 Key 模型（决定「部分列更新」是否可用）；**清空**旧的结构体检与试校验结论（它们是针对旧表算的）；读不到新表结构时提示「平台不会自动建表」 |
+| 顺带修掉 | 切换目标数据源时库前缀会自动跟随，不再留下过期的 `ods.` 字样（旧实现把库名烤进字符串，只在提交时纠正） |
+| 顺带修掉 | 折叠标题行在长表名下横向溢出 35px（改名让目标表名可能比源表名长）：表名改为可收缩 + 省略号 + `title`，复测 0 |
+| 用例 | 新增 `task-table-mapping.spec.ts` 12 例；既有 284 例**零改动通过**（未改名路径行为不变） |
+| 真实 E2E | `tests/e2e` 增「表级映射」场景 12 项断言（`t_busiform → t_order_master` + 列改名 `busi_name → order_name`），断言总数 83 → **95** |
+| 文档 | 新增 ADR-0060；PRD §6.4 增 E12；API.md §6.3.1 说明表级映射；e2e/README 补场景；本文档 §3.1/§3.2/§4 同步数字 |
+
+**门禁证据（本轮实跑，2026-12-10）**
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 类型检查 | `node node_modules/vue-tsc/bin/vue-tsc.js --noEmit` | 通过（exit 0，无输出） |
+| 前端用例 | `node node_modules/vitest/vitest.mjs run` | **31 文件 / 296 例通过**（基线 30 / 284，+1 文件 +12 例） |
+| 生产构建 | `node node_modules/vite/bin/vite.js build` | ✓ built in 7.36s |
+| 硬编码颜色 | UI-GUIDELINES §15 的 grep | 0 命中（新增样式只用 `--da-*` token） |
+| **真实浏览器几何/深色** | Chrome headless + `vite dev` + 临时假接口（harness 跑完已删，不入库），1280×800 | 页面溢出 **0**；弹窗 42/620/900 未超视口；「目标表」行溢出 `[0,0]`；折叠标题行 `[0,0]`；下拉宽 658px、弹出面板完整在视口内；VIEW 未出现在选项里；`--el-color-primary` 浅色 `#ad5508` / 深色 `#f0a04b` |
+| **真实 MySQL→Doris E2E** | `DORIS_HOST=<测试 Doris> bash tests/e2e/run.sh`（隔离 MySQL 容器 + 真实 Doris 测试库） | **95 项断言全绿**（含新增 12 项表级映射）；结束复核 `dataark%` 库计数 0 |
+
+> 本轮环境没有 pnpm（nvm 的 `nodejs` 软链指向 14，`pnpm` 不在 PATH），
+> 所以用 nvm 的 **node v22.22.2** 直接执行仓库 `node_modules` 里的同一套二进制
+> （vue-tsc / vitest / vite），跑的是同一份配置与同一批用例。
+
+**浏览器自检量出来的一个真缺陷（已修）**：改名让目标表名可能比源表名更长，
+第二条（长源表名 + 长目标表名）的折叠标题行横向溢出 **35px**。已给两个表名加
+`min-width:0 + overflow:hidden + text-overflow:ellipsis`（`flex: 0 1 auto`）并补 `title`，
+复测 `[0,0]`。这是"只跑 jsdom 用例永远发现不了"的那类问题——296 例全绿，布局仍会被长名字撑破。
+
+**真实 E2E 的增量证据（不是重复计数）**：这一轮把「界面产出的配置」第一次送进真实 Doris。
+12 项断言里最硬的两条是反证——Doris 里**没有**同名 `t_busiform` 表（说明数据真写进改名表），
+以及核对按 `route.sinkTable` 找到 `t_order_master` 并 0 差异（若错用源表名会直接查不到表）。
+脚本自建 `dataark_e2e` 库、跑完 DROP 并复核 `dataark%` 计数为 0，未触碰任何既有库。
+
+**仍未验证（不得写成结论）**
+
+- ~~改名表上的实时 CDC 未端到端验证~~ → **已由同日续的「CDC 改名端到端验证」闭环**
+  （真实 Flink 1.20.1 + CDC 3.7，19 项断言，见上一条）。
+- 浏览器自检用的是 dev server + 假接口，**不是生产镜像**；生产镜像的样式注入顺序由
+  ADR-0059 的证据覆盖，本轮未在镜像里复跑。
+
+**仍然不做**（都已写进 ADR-0060 与 API.md）：多源合并到同一张目标表（属 ETL，引擎会以
+`route.sink-table 重复` 拒绝）；自动建表（目标表要预先在 Doris 建好）。
 
 ### 2026-12-10 界面规范沉淀：把本次升级的约定写成可执行标准
 

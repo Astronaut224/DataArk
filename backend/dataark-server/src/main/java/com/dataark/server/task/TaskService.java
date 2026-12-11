@@ -18,6 +18,9 @@ import com.dataark.server.task.dto.TaskValidationResult;
 import com.dataark.server.task.dto.TaskVersionView;
 import com.dataark.server.task.dto.TaskView;
 import com.dataark.server.task.spec.ColumnMapping;
+import com.dataark.server.task.spec.ComputedColumnSpec;
+import com.dataark.server.task.spec.EtlTableConfig;
+import com.dataark.server.task.spec.FilterSpec;
 import com.dataark.server.task.spec.TableRouteSpec;
 import com.dataark.server.task.spec.TaskSpecDocument;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -61,6 +64,9 @@ public class TaskService {
     private final AuditLogRepository auditLogRepository;
     private final TaskProperties taskProperties;
     private final com.dataark.server.config.EngineProperties engineProperties;
+    private final com.dataark.server.task.etl.EtlGate etlGate;
+    private final com.dataark.server.task.etl.EtlConfigValidator etlConfigValidator;
+    private final com.dataark.server.metadata.MetadataService metadataService;
 
     /** server-id 分配空间：从 5400 起，每任务占 {@link #SERVER_ID_STEP} 个号，共 1000 个区间。 */
     static final int SERVER_ID_BASE = 5400;
@@ -72,6 +78,36 @@ public class TaskService {
     static final long SERVER_ID_MAX = 4_294_967_295L;
     private static final String SERVER_ID_PATTERN = "\\d{1,10}(-\\d{1,10})?";
 
+    @org.springframework.beans.factory.annotation.Autowired
+    public TaskService(
+            TaskRepository taskRepository,
+            DataSourceRepository datasourceRepository,
+            TaskSpecAssembler assembler,
+            ObjectMapper objectMapper,
+            AuditLogRepository auditLogRepository,
+            TaskProperties taskProperties,
+            com.dataark.server.config.EngineProperties engineProperties,
+            com.dataark.server.task.etl.EtlGate etlGate,
+            com.dataark.server.task.etl.EtlConfigValidator etlConfigValidator,
+            com.dataark.server.metadata.MetadataService metadataService) {
+        this.taskRepository = taskRepository;
+        this.datasourceRepository = datasourceRepository;
+        this.assembler = assembler;
+        this.objectMapper = objectMapper;
+        this.auditLogRepository = auditLogRepository;
+        this.taskProperties = taskProperties;
+        this.engineProperties = engineProperties;
+        this.etlGate = etlGate;
+        this.etlConfigValidator = etlConfigValidator;
+        this.metadataService = metadataService;
+    }
+
+    /**
+     * 兼容构造：不含 ETL 依赖（既有测试与不使用 ETL 的装配）。
+     *
+     * <p>一旦文档启用 ETL 却没注入依赖，{@link #validateEtl} 会明确报错，
+     * 而不是静默跳过校验。
+     */
     public TaskService(
             TaskRepository taskRepository,
             DataSourceRepository datasourceRepository,
@@ -80,13 +116,8 @@ public class TaskService {
             AuditLogRepository auditLogRepository,
             TaskProperties taskProperties,
             com.dataark.server.config.EngineProperties engineProperties) {
-        this.taskRepository = taskRepository;
-        this.datasourceRepository = datasourceRepository;
-        this.assembler = assembler;
-        this.objectMapper = objectMapper;
-        this.auditLogRepository = auditLogRepository;
-        this.taskProperties = taskProperties;
-        this.engineProperties = engineProperties;
+        this(taskRepository, datasourceRepository, assembler, objectMapper, auditLogRepository,
+                taskProperties, engineProperties, null, null, null);
     }
 
     // ------------------------------------------------------------------ 写
@@ -476,7 +507,11 @@ public class TaskService {
                     columns.add(new ColumnMapping(sourceColumn, sinkColumn));
                 }
             }
-            routes.add(new TableRouteSpec(sourceTable, sinkTable, columns));
+            EtlTableConfig etlConfig = null;
+            if (request0.etl() != null) {
+                etlConfig = toEtlConfig(request0.etl(), sourceTable, problems);
+            }
+            routes.add(new TableRouteSpec(sourceTable, sinkTable, columns, etlConfig));
         }
 
         int parallelism = request.parallelism() == null ? DEFAULT_PARALLELISM : request.parallelism();
@@ -503,6 +538,12 @@ public class TaskService {
                     + "请拆成多个任务，或改为全列同步");
         }
 
+        boolean etlEnabled = Boolean.TRUE.equals(request.etlEnabled())
+                || routes.stream().anyMatch(TableRouteSpec::hasEtl);
+        if (etlEnabled) {
+            // 服务端闸门：不能只靠前端隐藏入口（你的要求）
+            etlGate.requireEnabled();
+        }
         TaskSpecDocument document = new TaskSpecDocument(
                 request.sourceDatasourceId(),
                 request.sinkDatasourceId(),
@@ -513,7 +554,9 @@ public class TaskService {
                 serverId,
                 sequenceColumn,
                 partialColumnUpdate,
-                sharedWriteAcknowledged);
+                sharedWriteAcknowledged,
+                etlEnabled,
+                TaskSpecDocument.CURRENT_ETL_RULES_VERSION);
 
         // 同表写入重叠：未显式确认就拒绝保存（ADR-0047）。
         // 严格模式（dataark.task.allow-shared-write=false）下即使确认也拒绝，等于强制列级互斥。
@@ -529,6 +572,10 @@ public class TaskService {
                         + String.join("；", conflicts));
             }
             // 已确认且允许：保留为提示，不阻断
+        }
+
+        if (etlEnabled) {
+            validateEtl(document, excludeTaskId, problems);
         }
 
         String yamlPreview = null;
@@ -553,6 +600,224 @@ public class TaskService {
         }
 
         return new Validated(document, yamlPreview, List.copyOf(problems), source, sink);
+    }
+
+    /**
+     * 请求 DTO → 持久化 ETL 配置。
+     *
+     * <p>{@code expressionText} **不从请求采信**：它是只读预览，由后端在渲染时重新生成，
+     * 避免客户端塞入与实际 AST 不一致的文本、造成审计与界面误读。
+     */
+    private EtlTableConfig toEtlConfig(com.dataark.server.task.dto.EtlTableRequest request,
+                                       String sourceTable, List<String> problems) {
+        List<ComputedColumnSpec> computedColumns = new ArrayList<>();
+        Set<String> sinkColumns = new HashSet<>();
+        for (com.dataark.server.task.dto.ComputedColumnRequest column
+                : request.computedColumns() == null
+                ? List.<com.dataark.server.task.dto.ComputedColumnRequest>of() : request.computedColumns()) {
+            String sinkColumn = column.sinkColumn() == null ? "" : column.sinkColumn().trim();
+            if (!identifier(sinkColumn)) {
+                problems.add("计算列的目标列名不合法（" + sourceTable + "）：" + sinkColumn);
+                continue;
+            }
+            if (!sinkColumns.add(sinkColumn)) {
+                problems.add("计算列目标列重复（" + sourceTable + "）：" + sinkColumn);
+                continue;
+            }
+            if (column.expression() == null || column.expression().isNull()) {
+                problems.add("计算列 " + sinkColumn + " 缺少 expression（AST JSON）");
+                continue;
+            }
+            computedColumns.add(new ComputedColumnSpec(sinkColumn, column.expression(), null, column.comment()));
+        }
+
+        FilterSpec filter = null;
+        if (request.filter() != null) {
+            if (request.filter().expression() == null || request.filter().expression().isNull()) {
+                problems.add("过滤条件缺少 expression（AST JSON）");
+            } else {
+                filter = new FilterSpec(request.filter().expression(), null);
+            }
+        }
+        int astVersion = request.expressionAstVersion() == null
+                ? EtlTableConfig.CURRENT_EXPRESSION_AST_VERSION : request.expressionAstVersion();
+        return new EtlTableConfig(computedColumns, filter, astVersion);
+    }
+
+    /**
+     * ETL 校验 + **Filter 变更护栏**。
+     *
+     * <p>护栏理由（你的决策 1）：ETL 的过滤条件变了，目标表里按旧规则写入、但新规则不再匹配的行
+     * **不会被自动清理**；重新快照也不会删除它们。P2 没有差异清理能力，所以：
+     * <ul>
+     *   <li>不允许自动 TRUNCATE（本方法永远不删数据）；</li>
+     *   <li>Filter 发生变化且目标表**已有数据**时，直接拒绝发布，并说明需要人工清理或等 P4；</li>
+     *   <li>目标表为空时才允许改，因为没有残留可言。</li>
+     * </ul>
+     */
+    private void validateEtl(TaskSpecDocument document, String existingTaskId, List<String> problems) {
+        if (!document.etlEnabled()) {
+            return;
+        }
+        if (etlGate == null || etlConfigValidator == null || metadataService == null) {
+            problems.add("服务端未装配 ETL 校验能力（EtlGate/EtlConfigValidator/MetadataService），"
+                    + "无法校验 ETL 配置，已拒绝保存");
+            return;
+        }
+        List<TableRouteSpec> etlRoutes = document.routes().stream().filter(TableRouteSpec::hasEtl).toList();
+        if (etlRoutes.isEmpty()) {
+            problems.add("已启用 ETL 但没有任何表配置计算列或过滤条件");
+            return;
+        }
+        com.dataark.server.task.etl.EtlConfigValidator.Result result =
+                etlConfigValidator.validateAll(document.sourceDatasourceId(), document.sinkDatasourceId(),
+                        document.routes());
+        problems.addAll(result.problems());
+        if (!result.ok()) {
+            return;
+        }
+        // 计算列不得是键列（在目标表结构可读时检查）
+        for (TableRouteSpec route : etlRoutes) {
+            etlConfigValidator.checkNotKeyColumns(document.sinkDatasourceId(), route.sinkTable(),
+                    route.etl().sinkColumnNames(), "表 " + route.sourceTable(), problems);
+        }
+        guardFilterOnSharedTable(document, existingTaskId, problems);
+        guardFilterChange(document, existingTaskId, problems);
+    }
+
+    /**
+     * 行过滤 + 共享目标表：**拒绝执行**（保存期提示、提交期硬拦）。
+     *
+     * <p>2026-12-11 真机实测（tests/etl-p2-engine/run-incremental.sh）：源端 UPDATE 让某行
+     * **跨出**过滤条件时，目标表里那一行会被**删除**（不是保留旧值）。因此只要同一张目标表
+     * 同时被两个任务写、且**任一侧**启用了行过滤，过滤侧的一次删除就可能带走对方维护的行。
+     *
+     * <p>判定不看列是否重叠：删除是整行的，与被删列是谁维护的无关。
+     */
+    private void guardFilterOnSharedTable(TaskSpecDocument document, String existingTaskId,
+                                          List<String> problems) {
+        problems.addAll(etlFilterConflicts(document, existingTaskId));
+    }
+
+    /**
+     * 列出「行过滤 × 共享目标表」冲突（保存与提交共用同一判定）。
+     *
+     * @param excludeTaskId 保存当前任务时传自身 id（不与自己比）；提交时传 null 也可
+     *                      （当前任务已在库中，靠 sinkTable+filter 判定不会自撞）
+     */
+    public List<String> etlFilterConflicts(TaskSpecDocument document, String excludeTaskId) {
+        boolean mineFiltered = document.routes().stream()
+                .anyMatch(route -> route.hasEtl() && route.etl().filter() != null);
+        Map<String, TableRouteSpec> mine = new LinkedHashMap<>();
+        document.routes().forEach(route -> mine.put(route.sinkTable(), route));
+        if (mine.isEmpty()) {
+            return List.of();
+        }
+        List<String> conflicts = new ArrayList<>();
+        for (TaskVersionRecord version : taskRepository.findCurrentVersions()) {
+            if (version.taskId().equals(excludeTaskId)) {
+                continue;
+            }
+            TaskSpecDocument other;
+            try {
+                other = readDocument(version);
+            } catch (RuntimeException e) {
+                continue; // 旧快照解析不了时不阻断，交由其它门禁
+            }
+            boolean otherFiltered = other.routes().stream()
+                    .anyMatch(route -> route.hasEtl() && route.etl().filter() != null);
+            if (!mineFiltered && !otherFiltered) {
+                continue; // 两边都没有过滤：不属于本规则，交给既有的重叠列检查
+            }
+            String otherName = taskRepository.findById(version.taskId())
+                    .map(TaskRecord::name).orElse(version.taskId());
+            for (TableRouteSpec route : other.routes()) {
+                if (!mine.containsKey(route.sinkTable())) {
+                    continue;
+                }
+                String side = mineFiltered ? "本任务" : "对方任务";
+                conflicts.add("目标表 " + route.sinkTable() + " 同时被任务「" + otherName
+                        + "」写入，且" + side + "启用了行过滤：过滤会让行跨出条件时删除目标行，"
+                        + "可能连带删除对方维护的数据");
+            }
+        }
+        return conflicts;
+    }
+
+    /**
+     * 提交/恢复前的**权威闸门**：不满足 ETL 安全约束就不允许起作业。
+     *
+     * <p>为什么必须在提交期再查一次（而不是只在保存期）：保存与提交之间可能插入别的任务，
+     * 或者两条保存并发通过（各自检查时对方还没落库）。提交是"真正占用资源"的动作，
+     * 在这里判定才能保证**不会有一个不安全的作业真的跑起来**。
+     *
+     * @throws com.dataark.server.common.api.ApiException 409，文案说明冲突与出路
+     */
+    public void assertEtlSafeToLaunch(String taskId) {
+        TaskSpecDocument document;
+        try {
+            document = currentDocument(taskId);
+        } catch (RuntimeException e) {
+            return; // 没有可用版本时由其它门禁处理
+        }
+        if (!document.etlEnabled()) {
+            return;
+        }
+        List<String> conflicts = etlFilterConflicts(document, taskId);
+        if (!conflicts.isEmpty()) {
+            throw com.dataark.server.common.api.ApiException.conflict(
+                    "拒绝提交：该任务启用了行过滤，但与其它任务共享目标表。"
+                            + String.join("；", conflicts)
+                            + "。请改用独占目标表，或关闭行过滤后再提交");
+        }
+    }
+
+    /** Filter 变更护栏：目标表非空即拒绝（有残留风险）。 */
+    private void guardFilterChange(TaskSpecDocument document, String existingTaskId, List<String> problems) {
+        if (existingTaskId == null || existingTaskId.isBlank()) {
+            return; // 新任务没有历史数据
+        }
+        TaskSpecDocument previous;
+        try {
+            previous = currentDocument(existingTaskId);
+        } catch (RuntimeException e) {
+            // 拿不到历史版本时不阻断保存（新任务/已被删除），交由版本机制保证不可变性
+            return;
+        }
+        for (TableRouteSpec route : document.routes()) {
+            String before = filterText(previous, route.sourceTable());
+            String after = filterText(document, route.sourceTable());
+            if (java.util.Objects.equals(before, after)) {
+                continue;
+            }
+            long rows;
+            try {
+                rows = metadataService.countRows(document.sinkDatasourceId(), route.sinkTable());
+            } catch (RuntimeException e) {
+                problems.add("表 " + route.sourceTable() + " 的过滤条件发生变化，但无法读取目标表行数以判断残留风险：" + e.getMessage());
+                continue;
+            }
+            if (rows > 0) {
+                problems.add("表 " + route.sourceTable() + " 的过滤条件发生了变化（原：" + describeFilter(before)
+                        + "，新：" + describeFilter(after) + "），而目标表 " + route.sinkTable()
+                        + " 已有 " + rows + " 行。重新快照**不会**删除按旧规则写入、新规则已不匹配的行；"
+                        + "本期不提供目标端差异清理能力，因此拒绝发布。请先人工清理目标表（平台不会自动 TRUNCATE），"
+                        + "或等 P4 的核对与差异处理能力上线后再改过滤条件");
+            }
+        }
+    }
+
+    private static String filterText(TaskSpecDocument document, String sourceTable) {
+        return document.routes().stream()
+                .filter(route -> route.sourceTable().equals(sourceTable))
+                .findFirst()
+                .map(route -> route.etl() == null || route.etl().filter() == null
+                        ? null : route.etl().filter().expression().toString())
+                .orElse(null);
+    }
+
+    private static String describeFilter(String json) {
+        return json == null ? "无" : "已配置";
     }
 
     private static boolean validQualifiedTable(String value, String label, List<String> problems) {

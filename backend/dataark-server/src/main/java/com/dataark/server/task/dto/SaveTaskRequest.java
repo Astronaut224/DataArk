@@ -54,5 +54,23 @@ public record SaveTaskRequest(
          * <p>存在重叠而未确认时保存被拒（ADR-0047）；勾选后保存成功并留审计。
          * 为空等同 false。
          */
-        Boolean sharedTableWriteAcknowledged) {
+        Boolean sharedTableWriteAcknowledged,
+
+        /**
+         * 是否启用实时 ETL（计算列 / 行过滤）。
+         *
+         * <p>为空等同 false：**旧任务与旧客户端天然是关闭的**，不需要重新配置。
+         * 启用还需要服务端开关 {@code dataark.etl.enabled=true}，否则接口 403。
+         */
+        Boolean etlEnabled) {
+
+    /** 兼容构造：不带 ETL 开关（旧客户端/测试）。 */
+    public SaveTaskRequest(String name, String description, String sourceDatasourceId, String sinkDatasourceId,
+                           List<TableRouteRequest> tables, Integer parallelism, String schemaChangeBehavior,
+                           String serverId, String sequenceColumn, Boolean partialColumnUpdate,
+                           Boolean sharedTableWriteAcknowledged) {
+        this(name, description, sourceDatasourceId, sinkDatasourceId, tables, parallelism,
+                schemaChangeBehavior, serverId, sequenceColumn, partialColumnUpdate,
+                sharedTableWriteAcknowledged, false);
+    }
 }

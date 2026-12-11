@@ -580,6 +580,10 @@ public class TaskRunService {
                              String savepointPath, String preflightNote) {
         Path pipelineFile = null;
         try {
+            // ETL 安全闸门（权威判定）：提交/恢复/切换/排队推进都必须过这里。
+            // 保存期的检查只是早期反馈——两条并发保存各自看起来都没问题，
+            // 只有在这里（真正占资源之前）再判一次，才能保证不安全的作业跑不起来。
+            taskService.assertEtlSafeToLaunch(task.id());
             TaskSpec spec = assembleWithSecrets(task.name(), task.serverId(), document);
             String yaml = FlinkCdcYamlGenerator.generate(spec);
             pipelineFile = writeSecureTempFile(yaml);

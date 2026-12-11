@@ -53,6 +53,12 @@ public class MetadataService {
      *
      * <p>表名与列名都过白名单；只执行固定聚合 SQL。
      */
+    /** 目标表行数（用于 Filter 变更的风险判断）。 */
+    public long countRows(String datasourceId, String table) {
+        String safeTable = requireTable(table);
+        return reader.countRows(resolveTarget(datasourceId), safeTable);
+    }
+
     public TableBounds bounds(String datasourceId, String table, String column) {
         String safeTable = requireTable(table);
         String safeColumn = requireColumn(column);

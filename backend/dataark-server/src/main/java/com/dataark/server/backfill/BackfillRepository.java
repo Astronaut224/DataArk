@@ -34,6 +34,39 @@ public class BackfillRepository {
 
     // ------------------------------------------------------------------ job
 
+    /**
+     * 写入 ETL 绑定（创建补数作业时调用一次）。
+     *
+     * <p>绑定不可变：一旦写入，执行/续跑只读它，**不提供 update**。
+     * 这是"补数期间不得因任务配置修改而切换规则"的落地点。
+     */
+    public void insertEtl(BackfillEtlBinding binding) {
+        jdbcTemplate.update(
+                """
+                INSERT INTO sync_backfill_job_etl (job_id, task_version, rules_version, snapshot_hash,
+                       projection_json, filter_sql, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                binding.jobId(), binding.taskVersion(), binding.rulesVersion(),
+                binding.snapshotHash(), binding.projectionJson(), binding.filterSql(),
+                java.time.Instant.now().toString());
+    }
+
+    /** 读取 ETL 绑定；返回 empty 表示"非 ETL 补数"（旧作业天然走这条路）。 */
+    public java.util.Optional<BackfillEtlBinding> findEtl(String jobId) {
+        return jdbcTemplate.query(
+                        """
+                        SELECT job_id, task_version, rules_version, snapshot_hash, projection_json, filter_sql
+                        FROM sync_backfill_job_etl WHERE job_id = ?
+                        """,
+                        (rs, rowNum) -> new BackfillEtlBinding(
+                                rs.getString("job_id"), rs.getInt("task_version"),
+                                rs.getInt("rules_version"), rs.getString("snapshot_hash"),
+                                rs.getString("projection_json"), rs.getString("filter_sql")),
+                        jobId)
+                .stream().findFirst();
+    }
+
     public void insertJob(BackfillJobRecord job) {
         jdbcTemplate.update(
                 """

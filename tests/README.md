@@ -6,7 +6,15 @@
 | `smoke/` | 已部署实例的黑盒冒烟（HTTP 级别） | `health-smoke.sh`（校验统一响应、traceId、版本格式） |
 | `auth-smoke/` | 真实进程的鉴权 / 审计 / 越权留痕冒烟 | `run.sh`，30 项断言（含日志无凭据、审计查询、403 聚合） |
 | `backup-restore/` | 备份→删库→恢复→自检演练，含审计保留期 | `run.sh`，18 项断言（错误主密钥必须失败、dry-run 不删） |
-| `e2e/` | 真实 MySQL → Doris 的补数 + 逐键核对闭环 | `run.sh`，83 项断言；支持 `E2E_ROWS`（默认 5000，已验证 100 万行） |
+| `e2e/` | 真实 MySQL → Doris 的补数 + 逐键核对闭环 | `run.sh`，95 项断言（含表级映射 12 项）；支持 `E2E_ROWS`（默认 5000，已验证 100 万行） |
+| `e2e-cdc/` | 真实 Flink CDC：源表与目标表**不同名**（含列改名）的快照 + 增量 | `run.sh`，19 项断言；复用既有 Flink，自建隔离 MySQL/平台/Doris 库，跑完清理 |
+| `etl-p3-backfill/` | `run.sh` | 真机：补数 SQL 形状（分片谓词在前、filter 加括号）+ 双引擎数值对照（8 断言） |
+| `etl-p2-engine/` | **P2 实时 ETL 真机验证**：平台渲染器产出的 `projection`+`filter` 跑真实 CDC，计算列与过滤逐格对照 MySQL | `run.sh`（快照对照）+ `run-incremental.sh`（增量：INSERT/UPDATE/跨阈值/DELETE/重启，12 断言）+ `metaspace-baseline.sh`（JM/TM Metaspace 基线）+ `EtlRunner.java` |
+| `etl-p1-engine/` | **用平台渲染器跑真实引擎**（P1）：`ExpressionCompiler` 产出的文本交真实 CDC 执行，与 MySQL 逐列比对 | `run.sh` + `RenderRunner.java` |
+| `etl-metrics/` | **实时侧指标探针**：枚举 Doris sink 指标、坏数据注入与 checkpoint 失败行为 | `run.sh` |
+| `etl-numeric-semantics/` | **CDC vs MySQL 数值语义矩阵**：逐格比对，量出除法 scale/溢出/NULL 差异 | `run.sh` |
+| `etl-l4/` | **表达式离线编译（L4）可行性**：不提交作业也能判定表达式能否被 Flink CDC 编译 | `run.sh` + `L4Probe.java`（6 断言）、`L4Check.java`（11 断言，P1 适配器）、`LoaderProbe.java`（类加载器泄漏测量） |
+| `e2e-etl/` | **引擎能力边界**：pipeline `transform` 能做什么、哪些写法会静默出错（表达式列 / filter / 软删 / 跨类型算术 / 未投影列过滤） | `run.sh`，能力用例 + 2 个缺陷复现；结论见 [docs/ETL-PLAN.md](../docs/ETL-PLAN.md) §3 |
 | `perf/` | 补数/核对压测与环境盘点 | `run.sh <行数>`、`probe-env.py`；20 万行基线与百万行数据见 [PERF.md](../docs/PERF.md) |
 
 ## 怎么跑
@@ -29,6 +37,11 @@ bash tests/backup-restore/run.sh
 export DORIS_HOST=... DORIS_PORT=9030 DORIS_HTTP_PORT=8030 DORIS_USER=root DORIS_PWD=...
 bash tests/e2e/run.sh
 E2E_ROWS=1000000 E2E_WAIT_SECONDS=1800 bash tests/e2e/run.sh   # 百万行
+
+# 4b) 引擎能力边界（CDC pipeline transform 能做什么 / 哪些写法会静默出错；需要一套能提交 CDC 的部署）
+export E2E_ENGINE_SOURCE_CONTAINER=<已有平台容器名> DORIS_HOST=... DORIS_PWD=...
+bash tests/e2e-etl/run.sh
+E2E_SKIP_NEGATIVE=1 bash tests/e2e-etl/run.sh   # 只跑能力用例
 
 # 5) 压测（需要 Doris）
 bash tests/perf/run.sh 200000

@@ -1,11 +1,14 @@
 package com.dataark.server.task;
 
+import com.dataark.engine.pipeline.TransformRenderer;
 import com.dataark.engine.spec.ColumnProjection;
+import com.dataark.engine.spec.ComputedColumn;
 import com.dataark.engine.spec.DorisSink;
 import com.dataark.engine.spec.MySqlSource;
 import com.dataark.engine.spec.TableRoute;
 import com.dataark.engine.spec.TableTransform;
 import com.dataark.engine.spec.TaskSpec;
+import com.dataark.engine.spec.TaskSpecException;
 import com.dataark.server.datasource.DataSourceRecord;
 import com.dataark.server.task.spec.ColumnMapping;
 import com.dataark.server.task.spec.TableRouteSpec;
@@ -23,6 +26,23 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class TaskSpecAssembler {
+
+    private final com.dataark.server.task.etl.EtlConfigValidator etlConfigValidator;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public TaskSpecAssembler(com.dataark.server.task.etl.EtlConfigValidator etlConfigValidator) {
+        this.etlConfigValidator = etlConfigValidator;
+    }
+
+    /**
+     * 兼容构造：不含 ETL 校验器（仅用于**不启用 ETL** 的场景与既有测试）。
+     *
+     * <p>一旦文档启用 ETL 却没注入校验器，会立即抛错而不是静默跳过校验——
+     * 静默跳过等于把未校验的表达式推给集群。
+     */
+    public TaskSpecAssembler() {
+        this(null);
+    }
 
     /** 预览用占位密码：引擎要求非空，且最终会被 generateRedacted 再次替换。 */
     public static final String PREVIEW_PASSWORD = "******";
@@ -114,15 +134,42 @@ public class TaskSpecAssembler {
 
         List<TableRoute> routes = new ArrayList<>();
         List<TableTransform> transforms = new ArrayList<>();
+        // ETL 关闭（含所有旧任务）：走与 P2 之前完全相同的分支，不读元数据、不渲染表达式
+        boolean etlEnabled = document.etlEnabled();
+        List<String> etlProblems = new ArrayList<>();
         for (TableRouteSpec route : document.routes()) {
             routes.add(new TableRoute(route.sourceTable(), route.sinkTable()));
-            if (!route.columns().isEmpty()) {
-                transforms.add(new TableTransform(
-                        route.sourceTable(),
-                        route.columns().stream()
-                                .map(column -> new ColumnProjection(column.sourceColumn(), column.sinkColumn()))
-                                .toList()));
+            List<ColumnProjection> columnProjections = route.columns().stream()
+                    .map(column -> new ColumnProjection(column.sourceColumn(), column.sinkColumn()))
+                    .toList();
+            if (!etlEnabled || !route.hasEtl()) {
+                if (!columnProjections.isEmpty()) {
+                    transforms.add(new TableTransform(route.sourceTable(), columnProjections));
+                }
+                continue;
             }
+            // 启用 ETL：用**同一份 AST**在装配期渲染出 CDC/MySQL 两份文本
+            if (etlConfigValidator == null) {
+                throw new IllegalStateException("装配 ETL 配置需要 EtlConfigValidator，请通过 Spring 注入");
+            }
+            com.dataark.server.task.etl.EtlConfigValidator.RenderedRoute rendered =
+                    etlConfigValidator.validateRoute(document.sourceDatasourceId(), document.sinkDatasourceId(),
+                            route, etlProblems);
+            if (rendered == null) {
+                continue;
+            }
+            List<ComputedColumn> computed = new ArrayList<>();
+            rendered.columns().forEach(column -> computed.add(
+                    new ComputedColumn(column.sinkColumn(), column.cdcText(), column.mysqlText())));
+            TableTransform transform =
+                    new TableTransform(route.sourceTable(), columnProjections, computed, rendered.filterCdcText());
+            if (!TransformRenderer.isEmpty(transform)) {
+                transforms.add(transform);
+            }
+        }
+        if (!etlProblems.isEmpty()) {
+            // 提交前拦截：表达式/目标列不合格时不允许生成 YAML，更不允许提交
+            throw new TaskSpecException(etlProblems);
         }
 
         return new TaskSpec(

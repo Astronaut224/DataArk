@@ -14,6 +14,10 @@ import type {
 } from '@/types/task'
 import { SCHEMA_CHANGE_OPTIONS } from '@/types/task'
 import { errorMessage, notifyError, notifySuccess, notifyWarning } from '@/utils/feedback'
+import EtlConfigPanel from './EtlConfigPanel.vue'
+import { getEtlCapabilities, isEtlDisabled } from '@/api/etl'
+import type { EtlCapabilities, EtlTableConfig } from '@/types/etl'
+import { etlPayloadOf } from '@/utils/etlPayload'
 
 const props = defineProps<{
   modelValue: boolean
@@ -51,6 +55,7 @@ const form = reactive({
   sequenceColumn: '',
   partialColumnUpdate: false,
   sharedTableWriteAcknowledged: false,
+  etlEnabled: false,
 })
 
 /** 可勾选的列映射：enabled=false 表示"这一列不同步"。 */
@@ -58,11 +63,60 @@ interface EditableColumn extends ColumnMapping {
   enabled: boolean
 }
 
-/** 编辑态的一行表映射（比 payload 多一个 enabled）。 */
+/**
+ * 编辑态的一行表映射（比 payload 多一个 enabled）。
+ *
+ * <p>目标表名只存**裸表名**：库名固定取目标数据源配置（任务里不允许跨库），
+ * 这样用户改表名时不可能把库名写错，也不会因为切换目标数据源留下过期的库前缀。
+ */
 interface EditableRoute {
   sourceTable: string
-  sinkTable: string
+  sinkTableName: string
   columns: EditableColumn[]
+  /** 该表的 ETL 配置（计算列 + 过滤）；undefined = 不做 ETL。 */
+  etl?: EtlTableConfig
+}
+
+/**
+ * ETL 能力清单：来自服务端，`null` 表示**本环境未启用 ETL**（或读取失败）。
+ *
+ * <p>用能力清单而不是一个布尔开关，是为了让界面上的函数白名单与限制
+ * 直接来自引擎能力定义——两边不各写一套规则。
+ */
+const etlCapabilities = ref<EtlCapabilities | null>(null)
+
+/** 上一版本的过滤条件（只有编辑已有任务时才有）：用于提示"改过滤不会清理残留"。 */
+const previousFilters = ref<Record<string, string>>({})
+
+/** 读取能力清单；未启用时隐藏入口而不是报错。 */
+async function loadEtlCapabilities() {
+  try {
+    etlCapabilities.value = await getEtlCapabilities()
+  } catch (error) {
+    if (isEtlDisabled(error)) {
+      etlCapabilities.value = null
+      form.etlEnabled = false
+      return
+    }
+    // 其它失败（网络/500）也不该阻断任务编辑：退化为"不显示 ETL 区"
+    etlCapabilities.value = null
+  }
+}
+
+/** 取某张表的 ETL 配置（没有就给空壳，交给面板新增）。 */
+function etlOf(table: EditableRoute): EtlTableConfig {
+  return table.etl ?? { computedColumns: [] }
+}
+
+/** 面板更新：空配置就清掉，避免把"空 ETL"写进快照产生无意义 diff。 */
+function patchEtl(table: EditableRoute, next: EtlTableConfig) {
+  const empty = (!next.computedColumns || next.computedColumns.length === 0) && !next.filter
+  table.etl = empty ? undefined : next
+}
+
+/** 上一版本里该表的过滤条件文本（同一 AST 的 toString，用于变化检测提示）。 */
+function previousEtlFilter(sourceTable: string): string | undefined {
+  return previousFilters.value[sourceTable]
 }
 
 /** 目标表的 Key 模型（UNIQUE / DUPLICATE / AGGREGATE）；null 表示还没读到或读失败。 */
@@ -102,8 +156,8 @@ const blockedSinkModels = computed(() =>
       return total > 0 && chosen > 0 && chosen < total
     })
     .map((table) => ({
-      table: table.sinkTable,
-      model: sinkKeyModels.value[table.sinkTable] ?? null,
+      table: qualifiedSink(table),
+      model: sinkKeyModels.value[qualifiedSink(table)] ?? null,
     }))
     .filter((item) => item.model !== 'UNIQUE'))
 
@@ -115,6 +169,11 @@ const partialUpdateDisabled = computed(
 )
 
 const sourceTableOptions = ref<string[]>([])
+/** 目标库（Doris）的真实表清单：目标表从这里选，不再手输。 */
+const sinkTableOptions = ref<string[]>([])
+/** 读不到目标库表清单的原因；此时临时允许手输（Doris 抖动不该让人完全没法配任务）。 */
+const sinkTablesError = ref<string | null>(null)
+const loadingSinkTables = ref(false)
 const serverIdAssignments = ref<ServerIdAssignment[]>([])
 const loadingTables = ref(false)
 const loadingSchema = ref<string | null>(null)
@@ -160,16 +219,26 @@ function reset() {
   form.sequenceColumn = task?.sequenceColumn ?? ''
   form.partialColumnUpdate = task?.partialColumnUpdate ?? false
   form.sharedTableWriteAcknowledged = task?.sharedTableWriteAcknowledged ?? false
+  form.etlEnabled = task?.etlEnabled ?? false
+  // 记录上一版每张表的过滤条件（只用于"改过滤有残留风险"的提示，不参与提交）
+  const previous: Record<string, string> = {}
+  for (const table of task?.tables ?? []) {
+    if (table.etl?.filter?.expression) {
+      previous[table.sourceTable] = JSON.stringify(table.etl.filter.expression)
+    }
+  }
+  previousFilters.value = previous
   sinkKeyModels.value = {}
   form.tables = (prefillTables(task))
     .map((table) => ({
     sourceTable: table.sourceTable,
-    sinkTable: table.sinkTable,
+    sinkTableName: tableNameOf(table.sinkTable),
     columns: (table.columns ?? []).map((column) => ({
       sourceColumn: column.sourceColumn,
       sinkColumn: column.sinkColumn,
       enabled: true,
     })),
+    etl: table.etl,
   }))
   void loadSinkKeyModels()
   problems.value = []
@@ -186,8 +255,12 @@ function reset() {
 watch(visible, (open) => {
   if (open) {
     reset()
+    void loadEtlCapabilities()
     if (form.sourceDatasourceId) {
       void loadTableOptions()
+    }
+    if (form.sinkDatasourceId) {
+      void loadSinkTableOptions()
     }
     void loadServerIds()
   }
@@ -201,6 +274,9 @@ watch(
       return
     }
     sinkKeyModels.value = {}
+    sinkTableOptions.value = []
+    sinkTablesError.value = null
+    await loadSinkTableOptions()
     await loadSinkKeyModels()
   },
 )
@@ -244,6 +320,64 @@ async function loadTableOptions() {
   }
 }
 
+/**
+ * 读目标库（Doris）的真实表清单。
+ *
+ * <p>为什么改成下拉：目标表是**人工预建**的，手输最容易输错一个不存在的名字——
+ * 这种错在保存时不会被拦（平台不建表、也不在保存时连库），要等提交或补数才炸。
+ * 从真实清单里选，等于把"目标表是否存在"提前变成可选项的有无。
+ *
+ * <p>读不到清单（Doris 不可达）时**不阻断配置**：退回允许手输，并明确告知原因——
+ * 元数据抖动不该让人连任务都存不了（与提交时"读不到结构降级放行"同一取舍）。
+ */
+async function loadSinkTableOptions(): Promise<void> {
+  if (!form.sinkDatasourceId) {
+    sinkTableOptions.value = []
+    sinkTablesError.value = null
+    return
+  }
+  loadingSinkTables.value = true
+  try {
+    const tables = await listTables(form.sinkDatasourceId)
+    // 视图不能当同步目标（Doris 不允许写视图），从选项里去掉
+    sinkTableOptions.value = tables
+      .filter((table) => (table.type ?? '').toUpperCase() !== 'VIEW')
+      .map((table) => table.name)
+    sinkTablesError.value = null
+  } catch (error) {
+    sinkTableOptions.value = []
+    sinkTablesError.value = errorMessage(error)
+  } finally {
+    loadingSinkTables.value = false
+  }
+}
+
+/** 下拉不可用（读不到清单）时，才允许手输。 */
+const sinkTableOptionsFailed = computed(() => sinkTablesError.value !== null)
+
+/**
+ * 某张表的目标表选项：保证**当前值一定在选项里**。
+ *
+ * <p>编辑历史任务时，它的目标表可能已经在 Doris 里被删掉/改名——如果直接不渲染，
+ * 下拉会显示成空值，用户随手一保存就把配置改成了别的表。补进选项并单独打标更安全。
+ */
+function sinkOptionsFor(table: EditableRoute): string[] {
+  const current = table.sinkTableName.trim()
+  if (!current || sinkTableOptions.value.includes(current)) {
+    return sinkTableOptions.value
+  }
+  return [current, ...sinkTableOptions.value]
+}
+
+/** 当前目标表不在 Doris 表清单里（改名后最常见：目标表还没建）。 */
+function sinkTableMissing(table: EditableRoute): boolean {
+  const current = table.sinkTableName.trim()
+  if (!current || sinkTableOptionsFailed.value || loadingSinkTables.value) {
+    return false
+  }
+  return !sinkTableOptions.value.includes(current)
+}
+
 function qualify(datasourceId: string, tableName: string): string {
   const database = props.datasources.find((item) => item.id === datasourceId)?.database
   return database ? `${database}.${tableName}` : tableName
@@ -251,6 +385,80 @@ function qualify(datasourceId: string, tableName: string): string {
 
 function tableNameOf(qualified: string): string {
   return qualified.includes('.') ? qualified.slice(qualified.indexOf('.') + 1) : qualified
+}
+
+/** 目标库名（取自目标数据源；任务里不允许跨库）。 */
+const sinkDatabase = computed(() => sinkData.value?.database ?? '')
+
+/** 界面上展示的库前缀：`ods.`；未配置库名时为空串。 */
+const sinkDbPrefix = computed(() => (sinkDatabase.value ? `${sinkDatabase.value}.` : ''))
+
+/** 裸表名 → `库.表`，payload / 体检 / Key 模型读取都用它，保证三者永远同一个名字。 */
+function qualifiedSink(table: EditableRoute): string {
+  const name = table.sinkTableName.trim()
+  return sinkDatabase.value ? `${sinkDatabase.value}.${name}` : name
+}
+
+/** 目标表名与源表名不同 = 表级改名（同名是默认值，改名的行单独打标）。 */
+function sinkRenamed(table: EditableRoute): boolean {
+  return table.sinkTableName.trim() !== tableNameOf(table.sourceTable)
+}
+
+/** 与后端 SqlIdentifiers / TaskSpecValidator 同一规则：两者都会对表名做白名单校验。 */
+const SINK_TABLE_NAME = /^[A-Za-z0-9_$]{1,64}$/
+
+/** 目标表名不合法（空值 / 非法字符 / 超长）：后端会 400，界面先拦一道。 */
+const badSinkTables = computed(() =>
+  form.tables.filter((table) => !SINK_TABLE_NAME.test(table.sinkTableName.trim())),
+)
+
+/**
+ * 同一任务里两张源表指向同一张目标表。
+ *
+ * <p>这不是"界面限制得太严"：引擎校验 `route.sink-table 重复` 会直接拒绝，
+ * 因为两张源表写同一张表会互相覆盖（多源合并成一张表属于 ETL，不在本平台范围内）。
+ */
+const duplicateSinkTables = computed(() => {
+  const counts = new Map<string, number>()
+  for (const table of form.tables) {
+    const key = qualifiedSink(table)
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return [...counts.entries()].filter(([, count]) => count > 1).map(([key]) => key)
+})
+
+/** 目标表名/重复的保存前守卫（与"全不选禁止保存"同一套做法）。 */
+function guardSinkTables(): boolean {
+  if (badSinkTables.value.length > 0) {
+    const names = badSinkTables.value
+      .map((table) => table.sinkTableName.trim() || '(空)')
+      .join('、')
+    notifyError(`目标表名不合法：${names}；只允许字母、数字、下划线、$，长度 1-64`)
+    return false
+  }
+  if (duplicateSinkTables.value.length > 0) {
+    notifyError(
+      `目标表重复：${duplicateSinkTables.value.join('、')}。`
+        + '同一任务里两张源表写同一张目标表会互相覆盖；请改成不同目标表，或拆成多个任务',
+    )
+    return false
+  }
+  return true
+}
+
+/**
+ * 目标表名提交（blur / 回车）后重读 Key 模型。
+ *
+ * <p>用 `@change` 而不是 `@input`：每敲一个字就查一次元数据没有意义，
+ * 而且 `partial_columns` 的可用性取决于**最终表名**的 Key 模型。
+ * 改名同时作废旧的结构体检与试校验结论——它们是对旧表算出来的。
+ */
+function onSinkTableNameChange(table: EditableRoute): void {
+  table.sinkTableName = table.sinkTableName.trim()
+  schemaReports.value = []
+  validated.value = null
+  yamlPreview.value = ''
+  void loadSinkKeyModels()
 }
 
 /** 选中表变化：为新表按真实结构预填字段映射（默认同名），保证“看到的就是真实列”。 */
@@ -263,10 +471,10 @@ async function onTablesChange(selected: string[]) {
       next.push(kept)
       continue
     }
-    const sinkDatabase = sinkData.value?.database
     const route: EditableRoute = {
       sourceTable,
-      sinkTable: sinkDatabase ? `${sinkDatabase}.${tableNameOf(sourceTable)}` : tableNameOf(sourceTable),
+      // 默认与源表同名；用户可以在「目标表」输入框里改成别的表名（表级映射）
+      sinkTableName: tableNameOf(sourceTable),
       columns: [],
     }
     next.push(route)
@@ -296,18 +504,19 @@ async function loadColumns(route: EditableRoute) {
 /** 读目标表 Key 模型：决定"只同步部分列"是否可行（仅 UNIQUE KEY 支持部分列更新）。 */
 async function loadSinkKeyModels(): Promise<void> {
   for (const table of form.tables) {
-    if (sinkKeyModels.value[table.sinkTable] !== undefined) {
+    const key = qualifiedSink(table)
+    if (sinkKeyModels.value[key] !== undefined) {
       continue
     }
     try {
-      const schema = await readTableSchema(form.sinkDatasourceId, tableNameOf(table.sinkTable))
+      const schema = await readTableSchema(form.sinkDatasourceId, table.sinkTableName.trim())
       sinkKeyModels.value = {
         ...sinkKeyModels.value,
-        [table.sinkTable]: schema.keyModel?.type ?? null,
+        [key]: schema.keyModel?.type ?? null,
       }
     } catch {
       // 读不到目标结构时保持 unknown：界面会提示"无法确认"，提交时后端还会再判一次
-      sinkKeyModels.value = { ...sinkKeyModels.value, [table.sinkTable]: null }
+      sinkKeyModels.value = { ...sinkKeyModels.value, [key]: null }
     }
   }
 }
@@ -331,7 +540,6 @@ function guardEmptySelection(): boolean {
 }
 
 function buildPayload(): TaskPayload {
-  const sinkDatabase = sinkData.value?.database
   return {
     name: form.name.trim(),
     description: form.description.trim() || undefined,
@@ -341,16 +549,19 @@ function buildPayload(): TaskPayload {
     schemaChangeBehavior: form.schemaChangeBehavior,
     serverId: form.serverId.trim() || undefined,
     sequenceColumn: form.sequenceColumn.trim() || undefined,
+    // ETL 关闭时不带任何 ETL 字段：旧任务/旧客户端行为与 P2 之前完全一致
+    ...etlPayloadOf(form.etlEnabled, undefined),
     tables: form.tables.map((table) => ({
       sourceTable: table.sourceTable,
-      sinkTable: sinkDatabase
-        ? `${sinkDatabase}.${tableNameOf(table.sinkTable)}`
-        : table.sinkTable,
+      // 表级映射：目标表名可以是别的名字（库名固定取目标数据源）
+      sinkTable: qualifiedSink(table),
       // 只提交勾选的列。一列都没勾的情况已被 guardEmptySelection 挡住，
       // 所以这里不会再产生"空列数组 = 全列直通"的歧义。
       columns: table.columns
         .filter((column) => column.enabled !== false)
         .map((column) => ({ sourceColumn: column.sourceColumn, sinkColumn: column.sinkColumn })),
+      // 只有启用 ETL 且该表确实配了内容才提交，保证"没开 ETL 的任务"快照不变
+      ...etlPayloadOf(form.etlEnabled, table.etl),
     })),
     partialColumnUpdate: hasSubset.value ? form.partialColumnUpdate : false,
     sharedTableWriteAcknowledged: form.sharedTableWriteAcknowledged,
@@ -395,9 +606,7 @@ async function onCheckSchema(): Promise<void> {
       sinkDatasourceId: form.sinkDatasourceId,
       tables: form.tables.map((table) => ({
         sourceTable: table.sourceTable,
-        sinkTable: sinkData.value?.database
-          ? `${sinkData.value.database}.${tableNameOf(table.sinkTable)}`
-          : table.sinkTable,
+        sinkTable: qualifiedSink(table),
         columns: table.columns
           .filter((column) => column.enabled !== false)
           .map((column) => ({ sourceColumn: column.sourceColumn, sinkColumn: column.sinkColumn })),
@@ -418,6 +627,9 @@ async function onCheckSchema(): Promise<void> {
 }
 
 async function onValidate() {
+  if (!guardSinkTables()) {
+    return
+  }
   if (!guardEmptySelection()) {
     return
   }
@@ -453,6 +665,9 @@ async function onSave() {
   }
   if (form.tables.length === 0) {
     notifyError('请至少选择一张表')
+    return
+  }
+  if (!guardSinkTables()) {
     return
   }
   if (!guardEmptySelection()) {
@@ -563,8 +778,29 @@ const columnCount = computed(() =>
       <section class="form-section">
         <div class="section-head">
           <span class="section-title">表与字段映射</span>
-          <span class="section-hint">勾选要同步的列；至少勾一列</span>
+          <span class="section-hint">目标表名可改（默认同名）；勾选要同步的列</span>
         </div>
+
+        <!--
+          ETL 开关：只有服务端开启了能力（capabilities 可读）才显示。
+          关闭时隐藏且不进 payload —— 这样旧任务保存出来的 YAML 与原来逐字节一致。
+        -->
+        <el-form-item v-if="etlCapabilities" label="数据转换（ETL）">
+          <el-switch v-model="form.etlEnabled" data-test="etl-enabled-switch" />
+          <span class="hint">
+            开启后可对每张表配置计算列与行过滤；默认关闭，旧任务不受影响
+          </span>
+          <el-alert
+            v-if="form.etlEnabled"
+            class="etl-risk"
+            type="warning"
+            :closable="false"
+            show-icon
+            data-test="etl-risk-alert"
+            title="修改过滤条件不会清理目标表已有数据"
+            description="按旧规则写入、新规则已不匹配的行会留在 Doris 里；平台不会自动清空目标表，目标表非空时服务端会拒绝保存过滤变更。"
+          />
+        </el-form-item>
         <el-form-item label="同步表" required>
           <el-select
             :model-value="form.tables.map((table) => table.sourceTable)"
@@ -581,6 +817,20 @@ const columnCount = computed(() =>
           <span class="hint">已选 {{ form.tables.length }} 张表、{{ columnCount }} 个字段</span>
         </el-form-item>
 
+        <el-alert
+          v-if="sinkTablesError"
+          class="sink-tables-error"
+          type="warning"
+          :closable="false"
+          show-icon
+          data-test="sink-tables-error"
+          :title="`未能读取目标库的表清单：${sinkTablesError}（已临时允许手输表名）`"
+        >
+          <el-button link size="small" data-test="sink-tables-retry" @click="loadSinkTableOptions">
+            重新读取
+          </el-button>
+        </el-alert>
+
         <div v-if="form.tables.length" class="mapping" data-test="task-mapping">
           <div class="mapping-title">
             字段映射（勾选要同步的列；至少要勾一列）
@@ -588,12 +838,66 @@ const columnCount = computed(() =>
           <el-collapse>
             <el-collapse-item v-for="table in form.tables" :key="table.sourceTable" :name="table.sourceTable">
               <template #title>
-                <span class="mapping-table">{{ table.sourceTable }}</span>
+                <span class="mapping-table" :title="table.sourceTable">{{ table.sourceTable }}</span>
                 <span class="mapping-arrow">→</span>
-                <span class="mapping-table">{{ table.sinkTable }}</span>
+                <span class="mapping-table" :title="qualifiedSink(table)">{{ qualifiedSink(table) }}</span>
                 <span class="mapping-count">{{ table.columns.length }} 列</span>
                 <span v-if="loadingSchema === table.sourceTable" class="mapping-loading">读取结构中…</span>
               </template>
+
+              <!--
+                表级映射：源表 t_busiform 可以写到目标库的 t_order_master。
+                库名固定取目标数据源（任务里不允许跨库），所以这里只让改表名——
+                把库名做成可编辑的，只会多出一种"填了但后端必拒"的错。
+              -->
+              <div class="sink-row">
+                <span class="sink-row__label">目标表</span>
+                <span v-if="sinkDbPrefix" class="sink-row__db da-mono">{{ sinkDbPrefix }}</span>
+                <el-select
+                  v-model="table.sinkTableName"
+                  size="small"
+                  filterable
+                  :loading="loadingSinkTables"
+                  :allow-create="sinkTableOptionsFailed"
+                  class="sink-row__select"
+                  placeholder="从目标库选择表（默认同名）"
+                  :data-test="`sink-table-name-${table.sourceTable}`"
+                  @change="onSinkTableNameChange(table)"
+                >
+                  <el-option
+                    v-for="name in sinkOptionsFor(table)"
+                    :key="name"
+                    :label="name"
+                    :value="name"
+                  />
+                </el-select>
+                <el-tag
+                  v-if="sinkTableMissing(table)"
+                  type="danger"
+                  size="small"
+                  data-test="sink-table-missing"
+                >
+                  不在目标库
+                </el-tag>
+                <el-tag
+                  v-if="sinkRenamed(table)"
+                  type="warning"
+                  size="small"
+                  data-test="sink-table-renamed"
+                >
+                  改名
+                </el-tag>
+                <el-tag v-else type="info" size="small">同名</el-tag>
+              </div>
+              <div
+                v-if="sinkRenamed(table) && sinkKeyModels[qualifiedSink(table)] === null"
+                class="sink-row__hint"
+                data-test="sink-table-unreadable"
+              >
+                未读取到 {{ qualifiedSink(table) }} 的结构：请确认目标表已建好、账号可读
+                （平台不会自动建表）
+              </div>
+
               <div class="mapping-toolbar">
                 <span class="mapping-selected" data-test="mapping-selected">
                   已选 {{ selectedCount(table) }} / {{ table.columns.length }} 列
@@ -641,6 +945,31 @@ const columnCount = computed(() =>
                   <el-tag v-else-if="row.sinkColumn && row.sinkColumn !== row.sourceColumn" type="warning" size="small">改名</el-tag>
                   <el-tag v-else type="info" size="small">同名</el-tag>
                 </div>
+              </div>
+
+              <!--
+                P2：数据转换（计算列 + 行过滤）。
+                默认收起：ETL 是增量能力，旧任务/旧习惯不该被它打扰；
+                开关关闭时这里的任何内容都不会进 payload。
+              -->
+              <div v-if="form.etlEnabled" class="etl-block" :data-test="`etl-panel-${table.sourceTable}`">
+                <div class="etl-block__head">
+                  <span class="etl-block__title">数据转换</span>
+                  <span class="etl-block__hint">
+                    仅在本环境启用 ETL 时可用；表达式保存为 AST，文本仅预览
+                  </span>
+                </div>
+                <EtlConfigPanel
+                  :model-value="etlOf(table)"
+                  :source-datasource-id="form.sourceDatasourceId"
+                  :sink-datasource-id="form.sinkDatasourceId"
+                  :source-table="table.sourceTable"
+                  :sink-table="qualifiedSink(table)"
+                  :columns="table.columns.map((column) => column.sourceColumn)"
+                  :capabilities="etlCapabilities"
+                  :has-previous-filter="Boolean(previousEtlFilter(table.sourceTable))"
+                  @update:model-value="patchEtl(table, $event)"
+                />
               </div>
             </el-collapse-item>
           </el-collapse>
@@ -822,6 +1151,37 @@ const columnCount = computed(() =>
 }
 
 /* 标题前的一小段琥珀刻度：全站"章节"统一的记号，用量控制在一屏 2% 以内 */
+/* ── ETL 块（数据转换） ─────────────────────────────────────── */
+.etl-block {
+  margin-top: var(--da-space-3);
+  padding-top: var(--da-space-3);
+  border-top: 1px dashed var(--da-border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--da-space-2);
+}
+
+.etl-block__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--da-space-2);
+}
+
+.etl-block__title {
+  font-size: var(--da-font-sm);
+  font-weight: var(--da-weight-semibold);
+  color: var(--da-text-strong);
+}
+
+.etl-block__hint {
+  font-size: var(--da-font-xs);
+  color: var(--da-text-muted);
+}
+
+.etl-risk {
+  margin-top: var(--da-space-2);
+}
+
 .section-title::before {
   content: '';
   width: 2px;
@@ -894,21 +1254,75 @@ const columnCount = computed(() =>
 }
 
 .mapping-table {
+  /* 改名后目标表名可能比源表名长，两个都必须是可收缩的：
+     否则长表名会把折叠标题行撑出横向溢出（1280 宽下实测溢出 35px）。 */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--da-font-mono);
   font-size: var(--da-font-sm);
   color: var(--da-text-strong);
 }
 
 .mapping-arrow {
+  flex: none;
   margin: 0 var(--da-space-2);
   color: var(--da-text-faint);
 }
 
 .mapping-count,
 .mapping-loading {
+  flex: none;
   margin-left: var(--da-space-3);
   font-size: var(--da-font-2xs);
   color: var(--da-text-muted);
+}
+
+/*
+ * 表级映射行：库名只读 + 表名可编辑。
+ * 库名单独成一个灰字前缀（而不是并进输入框），是为了让人一眼看出"库改不了、只能改表名"，
+ * 也避免把 `ods.` 当成可删的文本、最后拼出 `ods..t_order` 这类非法名。
+ */
+.sink-row {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+  margin-bottom: var(--da-space-2);
+}
+
+.sink-row__label {
+  flex: none;
+  font-size: var(--da-font-sm);
+  color: var(--da-text-muted);
+}
+
+.sink-row__db {
+  flex: none;
+  font-size: var(--da-font-sm);
+  color: var(--da-text-muted);
+}
+
+.sink-row__select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 与 .col-sink 同理：small 尺寸的固定宽度会把弹性行撑破 */
+.sink-row__select :deep(.el-select__wrapper) {
+  width: 100%;
+}
+
+.sink-tables-error {
+  margin-bottom: var(--da-space-2);
+}
+
+.sink-row__hint {
+  margin: 0 0 var(--da-space-2);
+  font-size: var(--da-font-2xs);
+  color: var(--da-text-muted);
+  line-height: var(--da-line-relaxed);
 }
 
 .mapping-toolbar {

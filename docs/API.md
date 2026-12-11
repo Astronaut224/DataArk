@@ -531,6 +531,49 @@ Doris 表结构响应片段：
 }
 ```
 
+## 5.5 实时 ETL 校验与试算（P2）
+
+> 受服务端开关 `dataark.etl.enabled` 控制，**默认关闭**；关闭时两个接口都返回 `403 ETL_DISABLED`
+> （语义是"本环境未启用该能力"，不是参数错误）。生产环境在 G 门禁通过前必须保持关闭。
+
+### 5.5.1 能力清单
+
+`GET /api/v1/etl/capabilities`
+
+返回函数白名单（`ROUND` / `UPPER`，含参数类型）、可用类型、限制与**禁止项**。
+这是能力的**唯一真源**，前端不得重复维护一套规则——两边一旦漂移，用户会看到"界面允许但后端拒绝"。
+
+### 5.5.2 校验与样本试算
+
+`POST /api/v1/etl/validate`（**不落库**，只做校验与预览）
+
+请求要点：
+
+| 字段 | 说明 |
+|---|---|
+| `sourceTable` / `sinkTable` | `db.table` |
+| `computedColumns[].expression` | **AST JSON**（唯一真实来源） |
+| `filter.expression` | AST JSON；**仅可引用源表字段**（引用计算列返回 `E310`，属产品边界） |
+| `sampleTrial` | `true` 时执行真实样本试算（只读、限行、有审计） |
+
+响应 `data.status` 是**四态**，不可折叠：
+
+| 状态 | 含义 | 界面要求 |
+|---|---|---|
+| `PASSED` | 静态 + L4 编译校验都通过 | 显示"校验通过" |
+| `FAILED` | 有静态问题或 L4 编译失败 | 显示问题码、字段与建议 |
+| `L4_UNAVAILABLE` | 缺少 CDC 依赖，**没有**被真实引擎验证 | 显示"未验证"，**不得**显示通过 |
+| `UNVERIFIED` | 未执行编译校验 | 显示"未验证" |
+
+`problems[]` 每项含 `code`（稳定问题码）、`field`（出错的计算列/`filter`）、`message`、`suggestion`（可执行修正建议）。
+
+样本试算（`trial`）只回显**被引用的源列**与计算结果，并逐行标注 `filterPassed`；
+`truncated=true` 表示被行数上限截断（必须如实展示）。
+
+**不会提交 Flink 作业**：静态与 L4 都在服务端离线完成，因此前端频繁校验不会在集群堆作业。
+
+---
+
 ## 6. 同步任务接口（T005）
 
 | 方法 | 路径 | 说明 |
@@ -589,6 +632,27 @@ transform:
 ```
 
 未改名的列不会输出 `AS`，避免无意义的表达式。
+
+### 6.3.1 表级映射：目标表名可以与源表不同（ADR-0060）
+
+`tables[].sinkTable` 是自由的 `db.table`：**表名可以与源表不同**（`demo.t_busiform` →
+`ods.t_order_master`），只有**库**必须等于目标数据源配置的库（否则 400）。
+
+```yaml
+route:
+  - source-table: "demo.t_busiform"
+    sink-table: "ods.t_order_master"
+```
+
+- 引擎支持且有测试（`sink-table: ods.dwd_orders`）；**历史补数、核对、多余键修复都按同一个
+  `route.sinkTable()` 读写**，所以改名在实时与补数两条链路上一致生效；
+- 界面入口（2026-12-10 起）：任务弹窗每张表下有「目标表」**下拉**，选项来自
+  `GET /datasources/{sinkId}/tables`（已过滤 VIEW），**库名前缀只读**、默认与源表同名；
+  清单读不到时退化为手输并提示原因；
+- **同一任务内不允许两张源表指向同一张目标表**（引擎校验 `route.sink-table 重复`，保存 400）。
+  多源合并成一张宽表属 ETL，不在本平台范围；跨任务"各写不同列"见 §4.x；
+- 目标表仍需**事前在 Doris 建好**：平台不执行任何目标库 DDL（建表策略见 §8 与
+  [DEPLOY-CROSS-NET](DEPLOY-CROSS-NET.md) 的坑 2）。
 
 ## 7. 任务运行接口（T006）
 

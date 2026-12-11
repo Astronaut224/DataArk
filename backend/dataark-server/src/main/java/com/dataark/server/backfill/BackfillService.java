@@ -94,7 +94,9 @@ public class BackfillService {
     private final ReconcileRepository reconcileRepository;
     /** B69 决策 5：恢复会话的「待恢复」窗口也要挡住补数。 */
     private final RecoveryRepository recoveryRepository;
+    private final EtlBackfillRenderer etlBackfillRenderer;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public BackfillService(
             BackfillRepository repository,
             TaskService taskService,
@@ -107,7 +109,8 @@ public class BackfillService {
             RunRepository runRepository,
             ObjectMapper objectMapper,
             ReconcileRepository reconcileRepository,
-            RecoveryRepository recoveryRepository) {
+            RecoveryRepository recoveryRepository,
+            EtlBackfillRenderer etlBackfillRenderer) {
         this.repository = repository;
         this.taskService = taskService;
         this.datasourceRepository = datasourceRepository;
@@ -120,6 +123,25 @@ public class BackfillService {
         this.objectMapper = objectMapper;
         this.reconcileRepository = reconcileRepository;
         this.recoveryRepository = recoveryRepository;
+        this.etlBackfillRenderer = etlBackfillRenderer;
+    }
+
+    /**
+     * 兼容构造器：不含 ETL 渲染器（旧测试用）。
+     *
+     * <p>ETL 任务走到补数时会显式报错，而不是静默按非 ETL 处理——静默降级会让补数悄悄少算计算列。
+     */
+    public BackfillService(
+            BackfillRepository repository, TaskService taskService,
+            DataSourceRepository datasourceRepository, SecretCipher secretCipher,
+            BackfillSourceReader sourceReader, DorisStreamLoadClient loadClient,
+            @Qualifier("backfillRunnableExecutor") Executor executor,
+            AuditLogRepository auditLogRepository, RunRepository runRepository,
+            ObjectMapper objectMapper, ReconcileRepository reconcileRepository,
+            RecoveryRepository recoveryRepository) {
+        this(repository, taskService, datasourceRepository, secretCipher, sourceReader, loadClient,
+                executor, auditLogRepository, runRepository, objectMapper, reconcileRepository,
+                recoveryRepository, null);
     }
 
     // ------------------------------------------------------------------ 创建
@@ -146,6 +168,13 @@ public class BackfillService {
             throw ApiException.conflict("该表已有未结束的补数作业（" + active.id() + "，status="
                     + active.status() + "）；等它结束或先取消，再建新的");
         });
+
+        // P3 护栏：ETL 任务的三类禁止场景（部分输出字段 / partial_columns / 共享目标表 / filter+实时并发）
+        List<String> requestColumns = request.columns() == null ? List.of()
+                : request.columns().stream().map(CreateBackfillRequest.ColumnRequest::sourceColumn).toList();
+        EtlBackfillGuard.checkCreate(document, route, requestColumns,
+                runRepository.findActive(taskId).isPresent(),
+                document.etlEnabled() ? taskService.etlFilterConflicts(document, taskId) : List.of());
 
         BackfillMode mode = parseMode(request.mode());        int shardCount = request.shardCount() == null ? DEFAULT_SHARDS : request.shardCount();
         int batchSize = request.batchSize() == null ? DEFAULT_BATCH_SIZE : request.batchSize();
@@ -175,6 +204,13 @@ public class BackfillService {
                 plans.size(), batchSize, maxAttempts, BackfillStatus.PLANNED, false,
                 plans.size(), 0, 0, 0L, null, now, null, null, now);
         repository.insertJob(job);
+
+        // ETL 绑定：**创建时固化**（表达式文本、版本、规则版本、快照指纹）。
+        // 之后执行/续跑只读这份快照，运行中改配置不影响在跑的作业。
+        BackfillEtlBinding binding = renderBinding(job, document, route);
+        if (binding != null) {
+            repository.insertEtl(binding);
+        }
 
         List<BackfillShardRecord> shards = plans.stream()
                 .map(plan -> new BackfillShardRecord(
@@ -364,8 +400,17 @@ public class BackfillService {
     public BackfillJobView start(String jobId) {
         BackfillJobRecord job = requireJob(jobId);
         // B07：创建到启动之间实时同步可能被拉起来，执行前再校验一次
-        guardAgainstRealtimeWrite(taskService.require(job.taskId()),
-                taskService.documentOfVersion(job.taskId(), job.taskVersion()));
+        TaskSpecDocument launchDocument = taskService.documentOfVersion(job.taskId(), job.taskVersion());
+        guardAgainstRealtimeWrite(taskService.require(job.taskId()), launchDocument);
+        // P3：ETL 约束在启动/重试入口同样生效（不能只在创建时校验）
+        launchDocument.routes().stream()
+                .filter(item -> item.sourceTable().endsWith("." + job.tableName()))
+                .findFirst()
+                .ifPresent(route -> EtlBackfillGuard.checkLaunch(launchDocument, route,
+                        runRepository.findActive(job.taskId()).isPresent(),
+                        launchDocument.etlEnabled()
+                                ? taskService.etlFilterConflicts(launchDocument, job.taskId())
+                                : List.of()));
         if (job.status() == BackfillStatus.RUNNING) {
             throw ApiException.conflict("补数作业正在运行中：" + jobId);
         }
@@ -559,6 +604,8 @@ public class BackfillService {
             try {
                 DataSourceRecord source = sourceDataSource(job);
                 List<BackfillSourceReader.ColumnPair> columns = columnsOf(job);
+                BackfillEtlBinding binding = repository.findEtl(job.id()).orElse(null);
+                List<BackfillSourceReader.ComputedColumn> computed = computedColumnsOf(binding);
                 List<String> fenodes = List.of(fenodeOf(job));
                 // 进入分片就先落一次 RUNNING：让"正在执行"这件事在库里有痕迹，
                 // 而不是跑完才第一次出现（否则慢分片与卡死无法区分）
@@ -574,6 +621,7 @@ public class BackfillService {
                         new BackfillSourceReader.ShardReadRequest(
                                 jdbcUrlOf(source), source.username(), password, source.database(),
                                 job.tableName(), shard.predicate(), job.rangeColumn(), columns,
+                                computed, binding == null ? null : binding.filterSql(),
                                 job.batchSize()),
                         batch -> {
                             if (batch.isEmpty()) {
@@ -737,8 +785,19 @@ public class BackfillService {
         return secretCipher.decrypt(source.id(), secret);
     }
 
+    /**
+     * 列映射：**从绑定版本读**，不是当前版本。
+     *
+     * <p>原实现用 {@code currentDocument} 会导致"续跑时配置已被改过"的作业按新配置读取，
+     * 与已写入的分片不一致（P3 修正）。版本不存在时退回当前版本只是为了兼容历史作业。
+     */
     private List<BackfillSourceReader.ColumnPair> columnsOf(BackfillJobRecord job) {
-        TaskSpecDocument document = taskService.currentDocument(job.taskId());
+        TaskSpecDocument document;
+        try {
+            document = taskService.documentOfVersion(job.taskId(), job.taskVersion());
+        } catch (RuntimeException e) {
+            document = taskService.currentDocument(job.taskId());
+        }
         return document.routes().stream()
                 .filter(route -> route.sourceTable().endsWith("." + job.tableName()))
                 .findFirst()
@@ -747,6 +806,34 @@ public class BackfillService {
                                 column.sourceColumn(), column.sinkColumn()))
                         .toList())
                 .orElse(List.of());
+    }
+
+    /** 从固化绑定里取出计算列（执行期不重新渲染表达式）。 */
+    private static List<BackfillSourceReader.ComputedColumn> computedColumnsOf(BackfillEtlBinding binding) {
+        if (binding == null) {
+            return List.of();
+        }
+        return EtlBackfillRenderer.parseProjection(binding.projectionJson()).stream()
+                .map(entry -> new BackfillSourceReader.ComputedColumn(entry.getKey(), entry.getValue()))
+                .toList();
+    }
+
+    /** 渲染并固化绑定；非 ETL 表返回 {@code null}（走原有补数路径）。 */
+    private BackfillEtlBinding renderBinding(BackfillJobRecord job, TaskSpecDocument document,
+                                             TableRouteSpec route) {
+        if (!document.etlEnabled() || !route.hasEtl()) {
+            return null;
+        }
+        if (etlBackfillRenderer == null) {
+            throw ApiException.badRequest(
+                    "该任务启用了数据转换（ETL），但补数服务未装配表达式渲染器，拒绝按非 ETL 方式补数");
+        }
+        try {
+            return etlBackfillRenderer.render(job.id(), job.taskVersion(), document.etlRulesVersion(),
+                    taskService.require(job.taskId()).sourceDatasourceId(), route, document.toString());
+        } catch (IllegalStateException e) {
+            throw ApiException.badRequest("补数无法使用该 ETL 配置：" + e.getMessage());
+        }
     }
 
     private String jdbcUrlOf(DataSourceRecord source) {

@@ -235,6 +235,22 @@ public class JdbcMetadataReader implements MetadataReader {
      * 让平台代跑一次只读聚合，既避免用户连库写 SQL，也保证建议值与谓词语义一致。
      */
     @Override
+    public long countRows(ConnectionTarget target, String table) {
+        SqlIdentifiers.requireIdentifier(table, "表名");
+        return withConnection(target, connection -> {
+            String sql = "SELECT COUNT(*) AS row_count FROM `" + target.database() + "`.`" + table + "`";
+            try (Statement statement = connection.createStatement()) {
+                statement.setQueryTimeout(queryTimeoutSeconds());
+                try (ResultSet rs = statement.executeQuery(sql)) {
+                    if (!rs.next()) {
+                        throw ApiException.badRequest("统计行数失败：" + table);
+                    }
+                    return rs.getLong("row_count");
+                }
+            }
+        });
+    }
+
     public TableBounds bounds(ConnectionTarget target, String table, String column) {
         SqlIdentifiers.requireIdentifier(table, "表名");
         SqlIdentifiers.requireIdentifier(column, "列名");

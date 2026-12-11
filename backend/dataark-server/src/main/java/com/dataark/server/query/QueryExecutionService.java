@@ -217,6 +217,25 @@ public class QueryExecutionService {
     }
 
     /** 在受控连接上执行任务：解密口令、打开只读连接、并发闸门、审计。 */
+    /**
+     * ETL 样本试算：执行**平台自己拼好**的只读 SELECT（不接受用户 SQL）。
+     *
+     * <p>为什么单独一个入口而不是复用 {@link #run}：{@code run} 面向"用户手写 SQL"，
+     * 这里执行的是平台渲染器产出的表达式投影，语义上属于功能内部查询。
+     * 但资源边界必须与浏览表数据一致——同一个只读连接、同一个超时、同一个行数上限、
+     * 同样的截断标注与审计，避免出现"试算把库拖垮"的旁路。
+     *
+     * @param label 审计用的标签（形如 {@code etl-preview:db.table}）
+     */
+    public QueryResult preview(String datasourceId, String label, String sql, Integer limit) {
+        int maxRows = clamp(limit, Math.min(properties.rows(), 50), properties.hardRows());
+        return withConnection(datasourceId, connection -> {
+            QueryResult result = executeOn(connection, sql, maxRows, properties.timeout());
+            audit(datasourceId, label, sql, result);
+            return result;
+        });
+    }
+
     private QueryResult withConnection(String datasourceId, SqlWork work) {
         DataSourceRecord record = datasourceRepository.findById(datasourceId)
                 .orElseThrow(() -> ApiException.notFound("数据源不存在: " + datasourceId));

@@ -36,7 +36,33 @@ public interface BackfillSourceReader {
              */
             String orderByColumn,
             List<ColumnPair> columns,
+            /** ETL 计算列（P3）：平台渲染好的 MySQL 表达式，运行时原样使用，**不再重算**。 */
+            List<ComputedColumn> computedColumns,
+            /** ETL 行过滤（P3）：MySQL 表达式，追加在分片谓词之后；null 表示无过滤。 */
+            String filterText,
             int batchSize) {
+
+        /** 兼容构造：非 ETL 任务走这条路（字段全为 null/空），行为与改造前一致。 */
+        public ShardReadRequest(String jdbcUrl, String username, String password, String database,
+                                String table, String predicate, String orderByColumn,
+                                List<ColumnPair> columns, int batchSize) {
+            this(jdbcUrl, username, password, database, table, predicate, orderByColumn, columns,
+                    List.of(), null, batchSize);
+        }
+
+        public boolean hasEtl() {
+            return (computedColumns != null && !computedColumns.isEmpty())
+                    || (filterText != null && !filterText.isBlank());
+        }
+    }
+
+    /**
+     * 计算列：目标列名 + 平台渲染的 MySQL 表达式。
+     *
+     * @param sinkColumn 目标列（Stream Load 的行 key）
+     * @param mysqlText  {@code MysqlRenderer} 产出的表达式；**不接受任何用户拼接的 SQL 片段**
+     */
+    record ComputedColumn(String sinkColumn, String mysqlText) {
     }
 
     /**
