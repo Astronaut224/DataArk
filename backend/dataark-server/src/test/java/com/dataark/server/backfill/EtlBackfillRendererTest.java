@@ -138,6 +138,9 @@ class EtlBackfillRendererTest {
 
         assertThatThrownBy(() -> renderer.render("bf_4", 1, 1, "src", route(bad, null), "{}"))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("无法用于补数");
+                // 文案中性化：同一渲染器同时服务补数（P3）与核对（P4），
+                // 断言应盯「哪一列 + 什么原因」，而不是绑死某个用途的措辞
+                .hasMessageContaining("not_exists")
+                .hasMessageContaining("无法渲染");
     }
 }

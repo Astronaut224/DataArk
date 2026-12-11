@@ -18,6 +18,7 @@ import com.dataark.server.task.TaskRecord;
 import com.dataark.server.task.TaskService;
 import com.dataark.server.task.WriteConcurrency;
 import com.dataark.server.task.spec.ColumnMapping;
+import com.dataark.server.task.spec.ComputedColumnSpec;
 import com.dataark.server.task.spec.TableRouteSpec;
 import com.dataark.server.task.spec.TaskSpecDocument;
 import java.time.Instant;
@@ -78,6 +79,8 @@ public class ReconcileService {
     private final ReconcileRowSource sinkReader;
     private final Executor executor;
     private final AuditLogRepository auditLogRepository;
+    /** 计算列表达式渲染（与补数同一套规则：P4 要求两边不各写一份）。 */
+    private final com.dataark.server.backfill.EtlBackfillRenderer etlRenderer;
 
     public ReconcileService(
             ReconcileRepository repository,
@@ -89,7 +92,8 @@ public class ReconcileService {
             @Qualifier("reconcileSourceReader") ReconcileRowSource sourceReader,
             @Qualifier("reconcileSinkReader") ReconcileRowSource sinkReader,
             @Qualifier("reconcileExecutor") Executor executor,
-            AuditLogRepository auditLogRepository) {
+            AuditLogRepository auditLogRepository,
+            com.dataark.server.backfill.EtlBackfillRenderer etlRenderer) {
         this.repository = repository;
         this.shardRepository = shardRepository;
         this.metadataService = metadataService;
@@ -100,6 +104,7 @@ public class ReconcileService {
         this.sinkReader = sinkReader;
         this.executor = executor;
         this.auditLogRepository = auditLogRepository;
+        this.etlRenderer = etlRenderer;
     }
 
     // ------------------------------------------------------------------ 创建与启动
@@ -118,18 +123,36 @@ public class ReconcileService {
         List<String> mappedSinkColumns = columnMappingsOf(document, route).stream()
                 .map(ColumnMapping::sinkColumn)
                 .toList();
+        // P4：计算列也能被核对——它的期望值由**源库按同一份 AST 快照**算出来。
+        // 没有这一步，ETL 任务最该被核对的那几列反而永远核不到（2026-12-11 确认的能力缺口）。
+        boolean etlTask = document.etlEnabled() && route.hasEtl();
+        List<String> computedSinkColumns = etlTask
+                ? route.etl().computedColumns().stream().map(ComputedColumnSpec::sinkColumn).toList()
+                : List.of();
+        List<String> comparableColumns = new java.util.ArrayList<>(mappedSinkColumns);
+        for (String computed : computedSinkColumns) {
+            if (!comparableColumns.contains(computed)) {
+                comparableColumns.add(computed);
+            }
+        }
         List<String> keyColumns = normalizeColumns(request.keyColumns(), "组合键列");
         for (String column : keyColumns) {
             if (!mappedSinkColumns.contains(column)) {
                 throw ApiException.badRequest("组合键列 " + column + " 不在该表的字段映射里");
             }
+            if (computedSinkColumns.contains(column)) {
+                // 键必须两侧都可寻址；计算列在源库不存在，无法作为键
+                throw ApiException.badRequest("组合键列 " + column
+                        + " 是计算列，不能作为组合键（源库没有这一列）");
+            }
         }
+        // 缺省比对照样包含计算列：ETL 任务最重要的就是"算得对不对"
         List<String> comparedColumns = request.comparedColumns() == null || request.comparedColumns().isEmpty()
-                ? mappedSinkColumns
+                ? comparableColumns
                 : normalizeColumns(request.comparedColumns(), "比对列");
         for (String column : comparedColumns) {
-            if (!mappedSinkColumns.contains(column)) {
-                throw ApiException.badRequest("比对列 " + column + " 不在该表的字段映射里");
+            if (!comparableColumns.contains(column)) {
+                throw ApiException.badRequest("比对列 " + column + " 不在该表的字段映射或计算列里");
             }
         }
         // 键列必须参与比对，否则「同键不同内容」永远发现不了
@@ -387,6 +410,50 @@ public class ReconcileService {
         return new long[] {min, max};
     }
 
+    /**
+     * 构造**源侧**扫描请求：把计算列表达式与行过滤条件带上（P4）。
+     *
+     * <p>表达式只在 ETL 任务上出现，且来自绑定版本快照（不是用户输入的 SQL 片段）。
+     * 非 ETL 任务返回的请求与原实现等价（表达式为空、谓词不变）。
+     */
+    private ReconcileRowSource.ScanRequest sourceScanRequest(
+            ReconcileJobRecord job, TableRouteSpec route, DataSourceRecord source, String password,
+            List<String> keyColumns, List<String> comparedColumns, String shardPredicate) {
+        java.util.Map<String, String> expressions = java.util.Map.of();
+        String predicate = shardPredicate;
+        try {
+            com.dataark.server.backfill.EtlBackfillRenderer.ComputedTexts texts =
+                    etlRenderer.renderComputedTexts(source.id(), route);
+            if (texts != null) {
+                expressions = texts.expressions();
+                predicate = sourcePredicate(shardPredicate, texts.filterSql());
+            }
+        } catch (RuntimeException e) {
+            // 渲染失败必须让本片失败并保留原因：不允许"跳过计算列继续核"，
+            // 那会把"核对不了"伪装成"核对通过"
+            throw new IllegalStateException("计算列期望值渲染失败（任务 v" + job.taskVersion()
+                    + "）：" + e.getMessage(), e);
+        }
+        return new ReconcileRowSource.ScanRequest(
+                source, password, route.sourceTable(), keyColumns, comparedColumns, predicate,
+                job.maxKeys(), expressions);
+    }
+
+    /**
+     * 源侧谓词：分片条件 ∧ 行过滤条件（P4）。
+     *
+     * <p>两侧都必须加括号：filter 里一个 {@code OR} 就能让整片数据算错
+     * （{@code a AND b OR c} ≠ {@code a AND (b OR c)}）。没有 filter 时**逐字符返回原分片谓词**，
+     * 保证非 ETL 任务行为不变。
+     */
+    static String sourcePredicate(String shardPredicate, String filterSql) {
+        if (filterSql == null || filterSql.isBlank()) {
+            return shardPredicate;
+        }
+        String shard = shardPredicate == null || shardPredicate.isBlank() ? "1=1" : shardPredicate;
+        return "(" + shard + ") AND (" + filterSql + ")";
+    }
+
     /** 执行一个片：两侧扫描 → 比对 → 落样本 → 返回片结果。 */
     private ReconcileShardRecord runShard(ReconcileJobRecord job, ReconcileShardRecord shard, int shardCount,
                                           DataSourceRecord source, String password, DataSourceRecord sink,
@@ -396,9 +463,11 @@ public class ReconcileService {
         // 每片的样本预算：整体样本量不因分片数膨胀（否则 64 片会落 6400 条样本）
         int sampleBudget = Math.max(1, job.sampleLimit() / Math.max(1, shardCount));
         try {
-            ReconcileRowSource.ScanResult sourceResult = sourceReader.scan(new ReconcileRowSource.ScanRequest(
-                    source, password, route.sourceTable(), keyColumns, comparedColumns,
-                    shard.predicate(), job.maxKeys()));
+            // P4：源侧要用「同一份 AST 快照」的表达式算期望值，并把行过滤条件加到源侧谓词上。
+            // 目标端**不加** filter：它本来就只应包含过滤后的行（加了反而掩盖"该删没删"）。
+            ReconcileRowSource.ScanRequest sourceRequest = sourceScanRequest(
+                    job, route, source, password, keyColumns, comparedColumns, shard.predicate());
+            ReconcileRowSource.ScanResult sourceResult = sourceReader.scan(sourceRequest);
             ReconcileRowSource.ScanResult sinkResult = sinkReader.scan(new ReconcileRowSource.ScanRequest(
                     sink, sinkPassword, route.sinkTable(), keyColumns, comparedColumns,
                     shard.predicate(), job.maxKeys()));

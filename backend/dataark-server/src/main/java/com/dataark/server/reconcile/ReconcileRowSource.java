@@ -68,6 +68,12 @@ public interface ReconcileRowSource {
      * @param valueColumns 参与比对的列（含键列以外的列；可为空表示只比键）
      * @param predicate    可选的范围条件（由 {@code BackfillPlanner} 生成，已做注入防护）
      * @param maxKeys      最多扫描多少个键（超出即截断）
+     * @param expressions  目标列名 → **已编译的 MySQL 表达式**（P4）。
+     *                     <p>为什么需要：计算列（如 {@code c_amount}）在源库不存在，
+     *                     要核对它就必须让源库按**同一份 AST 快照**算出来。这里只接受
+     *                     {@code ExpressionCompiler} 产出的 {@code mysqlText}——
+     *                     **不是**用户可输入的 SQL 片段，因此不构成新的注入面。
+     *                     <p>为空表示"全是直通列"，SQL 与 P4 之前逐字符一致。
      */
     record ScanRequest(
             DataSourceRecord datasource,
@@ -76,7 +82,25 @@ public interface ReconcileRowSource {
             List<String> keyColumns,
             List<String> valueColumns,
             String predicate,
-            int maxKeys) {
+            int maxKeys,
+            java.util.Map<String, String> expressions) {
+
+        public ScanRequest {
+            expressions = expressions == null ? java.util.Map.of() : java.util.Map.copyOf(expressions);
+        }
+
+        /** 兼容构造：不带计算列表达式（非 ETL 任务与既有调用）。 */
+        public ScanRequest(DataSourceRecord datasource, String password, String qualifiedTable,
+                           List<String> keyColumns, List<String> valueColumns, String predicate,
+                           int maxKeys) {
+            this(datasource, password, qualifiedTable, keyColumns, valueColumns, predicate, maxKeys,
+                    java.util.Map.of());
+        }
+
+        /** 某列在源侧要用的投影文本（有表达式则用表达式，否则用标识符）。 */
+        public String projectionOf(String column) {
+            return expressions.get(column);
+        }
     }
 
     /**

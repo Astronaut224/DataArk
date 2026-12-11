@@ -100,7 +100,16 @@ public class JdbcReconcileRowSource implements ReconcileRowSource {
             if (index > 0) {
                 sql.append(", ");
             }
-            sql.append(SqlIdentifiers.quote(columns.get(index)));
+            String column = columns.get(index);
+            String expression = request.projectionOf(column);
+            if (expression == null || expression.isBlank()) {
+                // 直通列：与 P4 之前逐字符一致（金样测试锁定）
+                sql.append(SqlIdentifiers.quote(column));
+            } else {
+                // 计算列：让**源库按同一份 AST 快照**算出期望值，别名用目标列名。
+                // expression 只可能来自 ExpressionCompiler 的 mysqlText（见 ScanRequest 注释）。
+                sql.append(expression).append(" AS ").append(SqlIdentifiers.quote(column));
+            }
         }
         sql.append(" FROM ").append(SqlIdentifiers.requireQualifiedTable(
                 request.qualifiedTable(), "核对表名"));

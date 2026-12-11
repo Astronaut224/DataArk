@@ -48,4 +48,59 @@ class JdbcReconcileRowSourceTest {
         assertThat(sql).doesNotContain("WHERE");
         assertThat(sql).contains("ORDER BY");
     }
+
+    @Test
+    @DisplayName("P4 金样：没有表达式的列，SQL 与改造前逐字符一致")
+    void plainColumnsUnchanged() {
+        String sql = JdbcReconcileRowSource.buildSql(request("id >= 1"),
+                List.of("tenant_id", "id", "amount"));
+
+        assertThat(sql).isEqualTo("SELECT `tenant_id`, `id`, `amount` FROM ods.orders"
+                + " WHERE id >= 1 ORDER BY `tenant_id`, `id` LIMIT 1001");
+    }
+
+    @Test
+    @DisplayName("P4：计算列用表达式投影，并以目标列名作别名（期望值由源库按同一快照算）")
+    void computedColumnRendersExpression() {
+        ReconcileRowSource.ScanRequest req = new ReconcileRowSource.ScanRequest(
+                null, null, "shop.orders", List.of("id"),
+                List.of("id", "c_amount"), "id >= 1", 500,
+                java.util.Map.of("c_amount", "ROUND((`amount` / CAST(2 AS DECIMAL(12,4))), 2)"));
+
+        String sql = JdbcReconcileRowSource.buildSql(req, List.of("id", "c_amount"));
+
+        assertThat(sql).startsWith("SELECT `id`, ROUND((`amount` / CAST(2 AS DECIMAL(12,4))), 2) AS `c_amount` FROM shop.orders");
+        // 只多了一个投影表达式，排序/截断/谓词行为不变
+        assertThat(sql).contains("ORDER BY `id`");
+        assertThat(sql).contains("LIMIT 501");
+    }
+
+    @Test
+    @DisplayName("P4：表达式只作用于声明过的列，未声明的列仍走标识符")
+    void expressionDoesNotLeakToOtherColumns() {
+        ReconcileRowSource.ScanRequest req = new ReconcileRowSource.ScanRequest(
+                null, null, "shop.orders", List.of("id"), List.of("id", "amount", "c_amount"),
+                null, 10, java.util.Map.of("c_amount", "UPPER(`s1`)"));
+
+        String sql = JdbcReconcileRowSource.buildSql(req, List.of("id", "amount", "c_amount"));
+
+        assertThat(sql).startsWith("SELECT `id`, `amount`, UPPER(`s1`) AS `c_amount` FROM shop.orders");
+        assertThat(sql).doesNotContain("WHERE");
+    }
+
+    @Test
+    @DisplayName("P4：source 谓词 = (分片) AND (filter)，两者都加括号")
+    void sourcePredicateCombinesFilter() {
+        assertThat(ReconcileService.sourcePredicate("id >= 1 AND id < 100", "qty > 0 OR status = 'PAID'"))
+                .isEqualTo("(id >= 1 AND id < 100) AND (qty > 0 OR status = 'PAID')");
+    }
+
+    @Test
+    @DisplayName("P4 金样：没有 filter 时谓词逐字符不变（非 ETL 任务不受影响）")
+    void sourcePredicateUnchangedWithoutFilter() {
+        assertThat(ReconcileService.sourcePredicate("id >= 1 AND id < 100", null))
+                .isEqualTo("id >= 1 AND id < 100");
+        assertThat(ReconcileService.sourcePredicate("id >= 1", "  "))
+                .isEqualTo("id >= 1");
+    }
 }

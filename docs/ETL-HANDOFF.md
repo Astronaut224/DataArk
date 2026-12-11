@@ -9,8 +9,9 @@
 
 ## 1. 一句话状态
 
-**P0/P1/P2 功能已验收；P3 的 8 个真机场景（编排端到端、无版本列并发拒绝、sequence 并发一致性、
-DELETE 竞争不复活、版本绑定、幂等/重补、平台重启恢复、跨 Filter 边界）已全部在真机通过。
+**P0/P1/P2 功能已验收；P3 的 8 个真机场景已全部在真机通过（56 条断言 0 失败）。
+P4 设计已提交（`docs/ETL-P4-DESIGN.md`），P4 第一项已实现并有单测：**核对期望值渲染**
+（计算列参与核对：源库按同一份 AST 快照算出期望值 + 源侧谓词并入 filter）。
 S1（JM Metaspace）已定位到"每作业残留一个 ChildFirstClassLoader"，尚未修复——仍是 G 门禁硬项。**
 生产开关 `dataark.etl.enabled` 必须保持 **false**。
 
@@ -162,6 +163,27 @@ bash deploy/scripts/loop-stack.sh up
    需改用可用手段）；或升级/调整 Flink 版本行为。**禁止**用"调大 Metaspace / 定期重启"收尾。
 
 ---
+
+## 7.5 P4 进度（核对口径扩展）
+
+设计与范围：`docs/ETL-P4-DESIGN.md`。
+
+| 项 | 状态 |
+|---|---|
+| 期望值渲染：计算列参与核对（源库按同一份 AST 快照算） | **已实现**（`EtlBackfillRenderer.renderComputedTexts` + `ScanRequest.expressions` + `JdbcReconcileRowSource.buildSql`） |
+| 源侧谓词并入 filter（`(分片) AND (filter)`，两侧加括号） | **已实现**（`ReconcileService.sourcePredicate`） |
+| 计算列允许比对、禁止用作组合键 | **已实现**（`create` 校验） |
+| 金样：非 ETL 任务核对 SQL 逐字符不变 | **已测**（`JdbcReconcileRowSourceTest`） |
+| 报告记录 `etlRulesVersion` + 快照 checksum | 未做 |
+| 行数计 filter（`sourceRows` 过滤后语义） | 未做 |
+| settle 窗口（未满足只降级结论强度） | 未做 |
+| 全表残留扫描（受归属范围限制） | 未做 |
+| 归属范围护栏（共享表删除默认禁止） | 未做 |
+| 软删除独立口径 | **本期不实现**（平台无软删除概念，见设计 §2.6） |
+
+**P4 下一步**：按上表顺序补"规则版本/checksum → 行数计 filter → settle → 残留扫描/归属"，
+每项都要有单测；真机验证新建 `tests/etl-p4-reconcile/`（造 ETL 任务 → 核对 0 差异 →
+故意改坏目标端一行 → 必须被发现）。
 
 ## 8. 下一步任务（可直接执行）
 
