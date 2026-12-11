@@ -91,10 +91,13 @@ class SchemaMigratorTest {
             assertThat(tableExists(connection, "sso_setting")).isTrue();
             // P3（V035）：补数作业的 ETL 绑定（不可变快照）
             assertThat(tableExists(connection, "sync_backfill_job_etl")).isTrue();
+            // GL7（V036）：ETL 发布决策与"混合口径"状态（规则变更必须显式选择存量处理策略）
+            assertThat(tableExists(connection, "sync_task_etl_publish")).isTrue();
+            assertThat(tableExists(connection, "sync_task_etl_state")).isTrue();
             // 新增迁移时必须同步更新这两行：数字与版本号就是"迁移集合"的指纹，
             // 忘记改会立刻在这里失败，避免"迁移没被打进包"这类静默问题。
-            assertThat(count(connection, "SELECT COUNT(1) FROM sync_schema_history")).isEqualTo(35);
-            assertThat(queryVersion(connection)).isEqualTo("035");
+            assertThat(count(connection, "SELECT COUNT(1) FROM sync_schema_history")).isEqualTo(36);
+            assertThat(queryVersion(connection)).isEqualTo("036");
         }
     }
 

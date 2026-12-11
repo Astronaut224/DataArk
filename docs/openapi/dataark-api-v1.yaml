@@ -122,6 +122,70 @@ paths:
         '403':
           description: ETL 未启用（ETL_DISABLED）
 
+  /v1/etl/tasks/{taskId}/publish:
+    post:
+      tags: [etl]
+      operationId: etlPublishRules
+      summary: 发布 ETL 规则（显式选择存量数据怎么处理）
+      description: |
+        保存任务只是存了一个新版本；用户真正要回答的是「存量数据怎么办」。
+        四种策略：`INCREMENTAL_ONLY`（仅增量，会形成混合口径）/ `RANGE_RECOMPUTE`（指定范围重算）/
+        `FULL_RECOMPUTE`（全量重算，会先做资源评估）/ `HOLD`（暂不发布，默认）。
+
+        **高风险变更**（过滤条件、sequence 等）必须 `acknowledgeHighRisk=true` 才允许发布；
+        否则 400 并逐项列出风险。
+
+        不按时间推断行级口径（§6.3.3）：混合口径只是整任务级近似描述。
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                strategy:
+                  type: string
+                  enum: [INCREMENTAL_ONLY, RANGE_RECOMPUTE, FULL_RECOMPUTE, HOLD]
+                acknowledgeHighRisk: { type: boolean }
+                rangeColumn: { type: string }
+                rangeStart: { type: string }
+                rangeEnd: { type: string }
+                note: { type: string }
+      responses:
+        '200':
+          description: 发布结果（含变更清单与当前混合口径状态）
+  /v1/etl/tasks/{taskId}/publish-state:
+    get:
+      tags: [etl]
+      operationId: etlPublishState
+      summary: 任务当前的混合口径状态
+      description: 任务详情页常驻提示用；含"这是整任务级近似判断"的限制说明。
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 状态
+  /v1/etl/tasks/{taskId}/publishes:
+    get:
+      tags: [etl]
+      operationId: etlPublishHistory
+      summary: 发布历史（审计：谁、何时、按什么策略）
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 历史记录列表
   /v1/reconciliations/{jobId}/residual-scan:
     get:
       tags: [reconcile]

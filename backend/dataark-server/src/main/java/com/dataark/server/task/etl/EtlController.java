@@ -10,6 +10,7 @@ import com.dataark.server.task.etl.dto.EtlValidateResponse;
 import jakarta.validation.Valid;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -33,14 +34,17 @@ public class EtlController {
     private final EtlValidateService validateService;
     private final EtlImpactService impactService;
     private final com.dataark.server.task.TaskService taskService;
+    private final EtlPublishService publishService;
 
     public EtlController(EtlGate gate, EtlValidateService validateService,
                          EtlImpactService impactService,
-                         com.dataark.server.task.TaskService taskService) {
+                         com.dataark.server.task.TaskService taskService,
+                         EtlPublishService publishService) {
         this.gate = gate;
         this.validateService = validateService;
         this.impactService = impactService;
         this.taskService = taskService;
+        this.publishService = publishService;
     }
 
     /**
@@ -108,6 +112,39 @@ public class EtlController {
             @jakarta.validation.constraints.NotBlank(message = "必须指定表")
             String tableName,
             com.dataark.server.task.spec.EtlTableConfig etl) {
+    }
+
+    /**
+     * 发布 ETL 规则（GL7 §6.3）：**显式选择存量数据怎么处理**。
+     *
+     * <p>四种策略：仅增量生效（会形成混合口径）/ 指定范围重算 / 全量重算 / 暂不发布（默认）。
+     * 高风险变更（过滤条件、sequence 等）必须 `acknowledgeHighRisk=true` 才能发布。
+     */
+    @PostMapping("/tasks/{taskId}/publish")
+    public ApiResponse<EtlPublishService.PublishView> publish(
+            @PathVariable String taskId,
+            @RequestBody(required = false) EtlPublishService.PublishRequest request,
+            java.security.Principal principal) {
+        gate.requireEnabled();
+        EtlPublishService.PublishRequest body = request == null
+                ? new EtlPublishService.PublishRequest(null, null, null, null, null, null)
+                : request;
+        return ApiResponse.ok(publishService.publish(taskId, body,
+                principal == null ? "unknown" : principal.getName()), TraceIdFilter.currentTraceId());
+    }
+
+    /** 任务当前的「混合口径」状态（详情页常驻提示，含"这是近似判断"的限制说明）。 */
+    @GetMapping("/tasks/{taskId}/publish-state")
+    public ApiResponse<EtlPublishService.StateView> publishState(@PathVariable String taskId) {
+        gate.requireEnabled();
+        return ApiResponse.ok(publishService.state(taskId), TraceIdFilter.currentTraceId());
+    }
+
+    /** 发布历史（审计：谁、何时、按什么策略）。 */
+    @GetMapping("/tasks/{taskId}/publishes")
+    public ApiResponse<java.util.List<EtlPublishRecord>> publishes(@PathVariable String taskId) {
+        gate.requireEnabled();
+        return ApiResponse.ok(publishService.history(taskId), TraceIdFilter.currentTraceId());
     }
 
     /** 能力清单响应。 */
