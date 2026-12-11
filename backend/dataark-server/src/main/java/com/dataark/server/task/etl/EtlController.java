@@ -133,6 +133,13 @@ public class EtlController {
                 principal == null ? "unknown" : principal.getName()), TraceIdFilter.currentTraceId());
     }
 
+    /** 发布预览：只看变更与风险，不落记录（向导第一步）。 */
+    @GetMapping("/tasks/{taskId}/publish-preview")
+    public ApiResponse<EtlPublishService.PublishView> publishPreview(@PathVariable String taskId) {
+        gate.requireEnabled();
+        return ApiResponse.ok(publishService.preview(taskId), TraceIdFilter.currentTraceId());
+    }
+
     /** 任务当前的「混合口径」状态（详情页常驻提示，含"这是近似判断"的限制说明）。 */
     @GetMapping("/tasks/{taskId}/publish-state")
     public ApiResponse<EtlPublishService.StateView> publishState(@PathVariable String taskId) {

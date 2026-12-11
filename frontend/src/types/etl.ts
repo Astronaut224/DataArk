@@ -166,3 +166,51 @@ export const ETL_STATUS_TEXT: Record<EtlValidateStatus, string> = {
   L4_UNAVAILABLE: '未验证（缺少引擎编译校验）',
   UNVERIFIED: '未验证',
 }
+
+/** ETL 规则发布：四种存量处理策略（GL7 §6.3.1）。 */
+export type EtlPublishStrategy = 'INCREMENTAL_ONLY' | 'RANGE_RECOMPUTE' | 'FULL_RECOMPUTE' | 'HOLD'
+
+/** 一项变更（由服务端分类，前端不自己判断风险等级）。 */
+export interface EtlChange {
+  scope: string
+  kind: string
+  severity: 'NORMAL' | 'HIGH'
+  detail: string
+}
+
+/** 发布预览/发布结果。 */
+export interface EtlPublishView {
+  record: {
+    id: string
+    taskId: string
+    taskVersion: number
+    strategy: EtlPublishStrategy
+    rangeColumn?: string | null
+    rangeStart?: string | null
+    rangeEnd?: string | null
+    changeSummary?: string | null
+    riskLevel: 'NONE' | 'HIGH'
+    riskAcknowledged: boolean
+    mixedRules: boolean
+    backfillJobId?: string | null
+    note?: string | null
+    decidedBy?: string | null
+    decidedAt: string
+  }
+  changes: EtlChange[]
+  /** 任务当前是否处于混合口径 */
+  mixed: boolean
+  mixedReason?: string | null
+  /** 过滤变化时的受影响行数预估（服务端生成） */
+  estimate?: string | null
+}
+
+/** 混合口径状态（任务详情页常驻提示）。 */
+export interface EtlPublishState {
+  mixed: boolean
+  sinceVersion?: number | null
+  sinceAt?: string | null
+  reason?: string | null
+  /** 限制说明：混合口径是整任务级近似判断 */
+  limitation: string
+}

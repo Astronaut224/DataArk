@@ -4,6 +4,9 @@ import type { ApiEnvelope } from '@/types/api'
 import type {
   EtlCapabilities,
   EtlImpactResult,
+  EtlPublishState,
+  EtlPublishStrategy,
+  EtlPublishView,
   EtlTableConfig,
   EtlValidatePayload,
   EtlValidateResult,
@@ -52,6 +55,31 @@ export function previewEtlImpact(
       { timeout: 20000 },
     ),
   )
+}
+
+/** 发布预览：只看变更与风险，不落记录（向导第一步）。 */
+export function previewEtlPublish(taskId: string): Promise<EtlPublishView> {
+  return unwrap(http.get<ApiEnvelope<EtlPublishView>>(`${BASE}/tasks/${taskId}/publish-preview`))
+}
+
+/** 发布 ETL 规则：显式选择存量数据怎么处理（GL7 §6.3）。 */
+export function publishEtlRules(
+  taskId: string,
+  payload: {
+    strategy: EtlPublishStrategy
+    acknowledgeHighRisk?: boolean
+    rangeColumn?: string
+    rangeStart?: string
+    rangeEnd?: string
+    note?: string
+  },
+): Promise<EtlPublishView> {
+  return unwrap(http.post<ApiEnvelope<EtlPublishView>>(`${BASE}/tasks/${taskId}/publish`, payload))
+}
+
+/** 任务当前的混合口径状态。 */
+export function getEtlPublishState(taskId: string): Promise<EtlPublishState> {
+  return unwrap(http.get<ApiEnvelope<EtlPublishState>>(`${BASE}/tasks/${taskId}/publish-state`))
 }
 
 /** 判断是否为"能力未启用"的 403（用于隐藏入口，而不是报错）。 */

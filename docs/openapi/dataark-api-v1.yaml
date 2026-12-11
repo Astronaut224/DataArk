@@ -159,6 +159,22 @@ paths:
       responses:
         '200':
           description: 发布结果（含变更清单与当前混合口径状态）
+  /v1/etl/tasks/{taskId}/publish-preview:
+    get:
+      tags: [etl]
+      operationId: etlPublishPreview
+      summary: 发布预览（只看变更与风险，不落记录）
+      description: |
+        向导第一步：用户必须先看到"改了什么、风险在哪"，再决定存量处理策略。
+        返回变更清单（含 severity）、是否高风险、以及过滤变化时的受影响行数预估。
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 预览结果
   /v1/etl/tasks/{taskId}/publish-state:
     get:
       tags: [etl]

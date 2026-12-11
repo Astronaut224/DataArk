@@ -167,6 +167,44 @@ public class EtlPublishService {
         return new PublishView(record, diff.changes(), state.mixed(), state.reason(), estimate);
     }
 
+    /**
+     * 发布**预览**：只算变更与风险，不落任何记录（向导的第一步）。
+     *
+     * <p>为什么要它：用户必须"先看到改了什么、风险在哪"，再决定存量策略。
+     * 若只有 publish，用户就得先按下按钮才知道后果——这正是要避免的。
+     */
+    public PublishView preview(String taskId) {
+        TaskRecord task = taskService.require(taskId);
+        int currentVersion = task.currentVersion();
+        TaskSpecDocument current = taskService.documentOfVersion(taskId, currentVersion);
+        TaskSpecDocument previous = null;
+        String previousSequence = null;
+        if (currentVersion > 1) {
+            try {
+                previous = taskService.documentOfVersion(taskId, currentVersion - 1);
+                previousSequence = previous.sequenceColumn();
+            } catch (RuntimeException e) {
+                log.info("预览时读不到上一版本（task={} v{}）：{}", taskId, currentVersion - 1,
+                        e.getMessage());
+            }
+        }
+        EtlChangeClassifier.Diff diff = EtlChangeClassifier.classify(
+                previous, current, previousSequence, current.sequenceColumn());
+
+        boolean filterTouched = diff.changes().stream()
+                .anyMatch(change -> change.kind().startsWith("FILTER_"));
+        String estimate = filterTouched ? estimateOf(taskId, current) : null;
+
+        EtlPublishRepository.MixedState state =
+                repository.findState(taskId).orElse(EtlPublishRepository.MixedState.NONE);
+        // 预览不产生记录：record 只用于承载"这是哪一版"，id/decidedAt 明确标成未发布
+        EtlPublishRecord pending = new EtlPublishRecord(
+                "preview", taskId, currentVersion, EtlPublishRecord.Strategy.HOLD,
+                null, null, null, diff.summary(), diff.hasHighRisk() ? "HIGH" : "NONE",
+                false, state.mixed(), null, null, null, Instant.now());
+        return new PublishView(pending, diff.changes(), state.mixed(), state.reason(), estimate);
+    }
+
     /** 任务当前状态（详情页常驻提示）。 */
     public StateView state(String taskId) {
         taskService.require(taskId);

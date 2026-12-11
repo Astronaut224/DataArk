@@ -11,6 +11,7 @@ import TaskVersionsDialog from '@/components/TaskVersionsDialog.vue'
 import TaskRunsDialog from '@/components/TaskRunsDialog.vue'
 import BackfillDialog from '@/components/BackfillDialog.vue'
 import ReconcileDialog from '@/components/ReconcileDialog.vue'
+import EtlPublishDialog from '@/components/EtlPublishDialog.vue'
 import TaskBrowseDialog from '@/components/TaskBrowseDialog.vue'
 import LiveBadge from '@/components/LiveBadge.vue'
 import { useAutoRefresh, type RefreshSource } from '@/composables/useAutoRefresh'
@@ -44,6 +45,8 @@ const backfillVisible = ref(false)
 const backfillTask = ref<SyncTask | null>(null)
 const reconcileVisible = ref(false)
 const reconcileTask = ref<SyncTask | null>(null)
+const publishVisible = ref(false)
+const publishTask = ref<SyncTask | null>(null)
 const browseVisible = ref(false)
 const browseTask = ref<SyncTask | null>(null)
 const activeRuns = ref<RunView[]>([])
@@ -353,6 +356,7 @@ const moreAction = {
   openRuns,
   openBackfill,
   openReconcile,
+  openPublish,
   openBrowse,
   openEdit,
   openVersions,
@@ -459,6 +463,12 @@ function openBrowse(task: SyncTask): void {
 function openReconcile(task: SyncTask) {
   reconcileTask.value = task
   reconcileVisible.value = true
+}
+
+/** GL7：规则变更发布向导（默认"暂不发布"，高风险需显式勾选）。 */
+function openPublish(task: SyncTask) {
+  publishTask.value = task
+  publishVisible.value = true
 }
 
 function openBackfill(task: SyncTask) {
@@ -755,6 +765,17 @@ onMounted(async () => {
       <button type="button" role="menuitem" class="more-item" :data-test="`task-validate-${moreOpenTask.id}`" @click.stop="run(moreAction.onValidate, moreOpenTask)">
         校验配置
       </button>
+      <!-- GL7：只在启用 ETL 的任务上出现（没有 ETL 规则就没有"存量口径"问题） -->
+      <button
+        v-if="moreOpenTask.etlEnabled"
+        type="button"
+        role="menuitem"
+        class="more-item"
+        :data-test="`task-publish-${moreOpenTask.id}`"
+        @click.stop="run(moreAction.openPublish, moreOpenTask)"
+      >
+        发布规则变更
+      </button>
       <div class="more-sep" role="separator" />
       <button type="button" role="menuitem" class="more-item danger" :data-test="`task-delete-${moreOpenTask.id}`" @click.stop="run(moreAction.onDelete, moreOpenTask)">
         删除任务
@@ -772,6 +793,11 @@ onMounted(async () => {
     <TaskRunsDialog v-model="runsVisible" :task="runsTask" @changed="load" />
     <BackfillDialog v-model="backfillVisible" :task="backfillTask" @changed="load" />
     <ReconcileDialog v-model="reconcileVisible" :task="reconcileTask" @changed="load" />
+    <EtlPublishDialog
+      v-model="publishVisible"
+      :task-id="publishTask?.id ?? ''"
+      @published="load"
+    />
     <TaskBrowseDialog v-model="browseVisible" :task="browseTask" :datasources="datasources" />
   </section>
 </template>
