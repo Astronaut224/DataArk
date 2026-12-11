@@ -155,6 +155,38 @@ GL2/GL3 已通过；GL10/GL14 的规模部分仍依赖 S1。
 
 **结论**：不通过（缺组合项）。
 
+#### GL5 修复进展（2026-12-11，部分修复 + 未通过项如实记录）
+
+**已定位的机制（真机实验，非推断）**：
+
+1. `columns` 是 Stream Load 的**白名单**。Flink CDC 的 Doris sink 把"删除"写进
+   `__DORIS_DELETE_SIGN__`；该列不在白名单里就被丢弃 ⇒ "删"退化成"什么都没做"，
+   行永久留目标端且**不报错**。这与 GL5 观察到的静默错误完全吻合。
+2. Doris **禁止**用户声明 `__DORIS_*` 列，但唯一键表自带隐藏删除标记列 ⇒ **不需要 DDL**。
+3. **sequence 表还有第二层约束**：删除行的 sequence 值为空时，Doris 返回 `Success` 但
+   **实际不删**（`NumberLoadedRows` 正常、行仍在）。实测：
+   `columns: id,qty,ver,__DORIS_DELETE_SIGN__` + 行 `2,,,1`（ver 空）→ Success 但行仍在；
+   同一行改 `2,99,1`（ver 有值）→ 行被删除。
+
+**已实现的修复**：`TaskSpecAssembler.partialUpdateProperties` 把
+`__DORIS_DELETE_SIGN__` 加入白名单，并下发 `sink.ignore.update-before=false`
+（连接器原文：不传 update-before 时下游删不掉）。配 3 个单测
+（`PartialColumnDeleteSignTest`）。
+
+**验证结果（分两半，必须分开说）**：
+
+| 场景 | 结果 |
+|---|---|
+| `tests/etl-g-gate/driver.py gl5`（参考场景，表 `p3_orders`，映射 5 列含 ver） | **7/7 全通过**：④ 部分列任务下 DELETE 生效、⑤ 补数未复活。① 已验证 200 行存在，**不是空断言** |
+| 自建组合验收 `tests/etl-g-gate/gl5-acceptance.py`（表 `gl5a_orders`，映射 3 列） | **仍失败**：源端删除 id=2 后目标端仍在（`Success` 但未删） |
+
+两表 DDL 经 `SHOW CREATE TABLE` 逐项对比**一致**（同为 MoW 唯一键、同有
+`function_column.sequence_type=bigint`）。差异只剩**任务映射列集合**（5 列 vs 3 列），
+尚未定位到确切原因——因此**不能判定 GL5 修复完成**。
+
+**当前产品行为（按决策要求保持）**：`partial_columns` 与 DELETE 的组合**默认拒绝**，
+护栏不解除；`partialColumnDeleteAccepted=true` 仍可用于**实验**，但不得作为可上线能力对外承诺。
+
 #### GL5 修复可行性（2026-12-11 真机实验，`tests/etl-g-gate/gl5-delete-channel.py`）
 
 要修就得另开删除通道。先花一次实验把"到底有哪几种真能删行的通道"问清楚，避免把"未知成本"直接抛给决策：

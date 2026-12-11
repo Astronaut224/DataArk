@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tests", "etl-p3-orchestration"))
@@ -77,6 +78,7 @@ def doris_load(table: str, label: str, rows: list[str], columns: str) -> None:
     为什么不用 SQL INSERT：表上声明了 sequence 列后，Doris 会拒绝普通 INSERT
     （`Table xxx has sequence column, need to specify the sequence column`，实测）。
     """
+    label = f"{label}_{uuid.uuid4().hex[:8]}"   # 重跑会撞 Label Already Exists
     body = "\n".join(rows) + "\n"
     escaped = body.replace("'", "'\\''")
     pwd = p3.SECRETS["DATAARK_LOOP_DORIS_PASSWORD"]

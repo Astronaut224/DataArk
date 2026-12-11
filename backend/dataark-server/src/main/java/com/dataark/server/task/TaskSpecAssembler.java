@@ -91,9 +91,16 @@ public class TaskSpecAssembler {
                 .collect(java.util.stream.Collectors.joining(","));
         // 删除标记列必须跟着一起下发，否则 DELETE 会被白名单丢掉（见方法注释）。
         columns = columns + "," + DELETE_SIGN_COLUMN;
-        return Map.of(
-                "sink.properties.partial_columns", "true",
-                "sink.properties.columns", columns);
+        Map<String, String> props = new java.util.LinkedHashMap<>();
+        props.put("sink.properties.partial_columns", "true");
+        props.put("sink.properties.columns", columns);
+        // 删除传播：Flink CDC 的 Doris sink 默认"忽略 update-before"，即按 upsert 语义处理，
+        // 主键变化/删除场景下下游删不掉。官方说明（连接器选项原文）：
+        // "the update-before data needs to be passed to the downstream as deleted data,
+        //  otherwise the data cannot be deleted. The default is to ignore"。
+        // 部分列 + sequence 的组合下必须打开，否则 DELETE 会被静默吞掉（GL5）。
+        props.put("sink.ignore.update-before", "false");
+        return props;
     }
 
     public TaskSpec assemble(
