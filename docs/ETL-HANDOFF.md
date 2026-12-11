@@ -1,5 +1,7 @@
 # ETL 开发交接（截至 2026-12-11 12:30）
 
+> **结论性的"能不能发、还差什么"见 [ETL-RELEASE-READINESS](ETL-RELEASE-READINESS.md)**（发版就绪报告）。
+>
 > 用途：让**新会话**从当前进度直接继续，不重复讨论已冻结的决策。
 > 精简优先：这里只写"现在是什么状态、下一步做什么、怎么验证"。
 > 详细方案见 [ETL-PLAN](ETL-PLAN.md) / [ETL-P2-DESIGN](ETL-P2-DESIGN.md) / [ETL-P3-DESIGN](ETL-P3-DESIGN.md) /
