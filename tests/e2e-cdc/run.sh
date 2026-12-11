@@ -60,9 +60,13 @@ echo "image=$IMAGE"
 echo "network=$NET  platform→doris=$PLAT_DORIS_HOST:$DORIS_PORT  api=127.0.0.1:$API_PORT"
 echo "mysql datadir=$([[ "$MYSQL_TMPFS" == "1" ]] && echo /dev/shm 内存盘 || echo 容器卷)"
 
+# 注意：这里必须用 $DORIS_HOST，**不能硬编码 127.0.0.1**。
+# 脚本用 `--network host` 是为了让临时 mysql 客户端容器"看到宿主的网络"，但那在 Linux 上才成立；
+# Docker Desktop（Windows/macOS）上 `--network host` 并不是真宿主，容器里的 127.0.0.1 还是它自己
+# → 硬编码 127.0.0.1 会连不上 Doris。用 $DORIS_HOST（由调用方给一个容器可达地址）两种平台都对。
 doris_sql() {
   docker run --rm --network host -e MYSQL_PWD="$DORIS_PWD" mysql:8.0 \
-    mysql --protocol=TCP -h 127.0.0.1 -P "$DORIS_PORT" -u "$DORIS_USER" -N -e "$1"
+    mysql --protocol=TCP -h "$DORIS_HOST" -P "$DORIS_PORT" -u "$DORIS_USER" -N -e "$1"
 }
 
 cleanup() {
@@ -153,7 +157,12 @@ CREATE TABLE $DB.$SINK_TABLE (
   PROPERTIES('replication_num'='1','enable_unique_key_merge_on_write'='true');" >/dev/null
 TABLES=$(doris_sql "SHOW TABLES FROM $DB;" | tr '\n' ' ')
 [[ "$TABLES" == *"$SINK_TABLE"* ]] || fail "Doris 建表失败：[$TABLES]"
-[[ "$TABLES" == *"$SRC_TABLE"* ]] && fail "Doris 里不应存在同名 $SRC_TABLE 表"
+# 注意：**不能写成 `[[ 条件 ]] && fail "..."`**。当条件为假时整条语句返回 1，
+# 而它在 `set -e` 下是脚本体的最后一条命令 → 脚本会"无缘无故"以 1 退出，
+# 且不打印任何错误（实测踩到：表检查明明通过，脚本却静默结束）。
+if [[ "$TABLES" == *"$SRC_TABLE"* ]]; then
+  fail "Doris 里不应存在同名 $SRC_TABLE 表"
+fi
 
 # ---------------------------------------------------------------- 3. 隔离平台
 log "启动隔离平台实例（复用现有 Flink，独立 SQLite 卷）"
@@ -166,7 +175,23 @@ mapfile -t ENVS < <(docker inspect "$E2E_ENGINE_SOURCE_CONTAINER" --format '{{ra
 ARGS=()
 for e in "${ENVS[@]}"; do ARGS+=(--env "$e"); done
 
+# 平台镜像的入口是 `java -jar /app/app.jar`，但镜像里**不含** jar
+# （部署时把它挂进去的）。所以从源容器把这两个挂载照抄过来，
+# 否则新实例起来就报 `Unable to access jarfile /app/app.jar`（实测踩到）。
+MOUNT_ARGS=()
+while IFS=$'\t' read -r src dst; do
+  [[ -n "$src" && -n "$dst" ]] || continue
+  case "$dst" in
+    /app/app.jar|/opt/flink-cdc) MOUNT_ARGS+=(-v "$src:$dst") ;;
+  esac
+done < <(docker inspect "$E2E_ENGINE_SOURCE_CONTAINER" \
+  --format '{{range .Mounts}}{{.Source}}{{"\t"}}{{.Destination}}{{"\n"}}{{end}}' \
+  | grep -E '/app/app\.jar|/opt/flink-cdc' || true)
+[[ ${#MOUNT_ARGS[@]} -gt 0 ]] \
+  || fail "源容器 $E2E_ENGINE_SOURCE_CONTAINER 没有 /app/app.jar 挂载，无法启动隔离实例"
+
 docker run -d --name "$PLAT_NAME" --network "$NET" -p "127.0.0.1:${API_PORT}:8080" \
+  "${MOUNT_ARGS[@]}" \
   "${ARGS[@]}" \
   --env DATAARK_STORAGE_PATH=/var/lib/dataark/dataark.db \
   --env DATAARK_ADMIN_USERNAME=e2e-admin \
