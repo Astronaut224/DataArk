@@ -232,10 +232,24 @@ e2e 真的跑到了「补数」阶段，但**补数写 0 行**（目标 0 / 源 
 把它改成宿主可达需要改 BE 注册或加端口映射，都是环境改造，不是测试脚本能决定的。
 
 **正确解法**：让平台**跑在容器里并接入同一个 docker 网络**（生产部署本来就是这样）。
-`tests/e2e/run.sh` 目前写死"宿主 JVM + `java -jar`"，没有容器模式。
 
-**结论**：GL9 不通过（后端/前端已验；3 个 e2e 套件需容器化平台，属测试基建改造）。
-下一轮计划：给 `tests/e2e/run.sh` 增加"平台跑容器"的模式，让 GL9 能真跑。
+**本轮已落地**：给 `tests/e2e/run.sh` 加 `E2E_PLATFORM_CONTAINER=1` 模式
+（平台跑容器、接 e2e 网络 + Doris 所在网络，源库用容器名 + 容器内端口 3306），
+本机 **`tests/e2e` 95 项断言全部通过（exit 0）**。
+
+**仍未通过**：
+- `tests/e2e-cdc`：转 LF 后**真的跑起来了**（先卡 Doris 权限，授权后继续），
+  最后卡在脚本的「MySQL 未在 180s 内就绪」——而容器日志显示 `ready for connections`（8.0.46），
+  判定为就绪探针与本机 `/dev/shm` 内存盘环境的交互问题，**未深挖**；
+- `tests/e2e-browser`：未跑。
+
+**顺带修掉一个仓库级缺陷**：`deploy/scripts/loop-stack.sh` 与 `tests/e2e-cdc/run.sh`
+在 Git 索引里是 **CRLF**（bash 的行尾反斜杠后跟 CR 就不再是续行符，命令被截断，
+表现为 `docker run requires at least 1 argument`；脚本本身看不出问题，Windows 上还不一定复现）。
+已加 `.gitattributes` 钉住脚本一律 LF 并 renormalize。
+
+**结论**：GL9 仍为**部分验证**：后端 768、前端 313、`tests/e2e` 95 项**已全绿**；
+`e2e-cdc`、`e2e-browser` 未通过。
 
 ### GL10 千万级规模 —— 被 S1 阻塞
 
