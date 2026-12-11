@@ -281,6 +281,23 @@ GL2/GL3 已通过；GL10/GL14 的规模部分仍依赖 S1。
 修复：值内的 `\` 与 `|` 转义；NULL 用 `\N`（不再用 `<null>`，因为 `"<null>"` 是合法字符串值会撞车）。
 测试 3 例钉住（碰撞不再发生、NULL 与字面量可区分、普通值仍按 `1=42|2=abc` 可读）。
 
+### label 幂等（"客户端超时但服务端已提交"的安全基础，`tests/etl-g-gate/label-idempotency.py`，真机全 PASS）
+
+补数的整个幂等承诺都压在"重试复用同一 label、Doris 按 label 去重"上。
+而 `s6`（同一 job 重试后行数不变）**验不到这一点**——重试只重置失败分片，成功分片根本不重发。
+
+本轮直接验机制：同 label、同数据发两次 Stream Load：
+- 第 1 次：`Status: Success`，`NumberLoadedRows: 2`，目标 2 行；
+- 第 2 次：`Status: Label Already Exists`（`ExistingJobStatus: FINISHED`）；
+- 目标行数**仍为 2** ⇒ 没有写重。
+
+排查过程中确认的两件事（写下来省下次排查）：
+1. FE 回 **307** 指向 **BE 内部地址**（如 `172.31.0.11:8040`），宿主机不可达 ⇒ 验证必须在 docker 网络内做
+   （脚本用 `docker exec <fe> curl`）；
+2. curl 跨主机重定向**默认剥掉 Authorization** → Doris 回
+   `[NOT_AUTHORIZED] no valid Basic authorization`，必须 `--location-trusted`。
+   **平台客户端不受影响**：它每次重定向都重建 Authorization 头（代码已核对）。
+
 ### 类型语义（`tests/etl-g-gate/type-semantics.py`，真机 5/5）
 
 同一张表同步到同构 Doris 表后核对：
