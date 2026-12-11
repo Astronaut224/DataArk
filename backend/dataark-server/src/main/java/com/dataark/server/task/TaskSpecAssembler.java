@@ -44,6 +44,9 @@ public class TaskSpecAssembler {
         this(null);
     }
 
+    /** Doris 唯一键表内建的隐藏删除标记列。禁止用户声明（`Disable to create table...`）。 */
+    public static final String DELETE_SIGN_COLUMN = "__DORIS_DELETE_SIGN__";
+
     /** 预览用占位密码：引擎要求非空，且最终会被 generateRedacted 再次替换。 */
     public static final String PREVIEW_PASSWORD = "******";
 
@@ -56,6 +59,20 @@ public class TaskSpecAssembler {
      *       缺失列被当成 NULL——可空表会**静默把旧值写成 NULL**，非空表整批失败
      *       （{@code column(amount) values is null while columns is not nullable}）；</li>
      *   <li>同时给 {@code columns: id,user_name}：未列出的列**保留原值**，这才是部分列更新的语义。</li>
+     * </ul>
+     *
+     * <p><b>GL5：删除标记必须进白名单（2026-12-11 真机实测）</b>——
+     * {@code columns} 头是**白名单**：Flink CDC 的 Doris sink 把"删除"写进
+     * {@code __DORIS_DELETE_SIGN__}，该列不在白名单里就会被直接丢掉，
+     * 于是"删"退化成"什么都没做"（行永久留在目标端且不报错，这就是 GL5 的静默数据错误）。
+     *
+     * <p>修法依据的实测（{@code tests/etl-g-gate/gl5-partial-delete-sign.py}）：
+     * <ul>
+     *   <li>Doris <b>禁止</b>用户声明 {@code __DORIS_*} 列
+     *       （{@code Disable to create table column with name start with __DORIS_}），
+     *       但唯一键表**自带隐藏的删除标记列**，因此 <b>不需要任何 DDL</b>；</li>
+     *   <li>部分列更新 + {@code columns: id,__DORIS_DELETE_SIGN__} 能把行删掉（3 行 → 2 行）；</li>
+     *   <li>删除后重新插入同主键可以恢复（删除标记不会把主键"封死"）。</li>
      * </ul>
      *
      * <p>Stream Load 的 columns 头是作业级单一值，因此暂时只支持**单表**任务
@@ -72,6 +89,8 @@ public class TaskSpecAssembler {
         String columns = route.columns().stream()
                 .map(ColumnMapping::sinkColumn)
                 .collect(java.util.stream.Collectors.joining(","));
+        // 删除标记列必须跟着一起下发，否则 DELETE 会被白名单丢掉（见方法注释）。
+        columns = columns + "," + DELETE_SIGN_COLUMN;
         return Map.of(
                 "sink.properties.partial_columns", "true",
                 "sink.properties.columns", columns);

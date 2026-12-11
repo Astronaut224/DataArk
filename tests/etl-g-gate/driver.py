@@ -203,7 +203,11 @@ def gl5_partial_columns_sequence_delete() -> int:
             "tables": [table], "sequenceColumn": "ver",
             # 字段名是 partialColumnUpdate（不是 partialColumns）：只同步部分列时必须开，
             # 否则 Doris 会把未同步列覆盖成 NULL（平台在提交期硬拦）
-            "partialColumnUpdate": True}
+            "partialColumnUpdate": True,
+            # 显式接受"删除可能丢失"的风险，否则保存期会被硬拦（护栏必须存在，
+            # 直到新实现通过真实 Doris 验收）。2026-12-11 修复后重开本场景：
+            # 删除若能传播，说明把 __DORIS_DELETE_SIGN__ 加进 columns 白名单生效了。
+            "partialColumnDeleteAccepted": True}
     status, payload = p3.api("POST", "/api/v1/tasks", body)
     if status != 201:
         p3.bad("部分列任务创建", f"{status} {payload}")
