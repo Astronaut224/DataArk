@@ -695,3 +695,50 @@ G 门禁不因本项而通过。
 | §13 | 升级 Flink | 公开信息中**无**对应修复证据 |
 | §14 | 驱动 jar 进集群 classpath（去掉 `--jar`） | 实测仍是 6 个/作业 |
 | §15 | 靠库缓存 TTL 自动回收 | 15 分钟空闲无变化（更长周期未验证） |
+
+---
+
+## 16. 排除第五条：`blob.service.cleanup.interval` 缩短到 30 秒 —— 仍不释放（重要诊断）
+
+§15 留下了"清理周期可能更长"的疑问。这次把键找对了、也把周期缩短了，直接验证。
+
+### 找到正确的键（顺带记下两个坑）
+
+- Flink 1.20.1 的 `BlobServerOptions.class` 里确实有 `library-cache-manager.cleanup.interval`；
+- 但 JM 启动日志会警告：`Config uses deprecated configuration key
+  'library-cache-manager.cleanup.interval' instead of proper key 'blob.service.cleanup.interval'`
+  ⇒ **正确键是 `blob.service.cleanup.interval`**；
+- 该键的值是**纯数字（秒）**。写 `30 s` 会让 JM **直接启动失败**：
+  `IllegalArgumentException: Could not parse value '30s' for key 'blob.service.cleanup.interval'`。
+
+### 实测（`blob.service.cleanup.interval: 30`，已确认加载）
+
+| 时点 | `ChildFirstClassLoader` 实例 |
+|---|---|
+| 基线（重启后） | 0 |
+| 取消后立刻 | **6** |
+| 累计空闲 45 秒 | 6 |
+| 累计空闲 90 秒 | 6 |
+| 累计空闲 150 秒 | 6 |
+
+**结论（已验证）**：清理周期设为 30 秒（远大于实际等待的 150 秒）后，加载器**依然不被回收**。
+说明它们**不是"等待 TTL 清理的缓存项"，而是仍被强引用**（库缓存里仍记为在用）。
+换言之：JM 在作业结束后**没有把该作业从库缓存注销**，清理任务因此无权回收。
+
+> 这条诊断比"泄漏"更进一步：它不是"忘了清理"，而是"引用没断"。
+> 也解释了为什么 `parent-first`、TTL、jar 位置这些手段都无效——它们都不改变引用关系。
+
+### 处置
+
+配置已回滚（`blob.service.cleanup.interval` 从 compose 移除）。
+理由：既无收益，又会把 BlobServer 的清理周期压到 30 秒（无谓的频繁扫描）。
+
+### S1 已排除的五条"便宜方案"
+
+| # | 方案 | 结论 |
+|---|---|---|
+| §12 | `classloader.resolve-order: parent-first` | 无效，已回滚 |
+| §13 | 升级 Flink | 公开信息无对应修复证据 |
+| §14 | 驱动 jar 进集群 classpath | 仍是 6 个/作业 |
+| §15 | 等库缓存 TTL 自动回收（15 分钟） | 无变化（更长周期当时未验证） |
+| §16 | 把清理周期缩短到 30 秒 | **仍不释放 ⇒ 是引用未断，不是清理太慢** |
