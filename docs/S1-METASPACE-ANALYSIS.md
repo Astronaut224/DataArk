@@ -478,10 +478,25 @@ G 门禁不因本项而通过。
   `AtomTransition`（9 790）、`EpsilonTransition`（3 836）、`RuleStartState`/`RuleStopState`（各 1 157）、
   `io.debezium.config.Field`（119）、`com.mysql.cj.conf.PropertyKey`（233）、`sun.security.ssl.CipherSuite`（338）。
 
-**推断（未验证，明确标注）**：这些类是在**长命的 CDC 组件类加载器**
-（`SubmoduleClassLoader` / `ComponentClassLoader`，全进程 1 个实例）上被按需初始化的，
-因此永远不会卸载 —— 这与"加载器实例数不变、类数单调增长、重启才回落"完全吻合。
-要坐实需要堆转储 + 引用链分析（本机没有 MAT，未做），**所以这一条仍是推断，不是结论**。
+**已验证（2026-12-11，`tests/etl-s1-metaspace/unload-check.py`）**：用
+`ClassesLoaded` / `ClassesUnloaded` 两个指标直接判定：
+
+| 采样点 | Metaspace | 已加载 | **已卸载** | ChildFirst 实例 |
+|---|---|---|---|---|
+| ① 提交前 | 77.6 | 14 900 | **5** | 0 |
+| ② 运行 25s | 98.0 | 18 242 | **5** | 0 |
+| ③ 取消后 + FullGC | 98.1 | 18 250 | **5** | 0 |
+
+- 运行期加载 **+3342** 个类、Metaspace **+20.4 MiB**，而 `ClassesUnloaded` **一次都没增加**；
+- 同时 `ChildFirstClassLoader` 实例数始终是 **0**（每作业的加载器已被回收）。
+
+两条合起来就是结论：**类不是被"泄漏的每作业加载器"持有，而是加载进了进程级的长命加载器，
+所以永远不会卸载**。此前 §10.3 把它写成"推断"，现在**降级为已验证**。
+
+> 更正一处引用：早先提到 [FLINK-16142](https://issues.apache.org/jira/browse/FLINK-16142) 作为
+> "本问题的典型 issue"并不准确 —— 该单已被 **Closed as Duplicate**，且成因是 Kinesis/AWS SDK 的
+> MBean 注册泄漏（`SdkMBeanRegistrySupport`），与我们的 CDC 场景不同。它只能说明
+> "Flink 有重复提交导致 Metaspace OOM 的历史案例"，**不能作为本问题的根因依据**。
 
 ### 10.4 对三条候选方案的影响
 
@@ -567,3 +582,17 @@ G 门禁不因本项而通过。
 按 AGENTS.md「出错后先回滚建立在错误前提上的实现」，该配置**已回滚**，没有留在仓库里——
 它既无收益，又会改变类解析顺序（`child-first` 是默认，parent-first 可能引入依赖冲突），
 留着只会让后人以为"这是修过的配置"。
+
+### 13. 方案 B（升级 Flink）的可行性核查结果：**没有证据支持**
+
+本轮做了低成本的公开信息核查（不改代码、不升级）：
+
+| 条目 | 与本问题的关系 | 结论 |
+|---|---|---|
+| [FLINK-16142](https://issues.apache.org/jira/browse/FLINK-16142) | 标题同为"重复提交导致 Metaspace OOM"，但成因是 Kinesis/AWS SDK 的 MBean 注册（`SdkMBeanRegistrySupport`），状态 **Closed as Duplicate**，Affects 1.10.0，**无 fix version** | **不能作为我们的修复依据** |
+| [FLINK-32265](https://issues.apache.org/jira/browse/FLINK-32265) | "无用户 jar 时用默认类加载器"，**Fixed 1.18.0** | 我们已在 1.20.1 上；这条恰好说明"用长命加载器"是本意，反而与"类永不卸载"吻合 |
+| `classloader.resolve-order: parent-first` | 社区常推的缓解 | **实测无效**（§12，已回滚） |
+
+**结论**：目前**没有找到**"升级到某个版本即可修复"的证据。方案 B 若要采用，必须先有
+具体的 JIRA/PR 与版本依据，否则只是把风险从"已知的泄漏"换成"未知的升级回归"。
+建议把 B 暂时搁置，优先在 A（架构）与 C（容量+拒绝）之间决策。
