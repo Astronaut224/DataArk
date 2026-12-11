@@ -3413,3 +3413,28 @@ GL5/GL10 未通过、GL8/GL13 不适用（软删除未上线）。
 2. `columns_of("p3")` 含计算列，任务**不配 ETL** 时 `c_amount` 等恒为 NULL，
    而 `compare_rows` 会比对它们 ⇒ `wait_rows_converge` 永远不收敛（我因此误报过两次超时）。
 
+### 2026-12-11 S1 方案 A POC + GL5 部分修复 + 规模门禁暂缓（三项决策落地）
+
+**S1：方案 A 隔离环境 POC 完成**（`tests/etl-s1-metaspace/poc-perjob-jm.py`、`poc-scenarios.py`；
+结论见 [ADR-0062](ADR/ADR-0062-s1-per-job-jm.md)）：
+
+- 每作业一套专属 JM+TM：3 个作业串行后，各集群**基线** Metaspace 43.8/43.8/43.7 MiB（极差 0.1）
+  ⇒ **残留不跨作业累积**；
+- 成本：集群就绪 9.2~9.5s、提交→RUNNING 8.4~9.5s、销毁 0.5~0.6s、JM RSS 约 500 MB/作业；
+- 场景：TM kill 后恢复 RUNNING、取消重建基线回 43.6 MiB、stop+savepoint 正常、
+  并发 2 套集群互不影响；**HA 未验证**（需 ZK，本栈没有）；
+- 形态说明：CDC CLI 无 standalone 应用模式、`run-application` 只支持 k8s，
+  因此"独立 JM"在本栈落地为**每作业一套 session 集群**，对内存生命周期等价。
+
+**GL5：定位到机制并做部分修复，但验收未全通过 ⇒ 护栏保留**：
+
+- 机制：`columns` 白名单漏掉 `__DORIS_DELETE_SIGN__` ⇒ 删除被丢弃且不报错；
+  Doris 禁止声明 `__DORIS_*` 列但唯一键表自带该隐藏列（**无需 DDL**）；
+  **sequence 表的删除行若 sequence 值为空，Doris 返回 Success 却不删**（实测）；
+- 已实现：白名单追加删除标记 + `sink.ignore.update-before=false` + 3 个单测；
+- 验证：参考场景 `driver.py gl5` **7/7 通过**（非空断言）；自建组合场景**仍失败**，
+  两表 DDL 一致、差异仅剩映射列集合，未定位 ⇒ **不判定通过**。
+
+**GL10/GL14：按决策暂缓**，解禁须按六级顺序（S1 方案验证 → 中等规模生命周期 →
+容量/拒绝/恢复 → 小规模压测 → 千万级 → 大规模）。
+
