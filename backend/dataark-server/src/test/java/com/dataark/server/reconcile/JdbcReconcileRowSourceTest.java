@@ -103,4 +103,33 @@ class JdbcReconcileRowSourceTest {
         assertThat(ReconcileService.sourcePredicate("id >= 1", "  "))
                 .isEqualTo("id >= 1");
     }
+
+    @Test
+    @DisplayName("组合键文本必须转义分隔符：不同键不能拼成同一个文本（否则核对静默漏报）")
+    void keyTextEscapesDelimiterToAvoidCollision() {
+        // 2026-12-11 修的真实缺陷：早期实现里这两个**不同的键**都得到 "1=a|2=b|2=c"，
+        // 核对会把"键集合不一致"当成一致 —— 静默漏报比报错危险得多。
+        String first = JdbcReconcileRowSource.keyText(java.util.Arrays.asList("a|2=b", "c"));
+        String second = JdbcReconcileRowSource.keyText(java.util.Arrays.asList("a", "b|2=c"));
+
+        assertThat(first).isNotEqualTo(second);
+        assertThat(first).contains("\\|");
+    }
+
+    @Test
+    @DisplayName("组合键文本：NULL 用 \\N 表示，不能与字面量 \"<null>\" 撞车")
+    void keyTextDistinguishesNullFromLiteral() {
+        String withNull = JdbcReconcileRowSource.keyText(java.util.Arrays.asList((String) null, "x"));
+        String withLiteral = JdbcReconcileRowSource.keyText(java.util.Arrays.asList("<null>", "x"));
+
+        assertThat(withNull).isNotEqualTo(withLiteral);
+        assertThat(withNull).contains("\\N");
+    }
+
+    @Test
+    @DisplayName("组合键文本：普通键仍按 1=v1|2=v2 展示（转义只在需要时生效）")
+    void keyTextKeepsReadableFormForPlainValues() {
+        assertThat(JdbcReconcileRowSource.keyText(java.util.Arrays.asList("42", "abc")))
+                .isEqualTo("1=42|2=abc");
+    }
 }

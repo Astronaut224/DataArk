@@ -148,6 +148,16 @@ public class JdbcReconcileRowSource implements ReconcileRowSource {
                 java.util.Collections.unmodifiableList(new ArrayList<>(values)));
     }
 
+    /**
+     * 组合键文本：{@code 1=v1|2=v2}，用于展示与"同键两行"匹配。
+     *
+     * <p><b>必须转义</b>（2026-12-11 修）：早期实现直接把值拼进 {@code |} 分隔的串，
+     * 两列键 {@code ("a|2=b", "c")} 与 {@code ("a", "b|2=c")} 都会得到 {@code 1=a|2=b|2=c}——
+     * 两个**不同的键**被当成同一个键，结果是核对把"键集合不一致"报成一致（静默漏报）。
+     *
+     * <p>转义规则：值里的 {@code \} → {@code \\}、{@code |} → {@code \|}；
+     * NULL 用 {@code \N}（不是 {@code <null>}——字面量 {@code "<null>"} 是合法字符串值，会撞车）。
+     */
     static String keyText(List<String> keyValues) {
         StringBuilder text = new StringBuilder();
         for (int index = 0; index < keyValues.size(); index++) {
@@ -156,7 +166,17 @@ public class JdbcReconcileRowSource implements ReconcileRowSource {
             }
             text.append(index + 1).append('=');
             String value = keyValues.get(index);
-            text.append(value == null ? "<null>" : value);
+            if (value == null) {
+                text.append("\\N");
+                continue;
+            }
+            for (int position = 0; position < value.length(); position++) {
+                char current = value.charAt(position);
+                if (current == '\\' || current == '|') {
+                    text.append('\\');
+                }
+                text.append(current);
+            }
         }
         return text.toString();
     }
