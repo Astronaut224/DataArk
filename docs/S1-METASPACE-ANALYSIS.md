@@ -384,3 +384,64 @@ jobs/:jobid/plan | resource | status | vertices/:vertexid/*
 
 **必须说清的边界**：它不回收泄漏，累计提交次数耗尽余量后仍然需要重启 JM 或采用 §8.4 的架构级方案。
 G 门禁不因本项而通过。
+
+---
+
+## 10. 归因更正（2026-12-11 定量实测）：不是"类加载器累积"
+
+前文（§3/§5）把 S1 描述为「每提交一次残留一个 `ChildFirstClassLoader`」。
+**2026-12-11 的定量实测不支持这个归因**，按 AGENTS.md「文档与实测冲突以实测为准」在此更正。
+
+### 10.1 泄漏速率（`tests/etl-s1-metaspace/leak-rate.py`，真机 5 轮）
+
+| 时点 | Metaspace | 类数 |
+|---|---|---|
+| 基线（无作业） | 77.7 / 640 MiB | 14 766 |
+| 第 1 次提交+取消+FullGC | 79.3 | 15 217 |
+| 第 2 次 | 92.3 | 17 178 |
+| 第 3 次 | 105.5 | 19 094 |
+| 第 4 次 | 118.6 | 21 014 |
+| 第 5 次 | 132.0 | 22 979 |
+| **JM 重启后** | **40.9** | 8 035 |
+
+- 线性增长，**约 +10.9 MiB / 次提交**（第 1 次偏小，因为许多类此前已被加载）；
+- **Full GC 回收不掉**（每轮测量前都执行过 `jcmd GC.run`）；
+- **重启 JM 回落 91 MiB** ⇒ 驻留在进程内，重启可回收，不是集群永久损失。
+
+### 10.2 类加载器**没有**累积
+
+同一时刻（5 次提交后）的 JM 堆直方图里，类加载器实例数：
+
+| 类型 | 实例数 |
+|---|---|
+| `org.apache.flink.util.ChildFirstClassLoader` | **1** |
+| `org.apache.flink.core.classloading.SubmoduleClassLoader` | 1 |
+| `PluginLoader$PluginClassLoader` | 8 |
+| `AppClassLoader` / `PlatformClassLoader` / `BootClassLoader` | 各 1 |
+
+提交 5 次仍然只有 **1 个** `ChildFirstClassLoader` ⇒ 每作业的类加载器**被回收了**，
+不是"残留 N 个"。前文的归因**不成立**。
+
+### 10.3 增长的是"新类"，主要来自 CDC/Debezium 的解析与配置元数据
+
+`tests/etl-s1-metaspace/class-diff.py` 对"提交前 vs 提交后（含 FullGC）"做直方图差分：
+
+- 本次提交引入 **1630 个新类名**；
+- 新增实例最多的新类型：
+  `org.apache.flink.cdc.connectors.shaded.org.antlr.v4.runtime.atn.BasicState`（11 070 实例）、
+  `AtomTransition`（9 790）、`EpsilonTransition`（3 836）、`RuleStartState`/`RuleStopState`（各 1 157）、
+  `io.debezium.config.Field`（119）、`com.mysql.cj.conf.PropertyKey`（233）、`sun.security.ssl.CipherSuite`（338）。
+
+**推断（未验证，明确标注）**：这些类是在**长命的 CDC 组件类加载器**
+（`SubmoduleClassLoader` / `ComponentClassLoader`，全进程 1 个实例）上被按需初始化的，
+因此永远不会卸载 —— 这与"加载器实例数不变、类数单调增长、重启才回落"完全吻合。
+要坐实需要堆转储 + 引用链分析（本机没有 MAT，未做），**所以这一条仍是推断，不是结论**。
+
+### 10.4 对三条候选方案的影响
+
+- 归因从"每作业泄漏加载器"改为"长命加载器上累积类"，意味着**方案 A（应用模式/每作业独立 JM）
+  未必能解决** —— 如果类是在 JM 的长命组件加载器上累积，每作业独立 JM 确实能规避（进程退出即回收），
+  但代价是每个作业一个进程（资源与运维成本）；
+- 方案 B（升级 Flink）是否解决取决于上游是否已修（未验证）；
+- 方案 C（容量模型）现在有可靠输入：**+10.9 MiB/次**，640 MiB 上限、基线约 78 MiB ⇒
+  约 **46 次提交**后触及下限；默认 256 MiB 时约 **16 次**（与早先"第 6~14 次 OOM"的观察同量级）。
