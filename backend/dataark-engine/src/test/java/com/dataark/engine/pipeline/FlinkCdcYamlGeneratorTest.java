@@ -282,4 +282,15 @@ class FlinkCdcYamlGeneratorTest {
                 .isInstanceOf(TaskSpecException.class)
                 .satisfies(error -> assertThat(((TaskSpecException) error).problems()).isNotEmpty());
     }
+
+    @Test
+    @DisplayName("重启策略必须来自集群配置，pipeline 里不能写（写了也拿不到 attempts）")
+    void doesNotEmitRestartStrategyInPipeline() {
+        String yaml = FlinkCdcYamlGenerator.generate(spec(null));
+
+        // 2026-12-11 真机：在 pipeline 下写 restart-strategy 只映射出类型，
+        // attempts/delay 变成未知键 → 作业仍以 NoRestartBackoffTimeStrategy 直接 FAILED。
+        // 所以生成器**故意不写**，由集群配置（restart-strategy.*）承担；这条断言防止有人又加回去。
+        assertThat(yaml).doesNotContain("restart-strategy");
+    }
 }

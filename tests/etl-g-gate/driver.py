@@ -47,14 +47,8 @@ def run_reconcile(task_id: str, compared: list[str], desc: str) -> dict:
     return p3.wait_until(terminal, 900, f"{desc}：核对进入终态", interval=3.0)
 
 
-def main() -> int:
-    p3.SECRETS = p3.load_secrets()
-    p3.login()
-    p3.cleanup_previous(prefix="p3-")
-    p3.cleanup_previous(prefix="p4-")
-    p3.cleanup_previous(prefix="p5-")
-    p3.cleanup_previous(prefix="g-")
-
+def gl1_three_way() -> int:
+    """GL1 三路口径一致（实时 = 补数 = 核对 0 差异）。"""
     p3.log("GL1 三路口径一致：实时结果 = 补数结果 = 核对 0 差异")
     p3.seed_source(p3.seed_rows(400))
     p3.reset_sink(sequence_type="BIGINT")   # 有 sequence：允许实时与补数并发
@@ -112,8 +106,91 @@ def main() -> int:
     p3.check("④ 增量后核对结论", view3["status"], "SUCCEEDED")
     p3.check("④ 增量后字段差异", view3["fieldDiffs"], 0)
 
-    print(f"\n==> 任务 {task} 保留供人工查看")
+    print(f"\n==> GL1 任务 {task} 保留供人工查看")
     return 0
+
+
+def gl2_gl3_fault_injection() -> int:
+    """GL2/GL3：TM 被杀 + 断网注入后，逐键核对无缺失、无重复。
+
+    只杀 TM（不重提作业）：Flink 会从最近 checkpoint 恢复，平台侧只看到 runs（提交次数不变），
+    因此这条用例不受 S1 的"每提交 +18MB"约束——这正是它现在就能跑的原因。
+    """
+    p3.log("GL2/GL3 故障注入：TM kill + 断网 → 不丢键、不重复")
+    p3.seed_source(p3.seed_rows(600))
+    p3.reset_sink(sequence_type="BIGINT")
+    src, sink = p3.create_datasources("gl2")
+    task = p3.create_task("g-gl2-fault", src, sink, "23111-23114", p3.etl_default(), "ver")
+
+    run = p3.submit_run(task)
+    p3.wait_run_running(run["id"])
+    p3.wait_rows_converge(420, desc="首次快照收敛（600 行）")
+    p3.ok("首次快照完成")
+
+    # ① 注入：杀掉 TaskManager（作业会失败并自动重启）
+    p3.note("注入：docker kill taskmanager")
+    p3.run(["docker", "kill", "dataark-loop-taskmanager-1"])
+    p3.run(["docker", "start", "dataark-loop-taskmanager-1"])
+    p3.note("TM 已重启，等待 Flink 重新分配 slot 并从 checkpoint 恢复")
+
+    # 故障窗口里继续写：这段时间的变化必须在恢复后被追上
+    p3.apply_sql(f"INSERT INTO {p3.DB}.p3_orders (id, qty, amount, s1, status, ver, updated_at)"
+                 f" SELECT id + 10000, qty, amount, s1, status, ver, updated_at"
+                 f" FROM {p3.DB}.p3_orders WHERE id <= 50;")
+    p3.note("故障窗口内新增 50 行（模拟源端持续写入）")
+
+    # ② 等恢复并追平：这是"不丢"的核心断言
+    p3.wait_rows_converge(900, desc="故障恢复后追平（650 行）")
+    p3.ok("故障恢复后与源端逐主键逐字段一致（不丢）")
+
+    # ③ 不重：目标端键数 == 源端键数，且无重复键
+    src_rows = p3.source_rows()
+    sink_rows = p3.doris_rows()
+    p3.check("目标端键数 = 源端键数（不重复）", len(sink_rows), len(src_rows))
+    dup = p3.doris_root(
+        f"SELECT COUNT(*) - COUNT(DISTINCT id) FROM {p3.DB}.p3_orders").strip()
+    p3.check("目标端无重复主键", dup, "0")
+
+    # ④ 断网注入：临时断开 TM 的网络，再恢复
+    p3.note("注入：断开 TM 网络 10 秒")
+    p3.run(["docker", "network", "disconnect", "dataark-loop-net",
+            "dataark-loop-taskmanager-1"])
+    import time as _time
+    _time.sleep(10)
+    p3.run(["docker", "network", "connect", "dataark-loop-net",
+            "dataark-loop-taskmanager-1"])
+    p3.apply_sql(f"UPDATE {p3.DB}.p3_orders SET amount = amount + 1.2500, ver = ver + 1"
+                 f" WHERE id <= 30;")
+    p3.wait_rows_converge(900, desc="断网恢复后追平")
+    p3.ok("断网恢复后仍逐主键逐字段一致")
+
+    # ⑤ 最终核对：三路口径下的独立判定
+    view = run_reconcile(task, ["id", "qty", "amount", "s1", "status", "ver", "updated_at",
+                                "c_amount", "c_qty_big", "c_upper"], "故障注入后核对")
+    p3.check("故障注入后核对结论", view["status"], "SUCCEEDED")
+    p3.check("故障注入后字段差异", view["fieldDiffs"], 0)
+    p3.check("故障注入后缺失键", view["missingKeys"], 0)
+    p3.check("故障注入后多余键", view["extraKeys"], 0)
+
+    print(f"\n==> GL2/GL3 任务 {task} 保留供人工查看")
+    return 0
+
+
+def main() -> int:
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("scenario", nargs="?", default="gl1",
+                        choices=["gl1", "gl2"], help="gl1=三路一致；gl2=故障注入(GL2/GL3)")
+    args = parser.parse_args()
+
+    p3.SECRETS = p3.load_secrets()
+    p3.login()
+    # 统一在分派前清理：两个场景都会留下同名任务，不清理会撞"任务名已存在/serverId 已占用"
+    for prefix in ("p3-", "p4-", "p5-", "g-"):
+        p3.cleanup_previous(prefix=prefix)
+    if args.scenario == "gl2":
+        return gl2_gl3_fault_injection()
+    return gl1_three_way()
 
 
 if __name__ == "__main__":

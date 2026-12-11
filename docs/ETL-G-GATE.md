@@ -12,7 +12,7 @@
 
 | 分组 | 项 | 状态 |
 |---|---|---|
-| 数据正确性 | GL1 / GL2 / GL3 / GL5 | **GL1 通过**（真机 14/14）；GL5 部分证据；GL2、GL3 **未验证**（故障注入未做） |
+| 数据正确性 | GL1 / GL2 / GL3 / GL5 | **GL1 通过**（14/14）、**GL2/GL3 通过**（11/11，TM kill + 断网）；GL5 部分证据 |
 | 语义诚实 | GL4 / GL8 / GL13 | GL4 已满足；GL8/GL13 **不适用**（软删除能力未上线），需在界面/文档显式声明 |
 | 可观测 | GL6 | **最小合规通过**（界面显式声明"不可观测"并给替代口径；行级指标仍未接入） |
 | 规则变更 | GL7 | **未实现**（三种存量策略未做） |
@@ -22,7 +22,8 @@
 | 开关与审计 | GL12 | **通过**（全局开关 + 任务级开关 + 本轮补齐"开启 ETL"审计） |
 | 性能 | GL14 | **未验证**（对照基线未跑） |
 
-**距离上线还缺**：GL2、GL3、GL5（组合项）、GL6、GL7、GL10、GL14，其中 **GL10/GL2/GL3/GL14 的规模部分依赖 S1**。
+**距离上线还缺**：GL5（组合项）、GL7（三种存量策略）、GL10（千万级）、GL14（性能基线）。
+GL2/GL3 已通过；GL10/GL14 的规模部分仍依赖 S1。
 
 ---
 
@@ -49,7 +50,29 @@
 
 **结论**：通过（不带 filter 的三路一致）；filter 行数口径另记在 GL5 的组合项里。
 
-### GL2 / GL3 端到端不丢 / 不重（故障注入）—— 未验证
+### GL2 / GL3 端到端不丢 / 不重（故障注入）—— 通过（2026-12-11 真机）
+
+**用例**：`tests/etl-g-gate/driver.py gl2` → **11/11 PASS**（真实 MySQL + Doris + 平台 + Flink 1.20.1 / CDC 3.7）
+
+1. 首次快照收敛 600 行；
+2. **注入 A**：`docker kill` TaskManager（作业会失败并按重启策略恢复）；
+3. 故障窗口内源端新增 50 行（模拟持续写入）；
+4. 恢复后追平 650 行 → 与源库**逐主键逐字段一致**（不丢）；
+5. 目标端键数 = 源端键数、`COUNT(*)-COUNT(DISTINCT id) = 0`（不重）；
+6. **注入 B**：`docker network disconnect` 断开 TM 网络 10 秒，再 UPDATE 30 行 → 恢复后仍一致；
+7. 最终核对 SUCCEEDED，字段差异/缺失/多余全 0。
+
+**这条用例查出并修掉一个生产阻塞级缺陷**：
+第一次跑时作业在 TM kill 后**直接 FAILED**，异常是
+`org.apache.flink.runtime.JobException: Recovery is suppressed by NoRestartBackoffTimeStrategy`
+——集群根本没配重启策略，意味着"TM 挂一次，同步永久停"，必须人工重启。
+修复：在集群配置里设 `restart-strategy.type: fixed-delay / attempts: 10 / delay: 10s`
+（`deploy/compose/compose.loop.yml` 的 FLINK_PROPERTIES；生产为 `flink-conf/config.yaml`）。
+
+**同时证伪一条做法**：把 `restart-strategy: fixed-delay` 写进 **pipeline YAML 的 `pipeline:` 段无效**——
+它只映射出类型，`restart-strategy.fixed-delay.*` 加上 `pipeline.` 前缀成了未知键，
+作业仍以 `NoRestartBackoffTimeStrategy` 失败。生成器里保留注释 + 反向断言（`doesNotContain("restart-strategy")`）
+防止有人再加回去。
 
 要求：TM kill、网络中断、checkpoint 失败后，逐键核对无缺失、无重复。
 
@@ -179,4 +202,5 @@
 - 新增两个审计单测；
 - 本台账建立（把"未验证/不适用"显式化，避免被当成默认通过）；
 - GL1 三段合一真机用例（14/14）；
-- GL6 最小合规：界面显式声明不可观测 + 2 个组件测试。
+- GL6 最小合规：界面显式声明不可观测 + 2 个组件测试；
+- **GL2/GL3 故障注入用例 + 修复生产阻塞级缺陷（集群缺重启策略）**。

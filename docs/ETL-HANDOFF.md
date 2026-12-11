@@ -219,8 +219,13 @@ filter 任务上"本该被过滤掉的行"会被当成"源端仍存在"，导致
 
 台账：`docs/ETL-G-GATE.md`（GL1–GL14 逐项状态 + 证据 + 阻塞）。
 
-**当前**：GL1、GL4、GL9、GL11、GL12 通过；GL5 部分证据；GL8/GL13 不适用（软删除未上线，需显式声明）；
-**GL2/GL3/GL6/GL7/GL10/GL14 未通过**，其中 GL10 与 GL2/GL3/GL14 的规模部分依赖 S1。
+**当前**：GL1、GL2、GL3、GL4、GL6、GL9、GL11、GL12 通过；GL5 部分证据；
+GL8/GL13 不适用（软删除未上线，需显式声明）；**GL7/GL10/GL14 未通过**（GL10/GL14 规模部分依赖 S1）。
+
+**重要发现（2026-12-11）**：故障注入查出集群**没配重启策略**，TM 挂一次作业就永久 FAILED
+（`Recovery is suppressed by NoRestartBackoffTimeStrategy`）。已在 `compose.loop.yml` 补
+`restart-strategy.type: fixed-delay`（生产必须在 `flink-conf` 补同样配置，否则 GL2 不成立）。
+**pipeline YAML 里写 restart-strategy 无效**（只映射类型，attempts 变未知键），已加反向断言防回归。
 
 本轮新增：
 - GL1 三段合一用例 `tests/etl-g-gate/driver.py` → 真机 **14/14 PASS**

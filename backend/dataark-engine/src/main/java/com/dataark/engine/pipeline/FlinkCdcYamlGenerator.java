@@ -84,6 +84,12 @@ public final class FlinkCdcYamlGenerator {
         yaml.append("  name: ").append(quote(spec.name())).append('\n');
         yaml.append("  parallelism: ").append(spec.parallelism()).append('\n');
         yaml.append("  schema.change.behavior: ").append(quote(spec.schemaChangeBehavior())).append('\n');
+        // 重启策略**不写在 pipeline 里**：实测（2026-12-11）在 `pipeline:` 下写
+        // `restart-strategy: fixed-delay` 只会映射出类型、拿不到 attempts/delay
+        // （Flink 的重启参数键是顶层 `restart-strategy.fixed-delay.*`，加 pipeline 前缀就变成未知键），
+        // 结果作业仍以 NoRestartBackoffTimeStrategy 直接 FAILED。
+        // 正确做法：在**集群配置**里设（deploy/compose/compose.loop.yml 的 FLINK_PROPERTIES，
+        // 生产为 flink-conf/config.yaml 的 restart-strategy.*）。平台不覆盖用户的集群策略。
 
         yaml.append("route:\n");
         for (TableRoute route : effectiveRoutes(spec)) {

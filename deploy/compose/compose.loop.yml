@@ -96,11 +96,18 @@ services:
       JOB_MANAGER_RPC_ADDRESS: flink-jm
       # 注意：FLINK_PROPERTIES 里**不能写注释行**——Flink 会把每一行都当 `key: value` 解析，
       # 注释会变成一条无意义的配置项（实测日志会打印 `Loading configuration property: #...`）。
+      # 重启策略：2026-12-11 真机注入 TM kill 后作业直接 FAILED，根因是集群没配重启策略
+      # （`Recovery is suppressed by NoRestartBackoffTimeStrategy`）。生产必须配，
+      # 平台**不**在 pipeline 里写策略（实测 pipeline.restart-strategy 拿不到 attempts，
+      # 反而会抑制恢复），因此这里（以及生产 flink-conf）是唯一生效点。
       # S1 说明：JM 每提交一次约 +18MB 且 GC 回收不掉（每作业残留一个 ChildFirstClassLoader），
       # 默认 256m 在第 6 次提交左右 OOM。这里可调**只是让真机验收跑得下去，不是 S1 的修复**。
       FLINK_PROPERTIES: |
         jobmanager.memory.process.size: 2048m
         jobmanager.memory.jvm-metaspace.size: ${DATAARK_LOOP_JM_METASPACE_MB:-256}m
+        restart-strategy.type: fixed-delay
+        restart-strategy.fixed-delay.attempts: 10
+        restart-strategy.fixed-delay.delay: 10s
     ports:
       # 默认 18081：8081 留给平台直连端口（与 compose.dev.yml 的约定一致），
       # 而 Flink 官方默认 REST 端口也是 8081，两者必须错开
