@@ -43,3 +43,45 @@ export const ENGINE_SETTING_LABELS: Record<string, string> = {
   'queue-timeout-seconds': '排队超时',
   'max-parallelism-per-task': '单任务并行度上限',
 }
+
+/**
+ * 专属集群实例（S1 方案 A）。
+ *
+ * 状态语义与后端一致：PROVISIONING / RUNNING / STOPPING / DESTROYED / LOST / FAILED。
+ * 界面必须把 LOST 与 DESTROYED 分开显示——前者是"进程没了、需要重新提交"，
+ * 后者是"正常回收"，混在一起会让人以为集群还在。
+ */
+export interface DedicatedClusterRow {
+  id: string
+  taskId: string
+  taskVersion: number
+  runId?: string | null
+  status: 'PROVISIONING' | 'RUNNING' | 'STOPPING' | 'DESTROYED' | 'LOST' | 'FAILED'
+  restUrl: string
+  jmPid: number
+  tmPid: number
+  memoryMb: number
+  slots: number
+  lastError?: string | null
+  createdAt: string
+}
+
+/** 专属集群容量：计数/内存只算仍在占资源的实例，清单包含历史（含已销毁）。 */
+export interface DedicatedClusterCapacity {
+  enabled: boolean
+  clusters: number
+  maxClusters: number
+  usedMemoryMb: number
+  budgetMemoryMb: number
+  clusterMemoryMb: number
+  jmMemoryMb: number
+  tmMemoryMb: number
+  jmMetaspaceMb: number
+  tmMetaspaceMb: number
+  instances: DedicatedClusterRow[]
+}
+
+export interface DestroyClusterResult {
+  clusterId: string
+  message: string
+}

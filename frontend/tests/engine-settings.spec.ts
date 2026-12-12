@@ -3,7 +3,11 @@ import ElementPlus from 'element-plus'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as engineApi from '@/api/engine'
 import * as taskApi from '@/api/task'
-import type { EngineSettingsView } from '@/types/engine'
+import type {
+  DedicatedClusterCapacity,
+  DedicatedClusterRow,
+  EngineSettingsView,
+} from '@/types/engine'
 import type { CapacityView } from '@/types/task'
 import EngineSettingsViewComponent from '@/views/EngineSettingsView.vue'
 
@@ -26,6 +30,8 @@ vi.mock('@/composables/useAuth', () => ({
 vi.mock('@/api/engine', () => ({
   getEngineSettings: vi.fn(),
   updateEngineSettings: vi.fn(),
+  getDedicatedClusters: vi.fn(),
+  destroyDedicatedCluster: vi.fn(),
 }))
 
 vi.mock('@/api/task', () => ({
@@ -35,6 +41,8 @@ vi.mock('@/api/task', () => ({
 const getSettingsMock = vi.mocked(engineApi.getEngineSettings)
 const updateSettingsMock = vi.mocked(engineApi.updateEngineSettings)
 const getCapacityMock = vi.mocked(taskApi.getCapacity)
+const getDedicatedMock = vi.mocked(engineApi.getDedicatedClusters)
+const destroyDedicatedMock = vi.mocked(engineApi.destroyDedicatedCluster)
 
 function settingsView(overrides: Partial<EngineSettingsView> = {}): EngineSettingsView {
   return {
@@ -75,6 +83,43 @@ function capacityView(overrides: Partial<CapacityView> = {}): CapacityView {
   }
 }
 
+function dedicatedRow(overrides: Partial<DedicatedClusterRow> = {}): DedicatedClusterRow {
+  return {
+    id: 'cl_abc123',
+    taskId: 'task_1',
+    taskVersion: 2,
+    runId: 'run_1',
+    status: 'RUNNING',
+    restUrl: 'http://127.0.0.1:18500',
+    jmPid: 111,
+    tmPid: 222,
+    memoryMb: 1664,
+    slots: 1,
+    lastError: null,
+    createdAt: '2026-12-12T00:00:00Z',
+    ...overrides,
+  }
+}
+
+function dedicatedCapacity(
+  overrides: Partial<DedicatedClusterCapacity> = {},
+): DedicatedClusterCapacity {
+  return {
+    enabled: true,
+    clusters: 1,
+    maxClusters: 2,
+    usedMemoryMb: 1664,
+    budgetMemoryMb: 8192,
+    clusterMemoryMb: 1664,
+    jmMemoryMb: 640,
+    tmMemoryMb: 1024,
+    jmMetaspaceMb: 256,
+    tmMetaspaceMb: 256,
+    instances: [dedicatedRow()],
+    ...overrides,
+  }
+}
+
 async function render() {
   const wrapper = mount(EngineSettingsViewComponent, { global: { plugins: [ElementPlus] } })
   await flushPromises()
@@ -89,6 +134,9 @@ describe('引擎设置页', () => {
     getCapacityMock.mockReset()
     getSettingsMock.mockResolvedValue(settingsView())
     getCapacityMock.mockResolvedValue(capacityView())
+    getDedicatedMock.mockReset()
+    destroyDedicatedMock.mockReset()
+    getDedicatedMock.mockResolvedValue(dedicatedCapacity())
   })
 
   it('展示生效值、默认值与「已修改」标记，容量与实际数字分开显示', async () => {
@@ -133,6 +181,34 @@ describe('引擎设置页', () => {
     // 所以断言组件的 props 而不是 attributes（后者永远 undefined）
     const form = wrapper.findComponent({ name: 'ElForm' })
     expect(form.props('disabled')).toBe(true)
+  })
+
+  it('专属集群：展示容量、实例与进程/端口（ADMIN 可强制销毁）', async () => {
+    const wrapper = await render()
+
+    expect(wrapper.get('[data-test="dedicated-summary"]').text()).toContain('1664')
+    const table = wrapper.get('[data-test="dedicated-table"]')
+    expect(table.text()).toContain('cl_abc123')
+    expect(table.text()).toContain('127.0.0.1:18500')
+    expect(table.text()).toContain('运行中')
+    expect(wrapper.find('[data-test="dedicated-destroy"]').exists()).toBe(true)
+  })
+
+  it('专属集群未开启：明确标注未开启，不显示表格（未接入 ≠ 0）', async () => {
+    getDedicatedMock.mockResolvedValue(
+      dedicatedCapacity({ enabled: false, clusters: 0, usedMemoryMb: 0, instances: [] }),
+    )
+    const wrapper = await render()
+
+    expect(wrapper.text()).toContain('未开启')
+    expect(wrapper.find('[data-test="dedicated-table"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('任务只能走共享集群')
+  })
+
+  it('非 ADMIN 看不到强制销毁入口（破坏性操作只给 ADMIN）', async () => {
+    role.value = 'OPERATOR'
+    const wrapper = await render()
+    expect(wrapper.find('[data-test="dedicated-destroy"]').exists()).toBe(false)
   })
 
   it('没有空闲 slot 且有人排队时，明确说是容量不足而不是排队坏了', async () => {

@@ -5,6 +5,7 @@ import { listTables, readTableSchema } from '@/api/metadata'
 import type { DataSource } from '@/types/datasource'
 import type {
   ColumnMapping,
+  ExecutionMode,
   SchemaCheckReport,
   TableRouteSpec,
   ServerIdAssignment,
@@ -48,6 +49,11 @@ const form = reactive({
   sourceDatasourceId: '',
   sinkDatasourceId: '',
   parallelism: 1,
+  /**
+   * 执行模式（S1 方案 A）。默认 SHARED：旧任务回显不到该字段时行为完全不变；
+   * 选 DEDICATED 还需要平台开启 `dataark.engine.dedicated.enabled`，否则提交会被明确拒绝（409）。
+   */
+  executionMode: 'SHARED' as ExecutionMode,
   schemaChangeBehavior: 'lenient',
   // 行内 enabled 是**纯 UI 字段**（是否同步该列），提交前剥掉，不进 payload
   tables: [] as EditableRoute[],
@@ -214,6 +220,7 @@ function reset() {
   form.sourceDatasourceId = task?.source?.id ?? prefill?.sourceDatasourceId ?? ''
   form.sinkDatasourceId = task?.sink?.id ?? prefill?.sinkDatasourceId ?? ''
   form.parallelism = task?.parallelism ?? 1
+  form.executionMode = (task?.executionMode ?? 'SHARED') as ExecutionMode
   form.schemaChangeBehavior = task?.schemaChangeBehavior ?? 'lenient'
   form.serverId = task?.serverId ?? ''
   form.sequenceColumn = task?.sequenceColumn ?? ''
@@ -546,6 +553,7 @@ function buildPayload(): TaskPayload {
     sourceDatasourceId: form.sourceDatasourceId,
     sinkDatasourceId: form.sinkDatasourceId,
     parallelism: form.parallelism,
+    executionMode: form.executionMode,
     schemaChangeBehavior: form.schemaChangeBehavior,
     serverId: form.serverId.trim() || undefined,
     sequenceColumn: form.sequenceColumn.trim() || undefined,
@@ -1011,9 +1019,19 @@ const columnCount = computed(() =>
       <section class="form-section">
         <div class="section-head">
           <span class="section-title">高级</span>
-          <span class="section-hint">并行度、server-id、乱序保护与结构变更策略</span>
+          <span class="section-hint">执行模式、并行度、server-id、乱序保护与结构变更策略</span>
         </div>
         <div class="form-grid form-grid--two">
+          <el-form-item label="执行模式">
+            <el-select v-model="form.executionMode" data-test="task-execution-mode">
+              <el-option label="共享集群（默认）" value="SHARED" />
+              <el-option label="专属集群（每作业独立 JM+TM）" value="DEDICATED" />
+            </el-select>
+            <span class="hint">
+              共享集群省资源，但作业之间的类加载器残留会累积（S1）；专属集群每作业一套 JM+TM，
+              停作业即回收，代价是每套约 1.6 GiB 配置内存。若平台未开启专属集群，提交会被明确拒绝。
+            </span>
+          </el-form-item>
           <el-form-item label="并行度">
             <el-input-number v-model="form.parallelism" :min="1" :max="128" />
             <span class="hint">同时消费的分片数，越大越吃集群 slot</span>

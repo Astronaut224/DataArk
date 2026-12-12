@@ -57,7 +57,15 @@ export interface SyncTask {
   updatedAt: string
   /** 是否启用实时 ETL（旧任务缺省为 false）。 */
   etlEnabled?: boolean
+  /**
+   * 执行模式（S1 方案 A，ADR-0062）：`SHARED`（默认）或 `DEDICATED`（每作业专属 JM+TM）。
+   * 旧任务/旧快照缺省为 SHARED，行为不变。
+   */
+  executionMode?: ExecutionMode
 }
+
+/** 任务执行模式（与后端 ExecutionMode 对齐）。 */
+export type ExecutionMode = 'SHARED' | 'DEDICATED'
 
 export interface TaskVersion {
   version: number
@@ -91,6 +99,8 @@ export interface TaskPayload {
    * 缺省等同 false；启用还要求服务端开关 `dataark.etl.enabled=true`，否则接口 403。
    */
   etlEnabled?: boolean
+  /** 执行模式：缺省 SHARED（旧任务不重新配置也不会改变行为） */
+  executionMode?: ExecutionMode
 }
 
 export interface TaskValidationResult {

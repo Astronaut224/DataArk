@@ -1,11 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { getEngineSettings, updateEngineSettings } from '@/api/engine'
+import {
+  destroyDedicatedCluster,
+  getDedicatedClusters,
+  getEngineSettings,
+  updateEngineSettings,
+} from '@/api/engine'
 import { getCapacity } from '@/api/task'
 import { useAuth } from '@/composables/useAuth'
-import { ENGINE_SETTING_LABELS, type EngineSettingsPayload, type EngineSettingsView } from '@/types/engine'
+import {
+  ENGINE_SETTING_LABELS,
+  type DedicatedClusterCapacity,
+  type DedicatedClusterRow,
+  type EngineSettingsPayload,
+  type EngineSettingsView,
+} from '@/types/engine'
 import type { CapacityView } from '@/types/task'
-import { errorMessage, notifySuccess } from '@/utils/feedback'
+import { confirmDanger, errorMessage, notifySuccess } from '@/utils/feedback'
 
 /**
  * 引擎设置（ADR-0041）。
@@ -27,6 +38,48 @@ const capacityLoading = ref(false)
 const error = ref('')
 const capacity = ref<CapacityView | null>(null)
 const settings = ref<EngineSettingsView | null>(null)
+
+/**
+ * 专属集群（S1 方案 A）。单独一块、单独刷新：它与"准入策略"是两件事，
+ * 混在一起会让人以为调大预算就能多出集群（预算是上限，不是资源）。
+ */
+const dedicated = ref<DedicatedClusterCapacity | null>(null)
+const dedicatedLoading = ref(false)
+const dedicatedError = ref('')
+const destroyingId = ref('')
+
+const ACTIVE = new Set(['PROVISIONING', 'RUNNING', 'STOPPING'])
+
+function activeStatus(status: string): boolean {
+  return ACTIVE.has(status)
+}
+
+/** 状态点只上颜色，文字保持正文色（UI-GUIDELINES §6.2）。 */
+function dotClass(status: string): string {
+  if (status === 'RUNNING') return 'da-dot--ok'
+  if (status === 'LOST' || status === 'FAILED') return 'da-dot--bad'
+  if (status === 'PROVISIONING' || status === 'STOPPING') return 'da-dot--warn'
+  return ''
+}
+
+function statusText(status: string): string {
+  switch (status) {
+    case 'RUNNING':
+      return '运行中'
+    case 'PROVISIONING':
+      return '创建中'
+    case 'STOPPING':
+      return '销毁中'
+    case 'DESTROYED':
+      return '已销毁'
+    case 'LOST':
+      return '已丢失'
+    case 'FAILED':
+      return '创建失败'
+    default:
+      return status
+  }
+}
 
 const form = reactive<EngineSettingsPayload>({
   slotBudget: null,
@@ -56,6 +109,39 @@ async function loadSettings(): Promise<void> {
     error.value = errorMessage(cause)
   } finally {
     loading.value = false
+  }
+}
+
+async function loadDedicated(): Promise<void> {
+  dedicatedLoading.value = true
+  dedicatedError.value = ''
+  try {
+    dedicated.value = await getDedicatedClusters()
+  } catch (cause) {
+    dedicated.value = null
+    dedicatedError.value = errorMessage(cause)
+  } finally {
+    dedicatedLoading.value = false
+  }
+}
+
+async function onDestroy(row: DedicatedClusterRow): Promise<void> {
+  const ok = await confirmDanger(
+    `将强制销毁专属集群 ${row.id}（任务 ${row.taskId} v${row.taskVersion}）：`
+      + '进程会被终止且不生成保存点，该集群上的作业会停止。'
+      + '正常停机请用运行页的「停止」。确认销毁？',
+    '强制销毁专属集群',
+  )
+  if (!ok) return
+  destroyingId.value = row.id
+  try {
+    const result = await destroyDedicatedCluster(row.id)
+    notifySuccess(result.message)
+    await loadDedicated()
+  } catch (cause) {
+    dedicatedError.value = errorMessage(cause)
+  } finally {
+    destroyingId.value = ''
   }
 }
 
@@ -99,7 +185,7 @@ function onResetToDefaults(): void {
 }
 
 onMounted(async () => {
-  await Promise.all([loadSettings(), loadCapacity()])
+  await Promise.all([loadSettings(), loadCapacity(), loadDedicated()])
 })
 </script>
 
@@ -381,6 +467,123 @@ onMounted(async () => {
         </div>
       </el-card>
     </div>
+
+    <!--
+      专属集群（S1 方案 A）：与"准入策略"分卡展示。
+      为什么单独一块：准入策略是"平台让不让提交"，这里是"每作业一套 JM+TM 的实体与占用"，
+      放在同一张卡里会让人以为调大预算就能多出集群（预算是上限，不是资源）。
+    -->
+    <el-card shadow="never" class="dedicated-card">
+      <template #header>
+        <div class="card-header">
+          <span class="card-title">专属集群（S1 · 每作业独立 JM+TM）</span>
+          <div class="header-actions">
+            <el-tag v-if="dedicated && !dedicated.enabled" type="info" effect="plain" size="small">
+              未开启
+            </el-tag>
+            <el-button
+              size="small"
+              :loading="dedicatedLoading"
+              data-test="dedicated-refresh"
+              @click="loadDedicated"
+            >
+              刷新
+            </el-button>
+          </div>
+        </div>
+      </template>
+
+      <el-alert
+        v-if="dedicatedError"
+        :title="dedicatedError"
+        type="error"
+        show-icon
+        :closable="false"
+        data-test="dedicated-error"
+      />
+
+      <template v-if="dedicated">
+        <div class="dedicated-summary" data-test="dedicated-summary">
+          <span>实例 <b class="da-num">{{ dedicated.clusters }}</b> / {{ dedicated.maxClusters }}</span>
+          <span>
+            内存 <b class="da-num">{{ dedicated.usedMemoryMb }}</b> / {{ dedicated.budgetMemoryMb }} MiB
+          </span>
+          <span>每套 {{ dedicated.jmMemoryMb }} (JM) + {{ dedicated.tmMemoryMb }} (TM) MiB</span>
+        </div>
+
+        <el-alert
+          v-if="!dedicated.enabled"
+          type="info"
+          :closable="false"
+          show-icon
+          title="专属集群未开启：任务只能走共享集群（dataark.engine.dedicated.enabled=false）。"
+        />
+
+        <el-table
+          v-else-if="dedicated.instances.length"
+          :data="dedicated.instances"
+          size="small"
+          data-test="dedicated-table"
+        >
+          <el-table-column label="实例" min-width="150">
+            <template #default="{ row }"><span class="da-mono">{{ row.id }}</span></template>
+          </el-table-column>
+          <el-table-column label="状态" width="110">
+            <template #default="{ row }">
+              <span class="status-cell">
+                <i class="da-dot" :class="dotClass(row.status)" />{{ statusText(row.status) }}
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="任务 / 版本" min-width="180">
+            <template #default="{ row }">
+              <span class="da-mono">{{ row.taskId }}</span>
+              <span class="muted"> v{{ row.taskVersion }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="REST / 进程" min-width="210">
+            <template #default="{ row }">
+              <span class="da-mono">{{ row.restUrl }}</span>
+              <div class="muted da-num">JM {{ row.jmPid }} · TM {{ row.tmPid }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="内存" width="100" align="right">
+            <template #default="{ row }">
+              <span class="da-num">{{ row.memoryMb }} MiB</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="104" align="right">
+            <template #default="{ row }">
+              <el-button
+                v-if="isAdmin && activeStatus(row.status)"
+                link
+                type="danger"
+                size="small"
+                :loading="destroyingId === row.id"
+                data-test="dedicated-destroy"
+                @click="onDestroy(row)"
+              >
+                强制销毁
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <div v-else class="da-empty">
+          <p class="da-empty__title">没有专属集群实例</p>
+          <p class="da-empty__hint">
+            把任务的执行模式设为「专属集群」并启动后，这里会显示每套 JM+TM 的进程、端口与内存占用。
+          </p>
+        </div>
+      </template>
+      <p v-else class="hint">专属集群信息暂不可用（接口失败或平台未开启该能力），可点右上「刷新」重试。</p>
+
+      <p class="hint warn">
+        强制销毁<b>不生成保存点</b>，只把资源收回来；正常停机请用运行页的「停止」。
+        本部署形态下专属 JM/TM 是平台容器的子进程，<b>平台重启会带走它们</b>——
+        重启后状态显示为「已丢失」，需要重新提交（作业会重新拉起）。
+      </p>
+    </el-card>
   </section>
 </template>
 
@@ -418,6 +621,34 @@ onMounted(async () => {
   flex-direction: column;
   gap: var(--da-gap-block);
   min-width: 0;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--da-space-2);
+}
+
+.dedicated-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--da-space-2) var(--da-space-4);
+  margin-bottom: var(--da-space-2);
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+}
+
+.status-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  /* 状态色只上圆点，文字保持正文色（UI-GUIDELINES §6.2） */
+  color: var(--da-text);
+}
+
+.muted {
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
 }
 
 .hint {
