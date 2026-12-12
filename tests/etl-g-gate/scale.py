@@ -56,14 +56,40 @@ def container_rss(container: str) -> str:
 
 
 def seed(rows: int) -> None:
+    """播种。
+
+    ≤20 万用递归 CTE（一条语句）；
+    更大规模用 1000×1000×N 的交叉连接——千万级时递归 CTE 会又慢又吃内存，
+    交叉连接在 MySQL 8 上是几秒到几分钟的量级（2026-12-12 实测）。
+    """
     mysql(f"DROP TABLE IF EXISTS {DB}.{SRC};")
     mysql(f"CREATE TABLE {DB}.{SRC} (id BIGINT, qty INT, note VARCHAR(32), ver BIGINT,"
           f" PRIMARY KEY(id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;")
-    # 用递归 CTE 批量插入，比逐条快一个数量级
-    mysql(f"""SET SESSION cte_max_recursion_depth = 1000000;
+    if rows <= 200000:
+        mysql(f"""SET SESSION cte_max_recursion_depth = 1000000;
 INSERT INTO {DB}.{SRC} (id, qty, note, ver)
 WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < {rows})
 SELECT n, n % 1000, CONCAT('n', n % 97), 1 FROM seq;""")
+    else:
+        mysql(f"DROP TABLE IF EXISTS {DB}.nums;")
+        mysql(f"CREATE TABLE {DB}.nums (n INT PRIMARY KEY) ENGINE=InnoDB;")
+        mysql(f"""SET SESSION cte_max_recursion_depth = 1000;
+INSERT INTO {DB}.nums (n)
+WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n < 999)
+SELECT n FROM seq;""")
+        groups = rows // 1000000          # 每个 (a,b) 组合贡献 1000 行
+        rest = rows - groups * 1000000
+        for index in range(groups):
+            mysql(f"""INSERT INTO {DB}.{SRC} (id, qty, note, ver)
+SELECT {index} * 1000000 + a.n * 1000 + b.n + 1,
+       ({index} * 1000000 + a.n * 1000 + b.n + 1) % 1000,
+       CONCAT('n', ({index} * 1000000 + a.n * 1000 + b.n + 1) % 97), 1
+FROM {DB}.nums a JOIN {DB}.nums b;""")
+        if rest:
+            mysql(f"""INSERT INTO {DB}.{SRC} (id, qty, note, ver)
+SELECT {groups} * 1000000 + a.n + 1, ({groups} * 1000000 + a.n + 1) % 1000,
+       CONCAT('n', ({groups} * 1000000 + a.n + 1) % 97), 1
+FROM {DB}.nums a WHERE a.n < {rest};""")
     got = scalar_mysql(f"SELECT COUNT(*) FROM {DB}.{SRC}")
     if got != str(rows):
         raise RuntimeError(f"播种行数不对：{got} != {rows}")
@@ -83,8 +109,10 @@ def main() -> int:
     p3.note(f"源表播种耗时 {time.time() - started:.1f}s")
 
     doris(f"DROP TABLE IF EXISTS {DB}.{DST};")
+    # 分桶数随规模放大：千万级用 4 桶会让单桶过大、Stream Load 版本堆积，实测更慢
+    buckets = 8 if rows >= 1000000 else 4
     doris(f"""CREATE TABLE {DB}.{DST} (id BIGINT, qty INT, note VARCHAR(32), ver BIGINT)
-      UNIQUE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 4
+      UNIQUE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS {buckets}
       PROPERTIES('replication_num'='1','enable_unique_key_merge_on_write'='true',
                  'function_column.sequence_type'='BIGINT');""")
 
@@ -92,6 +120,8 @@ def main() -> int:
     status, payload = p3.api("POST", "/api/v1/tasks", {
         "name": "scale-200k", "sourceDatasourceId": src, "sinkDatasourceId": sink,
         "serverId": "25200-25209", "sequenceColumn": "ver",
+        # 并行度可被环境变量覆盖：用来做"是并行度还是行数导致增量停摆"的单变量对照
+        "parallelism": int(os.environ.get("PARALLELISM", 2 if rows >= 1000000 else 1)),
         "tables": [{"sourceTable": f"{DB}.{SRC}", "sinkTable": f"{DB}.{DST}",
                     "columns": [{"sourceColumn": "id", "sinkColumn": "id"},
                                 {"sourceColumn": "qty", "sinkColumn": "qty"},
@@ -111,7 +141,8 @@ def main() -> int:
             return scalar_doris(f"SELECT COUNT(*) FROM {DB}.{DST}") == str(rows)
         except Exception:  # noqa: BLE001
             return False
-    p3.wait_until(converged, 1800, f"快照追平 {rows} 行", interval=5.0)
+    p3.wait_until(converged, 3600 if rows >= 1000000 else 1800,
+                  f"快照追平 {rows} 行", interval=10.0)
     snapshot_s = time.time() - submit_at
     p3.ok(f"1 快照吞吐：{rows} 行 / {snapshot_s:.1f}s = {rows / snapshot_s:,.0f} 行/秒（含启动）")
 

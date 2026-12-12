@@ -110,6 +110,24 @@ stop+savepoint 正常、并发 2 套互不影响。**HA 未验证**（需 ZK/k8s
 - 已知边界：本形态平台重启会带走专属集群 ⇒ 只能识别 LOST + 清理 + 重新提交，
   **不能接管**；HA、CPU 硬限制、前端界面、跨集群 savepoint 恢复都**未做/未验证**。
 
+### 3.7 ⛔ 当前最高优先级：并行度 ≥ 2 丢增量（2026-12-12 实测，阻断发布）
+
+- **现象**：并行度 1 一切正常；并行度 2 时**首轮快照正常、之后增量一条不到达**，平台仍显示 RUNNING。
+- **最小复现**：3 行数据、只插一行 → 并行度 1 到达；并行度 2 等 120s 也不到。
+- **规模复现**：100 万行并行度 1 的 9/9 全过（增量 17.8s）；并行度 2 时 200 行 UPDATE 300s 未到，
+  顶点指标显示快照后只再流过 6 条记录 ⇒ 变更事件没进入管道（不是写 Doris 失败）。
+- **影响**：任何 parallelism ≥ 2 的任务都在静默丢数据；GL2/GL3 只覆盖过并行度 1。
+- **下一步**：查 binlog 读取与 `PostPartition` 路由/并行度匹配；修好前建议平台拒绝 parallelism>1
+  （是否上线这条护栏需用户确认，因为会改变现有任务提交行为）。
+
+### 3.8 环境状态（2026-12-12 15:55 起）
+
+Docker Engine（WSL2 `docker-desktop` 发行版）**已停止**，`docker` 命令报
+`failed to connect to the docker API ... dockerDesktopLinuxEngine`，loop 栈全部不可用。
+本机未找到 Docker Desktop 图形程序（Program Files 下无），仅 WSL 发行版；`wsl -d docker-desktop`
+启动后仍为 Stopped。⇒ **真机验证类工作必须等 Docker Desktop 重新启动后再继续**；
+代码/文档/单测类工作不受影响（mvn 与 vitest 不需要 Docker）。
+
 ## 4. 未完成 / 求决策（按优先级）
 
 ### 4.1 GL5（功能已通过，门禁因"矩阵未跑全"仍未解除）
