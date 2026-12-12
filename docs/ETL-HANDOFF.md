@@ -185,6 +185,7 @@ PYTHONUTF8=1 python3 tests/etl-s1-cluster/e2e.py         # 生命周期 15/15（
 PYTHONUTF8=1 python3 tests/etl-s1-cluster/capacity.py    # 容量并发 9/9（需 max-clusters=2）
 PYTHONUTF8=1 python3 tests/etl-s1-cluster/savepoint-restore.py  # 跨集群保存点恢复 18/18 + 3 轮生命周期
 PYTHONUTF8=1 python3 tests/etl-s1-cluster/checkpoint.py --wait 30    # 定期 checkpoint 6/6（专属集群）
+PYTHONUTF8=1 python3 tests/etl-s1-cluster/capacity-guard.py       # C 方案容量保护 5/5（先把余量下限调高再起栈）
 PYTHONUTF8=1 python3 tests/etl-g-gate/gl5-shared-legacy.py      # GL5 专项 A/B（存量任务 + 共享表）
 PYTHONUTF8=1 python3 tests/etl-g-gate/concurrency.py            # 多任务并发(≥3) + 单任务失败隔离
 PYTHONUTF8=1 python3 tests/etl-g-gate/scale.py --rows 200000     # 第 4 级小规模压测
