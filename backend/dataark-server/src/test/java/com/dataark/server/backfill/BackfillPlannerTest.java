@@ -92,7 +92,7 @@ class BackfillPlannerTest {
         // 真正非法的是逆序（start > end）。
         assertThatThrownBy(() -> BackfillPlanner.plan(
                 BackfillMode.KEY, "id", "101", "100", 2))
-                .hasMessageContaining("必须小于");
+                .hasMessageContaining("不能大于");
         // 单值区间必须可用（宽度 1，只能切成 1 片）
         assertThat(BackfillPlanner.plan(BackfillMode.KEY, "id", "100", "100", 1))
                 .singleElement()
@@ -206,5 +206,104 @@ class BackfillPlannerTest {
         assertThatThrownBy(() -> BackfillPlanner.plan(BackfillMode.KEYS, "id", "1", "10", 1))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("planKeys");
+    }
+
+    // ------------------------------------------------ 区间边界专项矩阵（2026-12-13 缺陷专项回归）
+
+    @Test
+    @DisplayName("边界：最大整数主键 Long.MAX_VALUE 不再因 end+1 溢出而误报非法")
+    void handlesMaxLongKeyWithoutOverflow() {
+        // 回归：以前 `parseKey(end) + 1` 在 MAX_VALUE 上溢出成 MIN_VALUE，
+        // 于是抛出「起始主键必须小于结束主键」——与事实相反，且用户无法自查
+        List<BackfillShardPlan> plans = BackfillPlanner.plan(
+                BackfillMode.KEY, "id", String.valueOf(Long.MAX_VALUE - 2), String.valueOf(Long.MAX_VALUE), 1);
+
+        assertThat(plans).singleElement().satisfies(plan ->
+                // 上界无法用开区间表达（MAX_VALUE + 1 不存在），退回闭区间写法
+                assertThat(plan.predicate()).isEqualTo(
+                        "id >= " + (Long.MAX_VALUE - 2) + " AND id <= " + Long.MAX_VALUE));
+    }
+
+    @Test
+    @DisplayName("边界：切片时末片也必须覆盖 Long.MAX_VALUE（不能因取整丢掉上界）")
+    void splitsUpToMaxLong() {
+        long from = Long.MAX_VALUE - 10;
+        List<BackfillShardPlan> plans = BackfillPlanner.plan(
+                BackfillMode.KEY, "id", String.valueOf(from), String.valueOf(Long.MAX_VALUE), 5);
+
+        assertThat(plans).hasSize(5);
+        assertThat(plans.get(4).predicate()).endsWith("<= " + Long.MAX_VALUE);
+        assertThat(plans.get(0).predicate()).startsWith("id >= " + from);
+    }
+
+    @Test
+    @DisplayName("边界：负主键区间可切分，且相邻分片首尾严格衔接（[a,b) + [b,c)）")
+    void plansNegativeKeysContiguously() {
+        List<BackfillShardPlan> plans = BackfillPlanner.plan(BackfillMode.KEY, "id", "-1000", "-1", 4);
+
+        assertThat(plans).hasSize(4);
+        assertThat(plans.get(0).predicate()).isEqualTo("id >= -1000 AND id < -750");
+        assertThat(plans.get(3).predicate()).isEqualTo("id >= -250 AND id < 0");
+
+        // 相邻分片无空档、无重叠：上一片的开区间上界 == 下一片的闭区间下界
+        for (int i = 0; i < plans.size() - 1; i++) {
+            String currentEnd = plans.get(i).predicate().replaceAll(".*< ", "");
+            String nextStart = plans.get(i + 1).predicate().replaceAll(".*>= ", "").replaceAll(" AND.*", "");
+            assertThat(currentEnd).isEqualTo(nextStart);
+        }
+    }
+
+    @Test
+    @DisplayName("边界：极端跨度（Long.MIN_VALUE ~ Long.MAX_VALUE）宽度不溢出，可切分")
+    void handlesExtremeSpanWithoutOverflow() {
+        // 回归：以前 width = to - from 在 long 上溢出，会把"区间比片数还小"误判成真
+        List<BackfillShardPlan> plans = BackfillPlanner.plan(
+                BackfillMode.KEY, "id", String.valueOf(Long.MIN_VALUE), String.valueOf(Long.MAX_VALUE), 3);
+
+        assertThat(plans).hasSize(3);
+        assertThat(plans.get(0).predicate()).startsWith("id >= " + Long.MIN_VALUE);
+        assertThat(plans.get(2).predicate()).endsWith("<= " + Long.MAX_VALUE);
+    }
+
+    @Test
+    @DisplayName("边界：单条记录区间在各量级都只产生一片 `>= x AND < x+1`")
+    void singleRecordRange() {
+        for (long value : new long[] {0, 1, -1, 42, -4242, Long.MAX_VALUE - 1}) {
+            List<BackfillShardPlan> plans = BackfillPlanner.plan(
+                    BackfillMode.KEY, "id", String.valueOf(value), String.valueOf(value), 1);
+            assertThat(plans).singleElement().satisfies(plan ->
+                    assertThat(plan.predicate()).isEqualTo("id >= " + value + " AND id < " + (value + 1)));
+        }
+    }
+
+    @Test
+    @DisplayName("边界：空区间（start > end）被拒绝，且文案说明是双闭区间")
+    void rejectsEmptyRangeWithClearMessage() {
+        assertThatThrownBy(() -> BackfillPlanner.plan(BackfillMode.KEY, "id", "5", "4", 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("不能大于")
+                .hasMessageContaining("双闭区间");
+    }
+
+    @Test
+    @DisplayName("边界：同一区间重复规划结果完全一致（重试不会重复统计/漂移）")
+    void replanIsIdempotent() {
+        List<BackfillShardPlan> first = BackfillPlanner.plan(BackfillMode.KEY, "id", "1", "1000", 7);
+        List<BackfillShardPlan> second = BackfillPlanner.plan(BackfillMode.KEY, "id", "1", "1000", 7);
+
+        assertThat(first).isEqualTo(second);
+        // 覆盖总数 = 区间宽度（1000 个取值），不重不漏
+        assertThat(first).extracting(BackfillShardPlan::predicate).doesNotHaveDuplicates();
+    }
+
+    @Test
+    @DisplayName("边界：复合主键场景下区间列只作用在范围列上（键列不参与区间拼接）")
+    void rangeColumnAppliesToSingleColumn() {
+        List<BackfillShardPlan> plans = BackfillPlanner.plan(
+                BackfillMode.KEY, "tenant_id", "1", "100", 2);
+        assertThat(plans).hasSize(2);
+        assertThat(plans.get(0).predicate()).isEqualTo("tenant_id >= 1 AND tenant_id < 51");
+        // 区间只作用在给定的范围列上；复合键的"键集合"语义由核对侧按 keyColumns 处理
+        assertThat(plans.get(1).predicate()).isEqualTo("tenant_id >= 51 AND tenant_id < 101");
     }
 }

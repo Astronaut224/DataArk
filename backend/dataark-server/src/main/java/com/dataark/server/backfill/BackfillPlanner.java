@@ -128,29 +128,41 @@ public final class BackfillPlanner {
 
     private static List<BackfillShardPlan> planByKey(String column, String start, String end, int shardCount) {
         long from = parseKey(start, "起始主键");
+        long toInclusive = parseKey(end, "结束主键");
         // 2026-12-12 修正：**用户输入的结束主键是"包含"的**，而内部谓词是左闭右开 `< end`。
         // 以前这里直接把用户值当内部上界，结果每个区间都漏掉上界那一行——
         // 实测（1000 万表，三组区间）平台 sourceKeys 恒比 SQL 的 BETWEEN 少 1：
         //   [1,1001] 998 vs 999、[1,1000] 997 vs 998、[9999001,9999999] 996 vs 997。
         // 影响：区间拼接补数/核对会**静默漏掉每段上界那一行**（少补数据，不报错）。
-        // 现在统一 +1 转成内部开区间；多覆盖一行是幂等安全的，少覆盖才是危险的。
-        long toExclusive = parseKey(end, "结束主键") + 1;
-        if (from >= toExclusive) {
-            throw new IllegalArgumentException("起始主键必须小于结束主键");
+        //
+        // 2026-12-13 加固：`end + 1` 用 BigInteger 计算。用 long 直接 +1 在
+        // end = Long.MAX_VALUE（bigint 自增主键迟早会撞到）时**溢出成负数**，
+        // 表现为「起始主键必须小于结束主键」这种与事实相反的报错；
+        // 宽度 `to - from` 在极端跨度（如 -9e18 ~ 9e18）同样会溢出。
+        // 现在统一：内部规范形仍是左闭右开 [from, toExclusive)，toExclusive 允许等于 2^63
+        // （表示"上界取到 Long.MAX_VALUE 且包含"），由 keyPredicate 决定渲染成 `<` 还是 `<=`。
+        java.math.BigInteger toExclusive = java.math.BigInteger.valueOf(toInclusive).add(java.math.BigInteger.ONE);
+        if (java.math.BigInteger.valueOf(from).compareTo(toExclusive) >= 0) {
+            // from == toInclusive 是合法的「单条记录区间」（宽度 1），只有 from > end 才非法
+            throw new IllegalArgumentException(
+                    "起始主键不能大于结束主键（区间为双闭区间，起止相同表示只核一条记录）");
         }
-        long to = toExclusive;
-
-        long width = to - from;
-        if (width < shardCount) {
+        java.math.BigInteger width = toExclusive.subtract(java.math.BigInteger.valueOf(from));
+        if (width.compareTo(java.math.BigInteger.valueOf(shardCount)) < 0) {
             throw new IllegalArgumentException(
                     "分片数过多：主键区间只有 " + width + " 个取值，无法切成 " + shardCount + " 片");
         }
 
         List<BackfillShardPlan> plans = new ArrayList<>(shardCount);
+        java.math.BigInteger bigFrom = java.math.BigInteger.valueOf(from);
+        java.math.BigInteger shards = java.math.BigInteger.valueOf(shardCount);
         for (int i = 0; i < shardCount; i++) {
-            long shardStart = from + width * i / shardCount;
-            // 最后一片收口到 to，确保覆盖完整
-            long shardEnd = i == shardCount - 1 ? to : from + width * (i + 1) / shardCount;
+            // 相邻分片首尾严格衔接（[a,b) + [b,c)…），不留空档也不重叠
+            java.math.BigInteger shardStart = bigFrom.add(width.multiply(java.math.BigInteger.valueOf(i)).divide(shards));
+            // 最后一片收口到 toExclusive，确保覆盖完整（避免整除误差漏掉尾部）
+            java.math.BigInteger shardEnd = i == shardCount - 1
+                    ? toExclusive
+                    : bigFrom.add(width.multiply(java.math.BigInteger.valueOf(i + 1)).divide(shards));
             plans.add(new BackfillShardPlan(i, keyPredicate(column, shardStart, shardEnd)));
         }
         return List.copyOf(plans);
@@ -162,8 +174,21 @@ public final class BackfillPlanner {
                 + column + " < '" + end.format(PREDICATE_TIME) + "'";
     }
 
-    static String keyPredicate(String column, long start, long end) {
-        return column + " >= " + start + " AND " + column + " < " + end;
+    /**
+     * {@code col >= start AND col < end}；当 {@code end == 2^63}（即用户上界是 Long.MAX_VALUE）时
+     * 渲染成 {@code col >= start AND col <= 9223372036854775807}。
+     *
+     * <p>为什么保留左闭右开：分片是「相邻首尾衔接」的（[a,b) + [b,c)），
+     * 用开区间既不会重复覆盖边界值，也不需要在大整数边界上做 +1。
+     * 唯一无法用开区间表达的是「上界 = Long.MAX_VALUE 且包含」——
+     * 这时退回闭区间写法，否则 +1 会溢出成负数，静默把整段区间判成非法。
+     */
+    static String keyPredicate(String column, java.math.BigInteger start, java.math.BigInteger endExclusive) {
+        String lower = column + " >= " + start;
+        if (endExclusive.compareTo(java.math.BigInteger.valueOf(Long.MAX_VALUE)) <= 0) {
+            return lower + " AND " + column + " < " + endExclusive;
+        }
+        return lower + " AND " + column + " <= " + Long.MAX_VALUE;
     }
 
     static LocalDateTime parseTime(String value, String label) {
