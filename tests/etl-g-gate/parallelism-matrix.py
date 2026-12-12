@@ -130,7 +130,11 @@ def run_group(group: str, tables: int, parallelism: int, server_id: str,
         # 增量：每张源表插一行
         for src_t, _ in pairs:
             mysql(f"INSERT INTO {DB}.{src_t} (id, qty, ver) VALUES (99, 9, 2);")
-        deadline = time.time() + 60
+        # 2026-12-13：等待上限从 60s 提到 150s。并行度 > 1 时 binlog split 要等**一次完成的
+        # checkpoint** 才被分配（Flink CDC 3.7 的快照分配器设计），因此"快照落盘 → 增量可见"
+        # 天然比并行度 1 多一个 checkpoint 周期；60s 会把"正在交接"误判成"断供"。
+        insert_started = time.time()
+        deadline = insert_started + 150
         arrived = False
         while time.time() < deadline:
             arrived = all(scalar(f"SELECT COUNT(*) FROM {DB}.{dst_t} WHERE id=99") == "1"
@@ -139,6 +143,7 @@ def run_group(group: str, tables: int, parallelism: int, server_id: str,
                 break
             time.sleep(5)
         result["incremental"] = "ok" if arrived else "MISSING"
+        result["switch_seconds"] = round(time.time() - insert_started, 1) if arrived else None
         result["reads_before"] = reads_before
         result["reads_after"] = source_reads(job_id)
         result["delta_reads"] = (result["reads_after"] - reads_before

@@ -69,6 +69,16 @@ dataark:
     status-interval-seconds: ${DATAARK_ENGINE_STATUS_INTERVAL_SECONDS:30}
     # 停止时等待保存点完成的上限；超时不判失败，标记「仍在生成」由巡检续查（ADR-0026）
     savepoint-wait-seconds: ${DATAARK_ENGINE_SAVEPOINT_WAIT_SECONDS:15}
+    # 作业级 checkpoint（2026-12-12）：**并行度 > 1 能不能切增量就取决于它**。
+    # Flink CDC 3.7 的 MySQL 快照分配器在并行度 > 1 时必须等到一次完整 checkpoint
+    # 才置为 finished 并放行 binlog split；CDC 默认 interval=Long.MAX_VALUE（等于不检查点），
+    # 结果是「快照正常、增量一条不到、作业仍 RUNNING」。
+    # 配 0/off 表示不注入（由运维在集群侧统一下发）。
+    checkpoint-interval: ${DATAARK_ENGINE_CHECKPOINT_INTERVAL:30s}
+    # checkpoint 落盘目录；留空 = Flink 默认（JobManager 内存），
+    # 够用于「快照→增量交接」，JobManager 重启后历史 checkpoint 不可用（恢复走 binlog 回放）。
+    checkpoint-storage: ${DATAARK_ENGINE_CHECKPOINT_STORAGE:}
+    checkpoints-to-retain: ${DATAARK_ENGINE_CHECKPOINTS_TO_RETAIN:3}
   overview:
     # 总览页容量读数的合并缓存（V0.4，ADR-0053）。
     # 容量每次要打两次 Flink REST，而总览现在会自动刷新：3 秒窗口把并发请求合并成一次。

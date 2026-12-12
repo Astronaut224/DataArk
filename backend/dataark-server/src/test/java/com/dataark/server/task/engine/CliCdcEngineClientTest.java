@@ -35,7 +35,10 @@ class CliCdcEngineClientTest {
                 20,
                 null,
                 64,
-                null);
+                null,
+                null,
+                null,
+                3);
     }
 
     @Test
@@ -99,7 +102,8 @@ class CliCdcEngineClientTest {
     @Test
     @DisplayName("未配置引擎时 configured=false，调用会被拒绝")
     void reportsUnconfigured() {
-        EngineProperties empty = new EngineProperties(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        EngineProperties empty = new EngineProperties(null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null, null);
         CliCdcEngineClient client = new CliCdcEngineClient(empty);
 
         assertThat(client.configured()).isFalse();
@@ -116,5 +120,56 @@ class CliCdcEngineClientTest {
     void stopIncludesSavepointDirectory() {
         EngineProperties props = properties();
         assertThat(props.savepointDirectory()).isEqualTo("file:///tmp/savepoints");
+    }
+
+    @Test
+    @DisplayName("提交：默认注入作业级 checkpoint（并行度 > 1 切增量的前提），且不与配置里的同类项重复")
+    void injectsCheckpointByDefault() {
+        EngineProperties withOwnCheckpoint = new EngineProperties(
+                "/opt/flink-cdc-3.7.0", "/opt/flink", "http://127.0.0.1:8081", List.of(),
+                List.of("-Dexecution.checkpointing.interval=5s", "-Drest.address=poc-jm"),
+                120, "file:///tmp/savepoints", 15, 512, 3600, 30, true, true, 20, null, 64, null,
+                null, null, 3);
+
+        List<String> command = CliCdcEngineClient.buildCommand(
+                withOwnCheckpoint, Path.of("/tmp/pipeline.yaml"), null);
+
+        // 平台注入默认 30s，配置里的 5s 让位（否则两处各配一份，排障时看不出谁生效）
+        assertThat(command).contains("-Dexecution.checkpointing.interval=30s");
+        assertThat(command).contains("-Dexecution.checkpointing.mode=EXACTLY_ONCE");
+        assertThat(command).contains("-Dstate.checkpoints.num-retained=3");
+        assertThat(command).doesNotContain("-Dexecution.checkpointing.interval=5s");
+        // 集群寻址不受影响
+        assertThat(command).contains("-Drest.address=poc-jm");
+    }
+
+    @Test
+    @DisplayName("提交：checkpoint 可显式关闭（0/off），此时一个 checkpoint 参数都不注入")
+    void checkpointCanBeDisabled() {
+        EngineProperties disabled = new EngineProperties(
+                "/opt/flink-cdc-3.7.0", "/opt/flink", "http://127.0.0.1:8081", List.of(), List.of(),
+                120, "file:///tmp/savepoints", 15, 512, 3600, 30, true, true, 20, null, 64, null,
+                "0", null, 3);
+
+        List<String> command = CliCdcEngineClient.buildCommand(
+                disabled, Path.of("/tmp/pipeline.yaml"), null);
+
+        assertThat(command).noneMatch(option -> option.startsWith("-Dexecution.checkpointing."));
+    }
+
+    @Test
+    @DisplayName("提交：配置了 checkpoint 落盘目录时才下发 state.checkpoints.dir")
+    void checkpointStorageOptional() {
+        EngineProperties props = new EngineProperties(
+                "/opt/flink-cdc-3.7.0", "/opt/flink", "http://127.0.0.1:8081", List.of(), List.of(),
+                120, "file:///tmp/savepoints", 15, 512, 3600, 30, true, true, 20, null, 64, null,
+                "10s", "file:///data/checkpoints", 5);
+
+        List<String> command = CliCdcEngineClient.buildCommand(
+                props, Path.of("/tmp/pipeline.yaml"), null);
+
+        assertThat(command).contains("-Dexecution.checkpointing.interval=10s");
+        assertThat(command).contains("-Dstate.checkpoints.dir=file:///data/checkpoints");
+        assertThat(command).contains("-Dstate.checkpoints.num-retained=5");
     }
 }

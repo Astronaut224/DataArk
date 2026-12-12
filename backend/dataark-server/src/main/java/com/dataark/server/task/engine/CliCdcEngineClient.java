@@ -87,12 +87,13 @@ public class CliCdcEngineClient implements CdcEngineClient {
         //
         // 只对**专属集群**加：共享集群是既有生产路径，行为保持不变（零回归），
         // 需要时由部署方在 DATAARK_ENGINE_CLIENT_OPTIONS 里显式开启。
+        // 定期 checkpoint **不在这里加**：并行度 > 1 的增量能否启动就取决于它（见
+        // buildCommand 里的 checkpointOptions），因此它对**所有**集群都必须生效，
+        // 包括共享集群。这里只负责把地址/端口整体替换掉。
         java.util.List<String> overrides = java.util.List.of(
                 "-Drest.address=" + host,
                 "-Drest.port=" + endpoint.restPort(),
-                "-Djobmanager.rpc.address=" + host,
-                "-Dexecution.checkpointing.interval=30s",
-                "-Dexecution.checkpointing.mode=EXACTLY_ONCE");
+                "-Djobmanager.rpc.address=" + host);
         return new CliCdcEngineClient(properties, endpoint.restUrl(), overrides);
     }
 
@@ -288,6 +289,16 @@ public class CliCdcEngineClient implements CdcEngineClient {
                 pipelineFile,
                 Path.of(properties.flinkHome())));
 
+        // 作业级 checkpoint：**所有集群统一注入**（不只是专属集群）。
+        // 依据（2026-12-12，反汇编 + JM 日志双向确认）：Flink CDC 3.7 的
+        // MySqlSnapshotSplitAssigner.onFinishedSplits 在 currentParallelism == 1 时直接把
+        // 状态置为 finished，并行度 > 1 时只打印 "waiting for a complete checkpoint"，
+        // 必须等 notifyCheckpointComplete 才翻转；翻转之前 MySqlHybridSplitAssigner.getNext()
+        // 永远不产出 binlog split ⇒ 快照写完后增量一条都不到，且作业仍显示 RUNNING。
+        // CDC 默认 interval=Long.MAX_VALUE（等于不检查点），所以这一项是并行度 > 1 的**前提**。
+        List<String> checkpoint = checkpointOptions(properties);
+        boolean injectsCheckpoint = !checkpoint.isEmpty();
+
         for (String option : properties.clientOptions()) {
             if (option == null || option.isBlank()) {
                 continue;
@@ -295,8 +306,14 @@ public class CliCdcEngineClient implements CdcEngineClient {
             if (!overrides.isEmpty() && sameClusterOption(option)) {
                 continue;
             }
+            if (injectsCheckpoint && isCheckpointOption(option)) {
+                // 平台统一注入 checkpoint 时，配置里的同类 -D 让位（两处各配一份会互相覆盖，
+                // 且"到底哪个生效"在排障时最容易看错）
+                continue;
+            }
             command.add(option);
         }
+        command.addAll(checkpoint);
         for (String option : overrides) {
             if (option != null && !option.isBlank()) {
                 command.add(option);
@@ -322,6 +339,39 @@ public class CliCdcEngineClient implements CdcEngineClient {
             throw new EngineException("提交输出中未找到 Job ID，请检查 CLI 输出：" + tail(output));
         }
         return matcher.group(1);
+    }
+
+    /**
+     * 作业级 checkpoint 参数（并行度 > 1 能不能切增量的公共前提）。
+     *
+     * <p>默认 30s + EXACTLY_ONCE；可用 {@code dataark.engine.checkpoint-interval} 覆盖，
+     * 配 {@code 0}/{@code off} 表示不注入（由运维在自己集群里统一下发）。
+     *
+     * <p>刻意**不**默认设置 {@code state.checkpoints.dir}：本地/容器环境里
+     * {@code file://} 路径只在平台进程内可见，JM/TM 在别的容器里，指过去会让 checkpoint
+     * 全部失败；而"checkpoint 一直失败"不会让作业失败，只会让"并行度 > 1 仍不切增量"
+     * 更难查。需要跨重启保留状态时显式配 {@code dataark.engine.checkpoint-storage}。
+     */
+    static List<String> checkpointOptions(EngineProperties properties) {
+        String interval = properties.checkpointIntervalOrNull();
+        if (interval == null) {
+            return List.of();
+        }
+        List<String> options = new ArrayList<>(4);
+        options.add("-Dexecution.checkpointing.interval=" + interval);
+        options.add("-Dexecution.checkpointing.mode=EXACTLY_ONCE");
+        options.add("-Dstate.checkpoints.num-retained=" + properties.checkpointsRetained());
+        String storage = properties.checkpointStorageOrNull();
+        if (storage != null) {
+            options.add("-Dstate.checkpoints.dir=" + storage);
+        }
+        return options;
+    }
+
+    /** 该 -D 是否属于 checkpoint 配置（注入生效时让配置里的同类项让位，避免重复/冲突）。 */
+    static boolean isCheckpointOption(String option) {
+        String lower = option == null ? "" : option.toLowerCase(Locale.ROOT);
+        return lower.startsWith("-dexecution.checkpointing.") || lower.startsWith("-dstate.checkpoints.");
     }
 
     /** 该 -D 参数是否属于"集群寻址"（rest.address / rest.port / jobmanager.rpc.address）。 */

@@ -144,7 +144,14 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
+    # S2 内存专项（2026-12-12）：容器**默认不设内存上限**，而 entrypoint 用
+    # `-XX:MaxRAMPercentage=70`，于是堆上限 ≈ 整机 70%（本机约 10.8 GiB）——
+    # 这是"核对作业结束后 RSS 停在 7.9 GiB"的直接原因之一（堆可无限扩张且不归还 OS）。
+    # 注意：`mem_limit` 不能写成空默认值（compose 会报 invalid size），
+    # 要设上限请用 deploy/compose/compose.mem-limit.yml 这个 override（见 S2 文档）。
+    # 诊断参数用环境变量注入，空值合法（默认空 = 与原来完全一致，不影响生产）。
     environment:
+      JAVA_TOOL_OPTIONS: ${DATAARK_JAVA_TOOL_OPTIONS:-}
       DATAARK_STORAGE_PATH: /data/dataark.db
       DATAARK_MASTER_KEY: ${DATAARK_MASTER_KEY:?由 loop-stack.sh 生成}
       DATAARK_MASTER_KEY_ID: ${DATAARK_MASTER_KEY_ID:-loop-k1}
@@ -165,6 +172,11 @@ services:
       # 并行度护栏（2026-12-12 实测：并行度>1 时快照正常、增量静默丢失）。
       # 默认 1 = 只允许并行度 1；0 = 不限制（仅用于根因修复后放开或临时取证）。
       DATAARK_ENGINE_MAX_SYNC_PARALLELISM: ${DATAARK_ENGINE_MAX_SYNC_PARALLELISM:-1}
+      # 作业级 checkpoint（2026-12-13）：并行度 > 1 时 Flink CDC 要等一次完成的 checkpoint
+      # 才把快照分配器置为 finished 并放行 binlog split；这里默认 30s，与生产口径一致。
+      DATAARK_ENGINE_CHECKPOINT_INTERVAL: ${DATAARK_ENGINE_CHECKPOINT_INTERVAL:-30s}
+      DATAARK_ENGINE_CHECKPOINT_STORAGE: ${DATAARK_ENGINE_CHECKPOINT_STORAGE:-}
+      DATAARK_ENGINE_CHECKPOINTS_TO_RETAIN: ${DATAARK_ENGINE_CHECKPOINTS_TO_RETAIN:-3}
       # S1 方案 A（ADR-0062）：每作业专属集群（默认关闭，与生产一致）。
       # 打开后任务可把 executionMode 设为 DEDICATED，平台会用同一份 Flink 发行版
       # 在本容器内起独立 JM+TM 进程（独立 conf/日志/端口），作业停了自动销毁。

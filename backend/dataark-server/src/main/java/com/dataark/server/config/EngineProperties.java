@@ -33,6 +33,16 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *                            留空表示**提交时从源库探测**；显式配置则不再探测。
  *                            必须与 MySQL 服务器一致：Debezium 会强校验，不一致时作业
  *                            启动即失败并无限重启（现场 2026-12-03 事故根因）
+ * @param checkpointInterval  作业级 checkpoint 间隔（如 {@code 30s}）。**默认 30s，空值/0 表示不注入**。
+ *                            <p>为什么必须有：Flink CDC 3.7 的 MySQL 快照分配器在**并行度 > 1** 时
+ *                            必须等到一次**完整 checkpoint** 才把分配器置为 finished，
+ *                            之后才产出 binlog split；没有 checkpoint 就永远停在
+ *                            {@code INITIAL_ASSIGNING}，表现为"快照正常、增量一条不到、作业仍 RUNNING"
+ *                            （2026-12-12 反汇编 + JM 日志双向确认）。因此并行度 > 1 的可用性依赖它
+ * @param checkpointStorage   checkpoint 落盘目录（如 {@code file:///data/checkpoints}）。
+ *                            留空表示用 Flink 默认（JobManager 内存）——够用于"快照→增量交接"，
+ *                            但 JobManager 重启后历史 checkpoint 不可用，故障恢复仍走 binlog 回放
+ * @param checkpointsToRetain 保留的 checkpoint 数量（默认 3）
  */
 @ConfigurationProperties(prefix = "dataark.engine")
 public record EngineProperties(
@@ -52,7 +62,10 @@ public record EngineProperties(
         Integer queueIntervalSeconds,
         Integer slotBudget,
         Integer maxParallelismPerTask,
-        String sourceTimeZone) {
+        String sourceTimeZone,
+        String checkpointInterval,
+        String checkpointStorage,
+        Integer checkpointsToRetain) {
 
     public EngineProperties {
         jars = jars == null ? List.of() : List.copyOf(jars);
@@ -133,6 +146,37 @@ public record EngineProperties(
     public String sourceTimeZoneOrDefault() {
         String configured = sourceTimeZoneOrNull();
         return configured == null ? "UTC" : configured;
+    }
+
+    /**
+     * 作业级 checkpoint 间隔；**默认 30s**，显式配 {@code 0}/{@code off}/{@code none} 表示不注入。
+     *
+     * <p>默认开启而不是默认关闭：并行度 > 1 时若不注入 checkpoint，快照结束后
+     * binlog split 永远不会被分配（静默丢增量，见类注释里的 {@code checkpointInterval} 说明）。
+     * 关掉它的唯一理由是"运维在自己的 Flink 集群里已经统一配了作业级 checkpoint"。
+     *
+     * @return 间隔文本（如 {@code 30s}）；{@code null} 表示不注入
+     */
+    public String checkpointIntervalOrNull() {
+        if (checkpointInterval == null) {
+            return "30s";
+        }
+        String value = checkpointInterval.trim();
+        if (value.isEmpty() || "0".equals(value) || "off".equalsIgnoreCase(value)
+                || "none".equalsIgnoreCase(value)) {
+            return null;
+        }
+        return value;
+    }
+
+    /** checkpoint 落盘目录；未配置返回 {@code null}（用 Flink 默认存储）。 */
+    public String checkpointStorageOrNull() {
+        return notBlank(checkpointStorage) ? checkpointStorage.trim() : null;
+    }
+
+    /** 保留 checkpoint 数；默认 3。 */
+    public int checkpointsRetained() {
+        return checkpointsToRetain == null || checkpointsToRetain <= 0 ? 3 : checkpointsToRetain;
     }
 
     private static boolean notBlank(String value) {

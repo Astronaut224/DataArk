@@ -26,7 +26,7 @@ class ProcessClusterProvisionerTest {
                     18500, 18510, 19000, 19010, 30, 5, 7, "./target/clusters-test"),
             new EngineProperties("/opt/flink-cdc", "/opt/flink", "http://flink-jm:8081",
                     List.of(), List.of(), 60, "file:///tmp/savepoints", 15, 512, 3600,
-                    30, true, true, 20, 0, 64, null));
+                    30, true, true, 20, 0, 64, null, null, null, 3));
 
     private ClusterSpec spec(String savepointDir) {
         return new ClusterSpec("cl_test", "task_1", 3, "run_1", 2, 1024, 1024, 512, 512,
