@@ -114,8 +114,10 @@ class ReconcileShardApiTest {
         List<String> predicates = new ArrayList<>();
         items.forEach(node -> predicates.add(node.path("predicate").asText()));
         // 首片从头开始、末片收口到 end；相邻片边界相接且不重叠
+        // 2026-12-12：rangeEnd 改为**闭区间**后，末片上界是 301+1=302（以前是 301，
+        // 会漏掉 301 这一行——正是"区间拼接核对每段少 1 个键"的根因）。
         assertThat(predicates.get(0)).startsWith("id >= 1 AND");
-        assertThat(predicates.get(2)).endsWith("id < 301");
+        assertThat(predicates.get(2)).endsWith("id < 302");
         assertThat(predicates.get(0)).isNotEqualTo(predicates.get(1));
         assertThat(predicates.get(1)).isNotEqualTo(predicates.get(2));
         items.forEach(node -> assertThat(node.path("status").asText()).isEqualTo("SUCCEEDED"));

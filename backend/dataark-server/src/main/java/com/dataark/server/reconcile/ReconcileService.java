@@ -382,7 +382,10 @@ public class ReconcileService {
             }
             long[] bounds = numericBounds(job, source, password, sink, sinkPassword, route);
             start = String.valueOf(bounds[0]);
-            end = String.valueOf(bounds[1] + 1); // 谓词是左闭右开，+1 才能覆盖最大值那一行
+            // 2026-12-12：**不要在这里 +1**。规划器（BackfillPlanner.planByKey）现在统一把
+            // "用户给的 end" 当**闭区间**、内部自行转成开区间；这里再 +1 会变成 +2，
+            // 末片会多覆盖一行（幂等无害但越界），也让"自动推导"与"显式传参"两条路径语义不一致。
+            end = String.valueOf(bounds[1]);
         }
 
         List<BackfillShardPlan> plans;

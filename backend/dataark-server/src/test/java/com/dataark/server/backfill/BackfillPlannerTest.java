@@ -42,13 +42,27 @@ class BackfillPlannerTest {
     }
 
     @Test
-    @DisplayName("KEY 模式：整数区间切分，左闭右开且收口到 end")
+    @DisplayName("KEY 模式：整数区间切分，**用户传的 end 是闭区间**，末片覆盖到 end 本身")
     void plansKeyShards() {
-        List<BackfillShardPlan> plans = BackfillPlanner.plan(BackfillMode.KEY, "id", "1", "1001", 4);
+        // 2026-12-12 更正：以前断言的是 `id < 1001`（等于把 1..1000 当成输入），
+        // 但调用方/界面把"结束主键"理解为**包含**，核对路径也直接透传 —— 结果每段漏掉上界一行。
+        // 现在 plan(1, 1000) 覆盖 1..1000，末片是 `id < 1001`。
+        List<BackfillShardPlan> plans = BackfillPlanner.plan(BackfillMode.KEY, "id", "1", "1000", 4);
 
         assertThat(plans).hasSize(4);
         assertThat(plans.get(0).predicate()).isEqualTo("id >= 1 AND id < 251");
         assertThat(plans.get(3).predicate()).isEqualTo("id >= 751 AND id < 1001");
+        // 末片上界必须包含用户给的 1000
+        assertThat(plans.get(3).predicate()).contains("< 1001");
+    }
+
+    @Test
+    @DisplayName("KEY 模式：结束主键被包含（回归：曾漏掉每段上界那一行）")
+    void keyRangeIncludesEnd() {
+        // 单分片：输入 [1, 1000] 必须产生 `id < 1001`，否则 1000 这一行永远不会被补数/核对到
+        List<BackfillShardPlan> plans = BackfillPlanner.plan(BackfillMode.KEY, "id", "1", "1000", 1);
+        assertThat(plans).hasSize(1);
+        assertThat(plans.get(0).predicate()).isEqualTo("id >= 1 AND id < 1001");
     }
 
     @Test
@@ -74,9 +88,16 @@ class BackfillPlannerTest {
         assertThatThrownBy(() -> BackfillPlanner.plan(
                 BackfillMode.TIME, "created_at", "2026-01-02T00:00:00", "2026-01-01T00:00:00", 2))
                 .hasMessageContaining("必须早于");
+        // 2026-12-12：end 改为闭区间后，[100,100] 是**合法**的单值区间；
+        // 真正非法的是逆序（start > end）。
         assertThatThrownBy(() -> BackfillPlanner.plan(
-                BackfillMode.KEY, "id", "100", "100", 2))
+                BackfillMode.KEY, "id", "101", "100", 2))
                 .hasMessageContaining("必须小于");
+        // 单值区间必须可用（宽度 1，只能切成 1 片）
+        assertThat(BackfillPlanner.plan(BackfillMode.KEY, "id", "100", "100", 1))
+                .singleElement()
+                .satisfies(plan -> assertThat(plan.predicate())
+                        .isEqualTo("id >= 100 AND id < 101"));
         assertThatThrownBy(() -> BackfillPlanner.plan(
                 BackfillMode.TIME, "created_at", "2026/01/01", "2026-01-02T00:00:00", 2))
                 .hasMessageContaining("ISO");

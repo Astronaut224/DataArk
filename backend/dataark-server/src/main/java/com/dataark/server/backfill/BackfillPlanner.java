@@ -128,10 +128,17 @@ public final class BackfillPlanner {
 
     private static List<BackfillShardPlan> planByKey(String column, String start, String end, int shardCount) {
         long from = parseKey(start, "起始主键");
-        long to = parseKey(end, "结束主键");
-        if (from >= to) {
+        // 2026-12-12 修正：**用户输入的结束主键是"包含"的**，而内部谓词是左闭右开 `< end`。
+        // 以前这里直接把用户值当内部上界，结果每个区间都漏掉上界那一行——
+        // 实测（1000 万表，三组区间）平台 sourceKeys 恒比 SQL 的 BETWEEN 少 1：
+        //   [1,1001] 998 vs 999、[1,1000] 997 vs 998、[9999001,9999999] 996 vs 997。
+        // 影响：区间拼接补数/核对会**静默漏掉每段上界那一行**（少补数据，不报错）。
+        // 现在统一 +1 转成内部开区间；多覆盖一行是幂等安全的，少覆盖才是危险的。
+        long toExclusive = parseKey(end, "结束主键") + 1;
+        if (from >= toExclusive) {
             throw new IllegalArgumentException("起始主键必须小于结束主键");
         }
+        long to = toExclusive;
 
         long width = to - from;
         if (width < shardCount) {
