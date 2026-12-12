@@ -1,7 +1,7 @@
 # ADR-0062：S1（JobManager 类加载器泄漏）的处置——方案 A 与 C 的对比与推荐
 
-- 状态：**POC 完成，待决策是否进入架构实施**
-- 日期：2026-12-11
+- 状态：**已获授权进入实施**；产品化第一批（生命周期 + 容量准入 + 回收 + 重启识别）已落地，真机验证进行中
+- 日期：2026-12-11（POC）/ 2026-12-12（实施）
 - 关联：[S1-METASPACE-ANALYSIS](S1-METASPACE-ANALYSIS.md)、[ETL-RELEASE-READINESS](ETL-RELEASE-READINESS.md)
 
 ---
@@ -85,6 +85,32 @@
    - 平台侧编排：起停容器、等待就绪、绑定 savepoint 目录、清理。
 
 ---
+
+## 4.1 实施现状（2026-12-12，第一批）
+
+按授权"混合形态 + 可扩展执行器、不为 k8s 提前重构"，第一批实现落在
+`backend/dataark-server/src/main/java/com/dataark/server/engine/cluster/`：
+
+| 能力 | 实现 | 验证状态 |
+|---|---|---|
+| 执行模式（任务级） | `ExecutionMode`（SHARED 默认 / DEDICATED），随任务版本快照持久化 | 单测 + 真机（建任务、提交到专属集群） |
+| 共享 vs 专属并存 | 提交路径按模式分流；共享路径字节级不变（专属关闭时行为为 0 变化） | 单测 |
+| 独立集群创建/启动/停止/销毁 | `ProcessClusterProvisioner`：用同一份 `flink-home` 起独立 conf/log/pid 的 standalone JM+TM，**独立 JVM** | 真机（JM pid / TM pid / REST 端口可见，作业跑在其中） |
+| 集群实例与任务版本绑定 | `engine_cluster_instance`（V037）：task_id + task_version + run_id + pids + ports + state_dir | 单测（同版本复用、跨版本另起） |
+| CPU/内存/Slot/实例数量准入 | `DedicatedClusterService.admit()`：套数上限 + 内存预算（按**配置值**，不按 RSS）+ 端口段 | 单测（拒绝文案含现有/上限数字） |
+| 启动/提交/异常退出处理 | 创建失败 → FAILED + 日志保留 + 回收半起进程；提交失败 → 回收集群 | 单测 |
+| 孤儿实例与残留清理 | 启动收敛扫描目录 + 按命令行匹配杀残留；过期日志按天数清理 | 单测 + 真机（孤儿目录清理） |
+| Checkpoint / Savepoint | 每实例独立 checkpoint 目录；savepoint 用全局目录（跨集群恢复前提） | 单测（配置生成）；跨集群恢复未做真机验证 |
+| 销毁前保留诊断信息 | 销毁时日志归档到 `logs/<clusterId>`，checkpoint 不删 | 单测 |
+| 容量不足的拒绝 | 明确 409 + 数字与调参项；**不排队**（独立资源等不出来） | 单测 |
+| 执行模式配置与资源监控界面 | **未做**（后端 API 已有：`GET /v1/engine/clusters`、`POST .../destroy`） | 未验证 |
+
+**本形态的一个硬限制（必须写清）**：进程型创建器把专属 JM/TM 作为**平台进程的子进程**，
+因此"平台重启"会把集群一起带走。重启后平台能**如实识别为 LOST、清理残留、不重复创建**，
+但**做不到"接管仍在跑的集群"**。真正的存活接管要求集群生命周期长于平台
+（容器/k8s 形态）——`ClusterProvisioner` SPI 已为此留好，但容器实现**未实现、未验证**。
+这一点直接决定了"平台重启后的恢复"只能靠**重新提交（savepoint/checkpoint）**，
+而不是无缝接管；发布说明必须按这个口径写。
 
 ## 5. 这次 POC 明确**没有**证明的事
 

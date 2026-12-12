@@ -71,7 +71,15 @@ public record SaveTaskRequest(
          * <p>为空等同 false：**旧任务与旧客户端天然是关闭的**，不需要重新配置。
          * 启用还需要服务端开关 {@code dataark.etl.enabled=true}，否则接口 403。
          */
-        Boolean etlEnabled) {
+        Boolean etlEnabled,
+
+        /**
+         * 执行模式：{@code SHARED}（默认）或 {@code DEDICATED}（每作业专属 JM+TM，S1 方案 A）。
+         *
+         * <p>为空等同 SHARED —— **旧任务与旧客户端不需要重新配置**（迁移风险为零）。
+         * 选 DEDICATED 还需要服务端开启 {@code dataark.engine.dedicated.enabled}，否则提交会被明确拒绝。
+         */
+        String executionMode) {
 
     /** 兼容构造：不带 ETL 开关（旧客户端/测试）。 */
     public SaveTaskRequest(String name, String description, String sourceDatasourceId, String sinkDatasourceId,
@@ -82,6 +90,6 @@ public record SaveTaskRequest(
                 schemaChangeBehavior, serverId, sequenceColumn, partialColumnUpdate,
                 // 兼容构造不带"接受删除不传播"的确认：等价于**不接受**（安全默认）
                 false,
-                sharedTableWriteAcknowledged, false);
+                sharedTableWriteAcknowledged, false, null);
     }
 }

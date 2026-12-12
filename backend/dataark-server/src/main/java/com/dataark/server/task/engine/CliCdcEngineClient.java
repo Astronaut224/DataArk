@@ -41,10 +41,48 @@ public class CliCdcEngineClient implements CdcEngineClient {
 
     private final EngineProperties properties;
     private final FlinkRestClient restClient;
+    /** 专属集群的客户端参数覆盖（共享集群为空）：REST/RPC 地址与端口必须**整体替换**，不能叠加。 */
+    private final java.util.List<String> clusterOverrides;
 
+    /**
+     * 注入用构造器：显式标注 {@code @Autowired}。
+     *
+     * <p>本类有两个构造器（共享集群 / 专属集群视图），不标注会让 Spring 选不出注入构造器
+     * ——这正是仓库门禁 {@code check-spring-constructors.sh} 拦的那个坑（已两次导致上下文启动失败）。
+     */
+    @org.springframework.beans.factory.annotation.Autowired
     public CliCdcEngineClient(EngineProperties properties) {
+        this(properties, properties.configured() ? properties.flinkRestUrl() : null, java.util.List.of());
+    }
+
+    private CliCdcEngineClient(EngineProperties properties, String restUrl,
+                               java.util.List<String> clusterOverrides) {
         this.properties = properties;
-        this.restClient = properties.configured() ? new FlinkRestClient(properties.flinkRestUrl()) : null;
+        this.restClient = restUrl == null || restUrl.isBlank() ? null : new FlinkRestClient(restUrl);
+        this.clusterOverrides = java.util.List.copyOf(clusterOverrides);
+    }
+
+    /**
+     * S1 方案 A：返回绑定到专属集群的客户端视图。
+     *
+     * <p>这里**整体替换** rest/rpc 参数（并把配置里的同类 -D 过滤掉）：
+     * 若只追加，CLI 会用到共享集群的地址，作业会被提交到错误的集群上，
+     * 排查时表现为"提交成功但共享集群里出现了一个本不该存在的作业"。
+     */
+    @Override
+    public CdcEngineClient forCluster(com.dataark.server.engine.cluster.ClusterEndpoint endpoint) {
+        if (endpoint == null) {
+            return this;
+        }
+        String host = endpoint.rpcAddress();
+        if (host != null && host.contains(":")) {
+            host = host.substring(0, host.lastIndexOf(':'));
+        }
+        java.util.List<String> overrides = java.util.List.of(
+                "-Drest.address=" + host,
+                "-Drest.port=" + endpoint.restPort(),
+                "-Djobmanager.rpc.address=" + host);
+        return new CliCdcEngineClient(properties, endpoint.restUrl(), overrides);
     }
 
     @Override
@@ -55,7 +93,7 @@ public class CliCdcEngineClient implements CdcEngineClient {
     @Override
     public SubmittedJob submit(Path pipelineFile, String savepointPath) {
         requireConfigured();
-        List<String> command = buildCommand(properties, pipelineFile, savepointPath);
+        List<String> command = buildCommand(properties, pipelineFile, savepointPath, clusterOverrides);
 
         ProcessResult result = run(command);
         if (result.exitCode() != 0) {
@@ -225,12 +263,30 @@ public class CliCdcEngineClient implements CdcEngineClient {
 
     /** 组装 CLI 参数；包级可见以便单测断言（尤其是「不得出现 -f」与保存点位置）。 */
     static List<String> buildCommand(EngineProperties properties, Path pipelineFile, String savepointPath) {
+        return buildCommand(properties, pipelineFile, savepointPath, List.of());
+    }
+
+    /**
+     * @param overrides 专属集群的端点参数；非空时**过滤掉**配置里的同类 -D，
+     *                  避免"配了共享集群地址却又追加专属地址"导致提交到错的集群
+     */
+    static List<String> buildCommand(EngineProperties properties, Path pipelineFile,
+                                     String savepointPath, List<String> overrides) {
         List<String> command = new ArrayList<>(FlinkCdcCli.submitCommand(
                 Path.of(properties.flinkCdcHome()),
                 pipelineFile,
                 Path.of(properties.flinkHome())));
 
         for (String option : properties.clientOptions()) {
+            if (option == null || option.isBlank()) {
+                continue;
+            }
+            if (!overrides.isEmpty() && sameClusterOption(option)) {
+                continue;
+            }
+            command.add(option);
+        }
+        for (String option : overrides) {
             if (option != null && !option.isBlank()) {
                 command.add(option);
             }
@@ -255,6 +311,13 @@ public class CliCdcEngineClient implements CdcEngineClient {
             throw new EngineException("提交输出中未找到 Job ID，请检查 CLI 输出：" + tail(output));
         }
         return matcher.group(1);
+    }
+
+    /** 该 -D 参数是否属于"集群寻址"（rest.address / rest.port / jobmanager.rpc.address）。 */
+    static boolean sameClusterOption(String option) {
+        String lower = option.toLowerCase(Locale.ROOT);
+        return lower.startsWith("-drest.address=") || lower.startsWith("-drest.port=")
+                || lower.startsWith("-djobmanager.rpc.address=");
     }
 
     /** 输出尾部脱敏：剔除包含 password/secret 的行，避免把凭据带进日志与响应。 */

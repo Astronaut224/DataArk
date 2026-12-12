@@ -18,6 +18,8 @@ import org.springframework.context.annotation.Configuration;
 @EnableConfigurationProperties({ProbeProperties.class, EngineProperties.class,
         SwitchoverProperties.class, RepairProperties.class, SsoProperties.class,
         EtlProperties.class,
+        // S1 方案 A（ADR-0062）：每作业专属集群的容量与运行参数，默认关闭
+        com.dataark.server.engine.cluster.DedicatedClusterProperties.class,
         // S1 安全网（不是修复）：JM Metaspace 余量不足时拒绝新提交，避免 OOM 杀掉正在跑的作业
         com.dataark.server.task.run.JmMetaspaceGuardProperties.class})
 public class PropertiesConfig {

@@ -35,12 +35,16 @@ import org.springframework.web.bind.annotation.RestController;
 public class TaskController {
 
     private final TaskService taskService;
+    /** S1 方案 A：任务级专属集群（默认关闭；关闭时所有方法都是空操作）。 */
+    private final com.dataark.server.engine.cluster.DedicatedClusterService dedicatedClusters;
     private final com.dataark.server.task.compat.SchemaCheckService schemaCheckService;
 
     public TaskController(
             TaskService taskService,
-            com.dataark.server.task.compat.SchemaCheckService schemaCheckService) {
+            com.dataark.server.task.compat.SchemaCheckService schemaCheckService,
+            com.dataark.server.engine.cluster.DedicatedClusterService dedicatedClusters) {
         this.taskService = taskService;
+        this.dedicatedClusters = dedicatedClusters;
         this.schemaCheckService = schemaCheckService;
     }
 
@@ -91,6 +95,9 @@ public class TaskController {
 
     @DeleteMapping("/{id}")
     public ApiResponse<Void> delete(@PathVariable String id) {
+        // 先回收专属集群再删任务：任务行删掉后就再也查不到"它用过哪套集群"，
+        // 留在进程里的 JM/TM 会变成无人认领的孤儿（只有下一个平台重启才会被扫到）。
+        dedicatedClusters.releaseByTask(id, "任务被删除，回收专属集群");
         taskService.delete(id);
         return ApiResponse.ok(null, traceId());
     }

@@ -637,7 +637,8 @@ public class TaskService {
                 partialColumnUpdate,
                 sharedWriteAcknowledged,
                 etlEnabled,
-                TaskSpecDocument.CURRENT_ETL_RULES_VERSION);
+                TaskSpecDocument.CURRENT_ETL_RULES_VERSION,
+                com.dataark.server.engine.cluster.ExecutionMode.of(request.executionMode()));
 
         // 同表写入重叠：未显式确认就拒绝保存（ADR-0047）。
         // 严格模式（dataark.task.allow-shared-write=false）下即使确认也拒绝，等于强制列级互斥。

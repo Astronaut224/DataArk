@@ -1852,6 +1852,51 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
 
+  /v1/engine/clusters:
+    get:
+      tags: [engine]
+      operationId: listDedicatedClusters
+      summary: 专属集群实例与容量（S1 方案 A）
+      description: |
+        每作业专属 JM+TM 集群的台账与容量读数（ADR-0062）。
+        准入与界面读同一口径：`clusters/maxClusters` 与 `usedMemoryMb/budgetMemoryMb`。
+        未开启专属模式时 `enabled=false`、清单为空 —— 不报错，便于前端统一渲染。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DedicatedClusterCapacityEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/engine/clusters/{clusterId}/destroy:
+    post:
+      tags: [engine]
+      operationId: destroyDedicatedCluster
+      summary: 强制销毁专属集群（仅 ADMIN，最后手段）
+      description: |
+        **不是**正常停止按钮：本接口不生成保存点，只把资源收回来（进程终止、日志归档、
+        checkpoint 保留）。正常停机必须走运行的「停止」（会先生成保存点）。
+      parameters:
+        - name: clusterId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 已销毁
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestroyClusterEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /v1/runs/{runId}/retry:
     parameters:
       - $ref: '#/components/parameters/RunId'
@@ -3131,6 +3176,81 @@ components:
             $ref: '#/components/schemas/ErrorEnvelope'
 
   schemas:
+    DedicatedClusterCapacityEnvelope:
+      type: object
+      properties:
+        data:
+          $ref: '#/components/schemas/DedicatedClusterCapacity'
+        traceId:
+          type: string
+    DedicatedClusterCapacity:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        clusters:
+          type: integer
+        maxClusters:
+          type: integer
+        usedMemoryMb:
+          type: integer
+        budgetMemoryMb:
+          type: integer
+        clusterMemoryMb:
+          type: integer
+        jmMemoryMb:
+          type: integer
+        tmMemoryMb:
+          type: integer
+        jmMetaspaceMb:
+          type: integer
+        tmMetaspaceMb:
+          type: integer
+        instances:
+          type: array
+          items:
+            $ref: '#/components/schemas/DedicatedClusterRow'
+    DedicatedClusterRow:
+      type: object
+      properties:
+        id:
+          type: string
+        taskId:
+          type: string
+        taskVersion:
+          type: integer
+        runId:
+          type: string
+        status:
+          type: string
+          description: PROVISIONING / RUNNING / STOPPING / DESTROYED / LOST / FAILED
+        restUrl:
+          type: string
+        jmPid:
+          type: integer
+        tmPid:
+          type: integer
+        memoryMb:
+          type: integer
+        slots:
+          type: integer
+        lastError:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    DestroyClusterEnvelope:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            clusterId:
+              type: string
+            message:
+              type: string
+        traceId:
+          type: string
     TaskMetricsPoint:
       type: object
       required: [bucket, rows]

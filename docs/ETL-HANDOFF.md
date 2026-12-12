@@ -10,10 +10,11 @@
 
 ## 1. 一句话状态
 
-**P0–P5 功能已开发并用真机验收；G 门禁 10 通过 + 1 部分 + 2 未通过 + 2 不适用 ⇒ 不具备生产发布条件。**
-卡在两处：**GL5**（部分列更新下 DELETE 语义，机制已定位、做了部分修复、验收未全通过）与
-**GL10/GL14 规模项**（按决策**暂缓**，需按六级顺序解禁）。
-S1（JM 类加载器泄漏）**根因已确定**、方案 A 的隔离 POC 已完成，C 作为长期护栏保留。
+**P0–P5 功能已开发并用真机验收；G 门禁 10 通过 + 1 部分 + 2 未通过 + 2 不适用 ⇒ 仍不具备生产发布条件。**
+卡在两处：**GL5 的回归矩阵未跑全**（功能层面 2026-12-12 已证明可删：参考场景 + 自建场景 8/8，
+此前的"自建场景失败"是测试判据问题，见 §4.1）与 **GL10/GL14 规模项**（需按六级顺序解禁）。
+S1：方案 A 已获授权并**进入产品化**——专属集群生命周期/容量准入/回收/重启识别已落地并真机验证中；
+C（容量护栏）继续作为常态护栏。
 
 **生产开关 `dataark.etl.enabled` 必须保持 false**（代码默认 false，`compose.loop.yml` 默认 `${DATAARK_ETL_ENABLED:-false}`）。
 
@@ -97,35 +98,45 @@ stop+savepoint 正常、并发 2 套互不影响。**HA 未验证**（需 ZK/k8s
 
 ---
 
+### 3.6 S1 方案 A 产品化（2026-12-12，真机 15/15）
+
+- 代码：`backend/.../engine/cluster/*`（执行模式、进程型创建器、台账 V037、容量准入、回收、启动收敛）；
+- API：`GET /api/v1/engine/clusters`、`POST /api/v1/engine/clusters/{id}/destroy`（ADMIN）；
+- 开关：`dataark.engine.dedicated.enabled`（默认 **false**，与生产一致）；
+  loop 栈用 `DATAARK_LOOP_DEDICATED_ENABLED=true bash deploy/scripts/loop-stack.sh up`；
+- 验证：`PYTHONUTF8=1 python3 tests/etl-s1-cluster/e2e.py`（创建/提交/写入/取消/销毁/重启识别/孤儿清理 15/15）；
+- 已知边界：本形态平台重启会带走专属集群 ⇒ 只能识别 LOST + 清理 + 重新提交，
+  **不能接管**；HA、CPU 硬限制、前端界面、跨集群 savepoint 恢复都**未做/未验证**。
+
 ## 4. 未完成 / 求决策（按优先级）
 
-### 4.1 GL5（唯一的技术硬项）
+### 4.1 GL5（功能已通过，门禁因"矩阵未跑全"仍未解除）
 
-**已定位的三层机制**（真机实测）：
+**2026-12-12 根因更正（三组实测，替换此前"映射列集合差异"的猜测）**：
 
-1. `columns` 是 Stream Load **白名单**，`__DORIS_DELETE_SIGN__` 不在其中就被丢弃
-   ⇒ "删"退化成"什么都没做"，行永久留目标端且**不报错**；
-2. Doris **禁止**声明 `__DORIS_*` 列，但唯一键表自带隐藏删除标记列 ⇒ **不需要 DDL**；
-3. **sequence 表第二层约束**：删除行 sequence 值为空时，Doris 返回 `Success` 却**实际不删**。
-
-**已实现**：白名单追加删除标记 + `sink.ignore.update-before=false` + 3 个单测。
-
-**验证必须分两半**：
+1. **Doris 层**（`tests/etl-g-gate/gl5-column-probe.py`）：3 列与 5 列白名单行为**完全相同**，
+   删除是否生效只取决于**删除行里 sequence 列有没有值**（ver 空 → Success 但不删）。
+   ⇒ "列集合"不是变量。
+2. **真机抓包**（`tests/etl-g-gate/gl5-capture.py`，宿主机 Stream Load 代理）：
+   删除行形如 `{"id":2,"qty":20,"ver":1,"__DORIS_DELETE_SIGN__":"1"}` —— ver 有值，能删。
+   顺带查出脚本自身缺陷：两个任务用了**重叠的 CDC server-id 段**，第二个作业收不到删除事件。
+3. **真正的分歧点**：`gl5-acceptance.py` 的"快照完成"判据是**源/目标行数相等**，而目标表在
+   任务启动前已播种 → 判据在任务**还没写入**时就成立，DELETE 落在**快照窗口**里；
+   那次快照 load 只有 2 行（TM 日志 `NumberLoadedRows: 2`），删除既不在快照里也没进 sink。
+   **修正判据**（播种 ver=0，等 ver 全被源端值写回）后，**8 个场景全 PASS**。
 
 | 场景 | 结果 |
 |---|---|
-| `tests/etl-g-gate/driver.py gl5`（`p3_orders`，映射 5 列含 ver） | **7/7 通过**（① 断言 200 行存在，非空断言） |
-| `tests/etl-g-gate/gl5-acceptance.py`（`gl5a_orders`，映射 3 列） | **仍失败**：源删 id=2、目标仍在 |
+| 7 未映射列不被清空 / 1 单主键删除 / 3 重复删除幂等 | PASS |
+| 4 UPDATE 与 DELETE 竞争 / 8 删除后重新插入 | PASS |
+| 5 任务重启后删除仍生效 / 2 组合主键精确删除 | PASS |
 
-两个目标表的 `SHOW CREATE TABLE` **逐项一致**（同为 MoW、同有
-`function_column.sequence_type=bigint`）。差异只剩**任务映射列集合**，**尚未定位**。
-
-**下一步（具体）**：查清"映射列集合"为何影响删除传播。建议起点：
-① 直接抓 `p3_orders` 与 `gl5a_orders` 两个作业实际发出的 Stream Load 请求头（`columns`、
-`function_column.sequence_col`）；② 对比 DELETE 行里 `ver` 是否有值。定位后再决定是否放开护栏。
-
-**护栏要求**：默认拒绝 `partial_columns` × DELETE 的组合，**验收通过前不得解除**；
-`partialColumnDeleteAccepted=true` 仅供实验。
+**为什么护栏仍然保留（`partialColumnDeleteAccepted` 保持实验性）**：
+决策要求"参考场景 + 自建场景 + **新增回归矩阵**全部真实通过"才按已验证范围解除，
+而矩阵尚未跑全（主键变更、相同版本/乱序、部分列多集合、Checkpoint 恢复与失败重试、
+多任务共享目标表的删除安全），且 `sink.ignore.update-before=false` 对**存量任务**只做了参考场景回归。
+**未覆盖且必须单列的一项**：删除恰好落在**初始快照窗口**时的语义（本次只证明播种行残留是判据问题，
+没有证明该窗口内的删除一定被 binlog 回放）。
 
 ### 4.2 GL10 / GL14（已决策暂缓，不需再问）
 
@@ -162,6 +173,13 @@ cd frontend && "C:/Users/WYH/AppData/Roaming/nvm/v22.22.2/node.exe" node_modules
 
 # Spring 构造器门禁
 bash tests/ci/check-spring-constructors.sh
+
+# S1 专属集群：单元（服务层）+ 真机（生命周期）
+"D:/workspace/apache-maven-3.8.8/bin/mvn.cmd" -o -B -pl dataark-server -am test \
+  -Dmaven.repo.local=D:/opt/maven-repository \
+  -Dtest='ProcessClusterProvisionerTest,DedicatedClusterServiceTest' \
+  -DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false
+PYTHONUTF8=1 python3 tests/etl-s1-cluster/e2e.py    # 需 loop 栈带 DATAARK_LOOP_DEDICATED_ENABLED=true
 ```
 
 单测只跑指定类时必加：`-DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false`。

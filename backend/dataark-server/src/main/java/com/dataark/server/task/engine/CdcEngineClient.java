@@ -13,6 +13,17 @@ import java.nio.file.Path;
  */
 public interface CdcEngineClient {
 
+    /**
+     * 绑定到某个集群端点的客户端视图（S1 方案 A：专属集群）。
+     *
+     * <p>为什么用"视图"而不是把端点参数塞进每个方法：专属集群的**提交、状态、保存点、取消**
+     * 必须全部打到同一个 REST 上，逐个方法传端点很容易漏掉一处，表现为"作业查不到（404）"。
+     * 默认实现返回自身——共享集群与其他实现不受影响。
+     */
+    default CdcEngineClient forCluster(com.dataark.server.engine.cluster.ClusterEndpoint endpoint) {
+        return this;
+    }
+
     /** 引擎是否已配置（未配置时提交必须明确失败，不能假装成功）。 */
     boolean configured();
 

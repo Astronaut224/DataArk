@@ -37,7 +37,8 @@ public record TaskSpecDocument(
         boolean partialColumnUpdate,
         boolean sharedTableWriteAcknowledged,
         boolean etlEnabled,
-        int etlRulesVersion) {
+        int etlRulesVersion,
+        com.dataark.server.engine.cluster.ExecutionMode executionMode) {
 
     /** 当前 ETL 规则格式版本（与 {@link EtlTableConfig#CURRENT_EXPRESSION_AST_VERSION} 独立演进）。 */
     public static final int CURRENT_ETL_RULES_VERSION = 1;
@@ -48,6 +49,35 @@ public record TaskSpecDocument(
         if (etlRulesVersion <= 0) {
             etlRulesVersion = CURRENT_ETL_RULES_VERSION;
         }
+        // 旧快照没有该字段 → null，按 SHARED 处理（历史行为不变；专属模式必须显式选择）
+        if (executionMode == null) {
+            executionMode = com.dataark.server.engine.cluster.ExecutionMode.SHARED;
+        }
+    }
+
+    /**
+     * 兼容旧调用（带 ETL 字段但不带执行模式）：默认 SHARED。
+     *
+     * <p>为什么单独补这一个：加 {@code executionMode} 之前，已有调用点（含测试）用的是
+     * 12 参构造；保留它可以让"加字段"不变成一次大范围改动。
+     */
+    public TaskSpecDocument(
+            String sourceDatasourceId,
+            String sinkDatasourceId,
+            List<String> sourceTables,
+            List<TableRouteSpec> routes,
+            int parallelism,
+            String schemaChangeBehavior,
+            String serverId,
+            String sequenceColumn,
+            boolean partialColumnUpdate,
+            boolean sharedTableWriteAcknowledged,
+            boolean etlEnabled,
+            int etlRulesVersion) {
+        this(sourceDatasourceId, sinkDatasourceId, sourceTables, routes, parallelism,
+                schemaChangeBehavior, serverId, sequenceColumn, partialColumnUpdate,
+                sharedTableWriteAcknowledged, etlEnabled, etlRulesVersion,
+                com.dataark.server.engine.cluster.ExecutionMode.SHARED);
     }
 
     /**
@@ -68,7 +98,8 @@ public record TaskSpecDocument(
             boolean sharedTableWriteAcknowledged) {
         this(sourceDatasourceId, sinkDatasourceId, sourceTables, routes, parallelism,
                 schemaChangeBehavior, serverId, sequenceColumn, partialColumnUpdate,
-                sharedTableWriteAcknowledged, false, CURRENT_ETL_RULES_VERSION);
+                sharedTableWriteAcknowledged, false, CURRENT_ETL_RULES_VERSION,
+                com.dataark.server.engine.cluster.ExecutionMode.SHARED);
     }
 
     /** 兼容旧调用（不带共享写入确认）。 */

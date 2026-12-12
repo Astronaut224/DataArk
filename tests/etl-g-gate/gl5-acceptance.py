@@ -94,16 +94,24 @@ def doris_load(table: str, label: str, rows: list[str], columns: str) -> None:
 
 
 def wait_same_count(desc: str, timeout: int = 420) -> None:
-    """等源/目标行数一致。
+    """等首轮快照**真的落盘**，而不只是"行数相等"。
 
-    不用 p3.wait_rows_converge：它比对的是 p3_orders 的固定列集合，
-    本脚本用独立表名（gl5a_orders），拿它等会永远不收敛（实测踩到）。
+    为什么不能只等行数（2026-12-12 实测踩到）：目标表在快照前就被播了种，
+    "源/目标行数相等"在任务还没写入时就已成立。此时立刻做 DELETE，删除会落在
+    **快照窗口**里——实测那次首轮 load 只有 2 行（源表 3 行），整条删除既没进
+    sink 缓冲也没被 binlog 回放，看起来像"部分列删除不生效"，实际是
+    **测试在快照完成前就删了数据**；同一任务配置在删除晚于快照时删除是生效的。
+
+    播种值故意用 ver=0：任务把映射列写进来后 ver 会变成源端值 1，
+    因此"没有 ver=0 的行"是快照已落盘的可证明信号（不是靠时间猜）。
     """
     def probe() -> bool:
         try:
             src_n = mysql(f"SELECT COUNT(*) FROM {DB}.{SRC}").strip().splitlines()[-1]
             sink_n = doris(f"SELECT COUNT(*) FROM {DB}.{SINK}").strip().splitlines()[-1]
-            return src_n.isdigit() and src_n == sink_n
+            pending = doris(f"SELECT COUNT(*) FROM {DB}.{SINK} WHERE ver = 0") \
+                .strip().splitlines()[-1]
+            return src_n.isdigit() and src_n == sink_n and pending == "0"
         except Exception:  # noqa: BLE001
             return False
 
@@ -122,9 +130,11 @@ def main() -> int:
     setup_tables(composite=False)
     mysql(f"""INSERT INTO {DB}.{SRC} (id, qty, note, ver) VALUES
         (1, 10, 'alpha', 1), (2, 20, 'beta', 1), (3, 30, 'gamma', 1);""")
-    # 目标表预置 shared_note，模拟"另一个任务已经维护过的列"
+    # 目标表预置 shared_note，模拟"另一个任务已经维护过的列"。
+    # ver 播 0（不是源端值 1）：这样"ver 变成 1"就证明快照已把映射列写进来，
+    # wait_same_count 才能区分"行数碰巧相等"与"快照真的落盘"（见该函数注释）。
     doris_load(SINK, "gl5a_seed_1",
-               ["1,10,alpha,1,KEEP-1", "2,20,beta,1,KEEP-2", "3,30,gamma,1,KEEP-3"],
+               ["1,10,alpha,0,KEEP-1", "2,20,beta,0,KEEP-2", "3,30,gamma,0,KEEP-3"],
                "id,qty,note,ver,shared_note")
 
     src, sink = p3.create_datasources("gl5a")
@@ -205,7 +215,7 @@ def main() -> int:
     mysql(f"""INSERT INTO {DB}.{SRC} (id, region, qty, note, ver) VALUES
         (1, 'A', 10, 'a1', 1), (1, 'B', 20, 'b1', 1), (2, 'A', 30, 'a2', 1);""")
     doris_load(SINK, "gl5a_seed_2",
-               ["1,A,10,a1,1,K-A", "1,B,20,b1,1,K-B", "2,A,30,a2,1,K-2A"],
+               ["1,A,10,a1,0,K-A", "1,B,20,b1,0,K-B", "2,A,30,a2,0,K-2A"],
                "id,region,qty,note,ver,shared_note")
 
     status, payload = p3.api("POST", "/api/v1/tasks", {

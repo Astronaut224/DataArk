@@ -1,0 +1,80 @@
+package com.dataark.server.engine.cluster;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.dataark.server.config.EngineProperties;
+import java.nio.file.Path;
+import java.util.List;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/**
+ * 专属集群配置生成与就绪判定的纯单元测试（不需要真的起 JVM）。
+ *
+ * <p>要钉住的是四条"写错就静默出错"的生成规则：
+ * <ol>
+ *   <li>端口/内存/槽位真的写进了该实例的 flink-conf（不是抄共享集群的 8081）；</li>
+ *   <li>REST/RPC **只绑 127.0.0.1**（管理端口不外露）；</li>
+ *   <li>restart-strategy 必须存在（缺了 TM 挂一次作业永久失败，GL2 实测）；</li>
+ *   <li>没配保存点目录时用实例自己的目录，而不是空值（Flink drain 会拒绝）。</li>
+ * </ol>
+ */
+class ProcessClusterProvisionerTest {
+
+    private final ProcessClusterProvisioner provisioner = new ProcessClusterProvisioner(
+            new DedicatedClusterProperties(true, 2, 4096, 1024, 1024, 512, 512,
+                    18500, 18510, 19000, 19010, 30, 5, 7, "./target/clusters-test"),
+            new EngineProperties("/opt/flink-cdc", "/opt/flink", "http://flink-jm:8081",
+                    List.of(), List.of(), 60, "file:///tmp/savepoints", 15, 512, 3600,
+                    30, true, true, 20, 0, 64, null));
+
+    private ClusterSpec spec(String savepointDir) {
+        return new ClusterSpec("cl_test", "task_1", 3, "run_1", 2, 1024, 1024, 512, 512,
+                18500, 19000, Path.of("./target/clusters-test/clusters/cl_test"),
+                "file:///tmp/checkpoints/cl_test", savepointDir);
+    }
+
+    @Test
+    @DisplayName("生成的 flink-conf：端口/内存/槽位来自实例规格，且 REST/RPC 只绑本机")
+    void confUsesInstanceSpecAndLoopback() {
+        String yaml = provisioner.confYaml(spec("file:///tmp/savepoints"));
+        assertThat(yaml)
+                .contains("rest.port: 18500")
+                .contains("jobmanager.rpc.port: 19000")
+                .contains("jobmanager.memory.process.size: 1024m")
+                .contains("jobmanager.memory.jvm-metaspace.size: 512m")
+                .contains("taskmanager.memory.process.size: 1024m")
+                .contains("taskmanager.numberOfTaskSlots: 2")
+                .contains("state.savepoints.dir: file:///tmp/savepoints")
+                .contains("rest.bind-address: 127.0.0.1")
+                .contains("jobmanager.bind-host: 127.0.0.1")
+                .contains("taskmanager.bind-host: 127.0.0.1");
+        assertThat(yaml).doesNotContain("rest.bind-address: 0.0.0.0");
+    }
+
+    @Test
+    @DisplayName("必须带重启策略：缺了 TM 挂一次作业就永久失败")
+    void confAlwaysHasRestartStrategy() {
+        String yaml = provisioner.confYaml(spec("file:///tmp/savepoints"));
+        assertThat(yaml).contains("restart-strategy.type: fixed-delay")
+                .contains("restart-strategy.fixed-delay.attempts: 10");
+    }
+
+    @Test
+    @DisplayName("没配全局保存点目录时回落到实例目录，不能留空")
+    void savepointDirFallsBackToInstanceDir() {
+        String yaml = provisioner.confYaml(spec(null));
+        assertThat(yaml).contains("state.savepoints.dir: file://");
+        assertThat(yaml).doesNotContain("state.savepoints.dir: \n");
+    }
+
+    @Test
+    @DisplayName("/overview 解析：只取需要的两个数字，字段缺失返回 -1（不能当 0）")
+    void overviewParsing() {
+        String json = "{\"taskmanagers\":1,\"slots-total\":1,\"slots-available\":1}";
+        assertThat(ProcessClusterProvisioner.taskManagers(json)).isEqualTo(1);
+        assertThat(ProcessClusterProvisioner.slotsAvailable(json)).isEqualTo(1);
+        assertThat(ProcessClusterProvisioner.slotsAvailable("{}")).isEqualTo(-1);
+        assertThat(ProcessClusterProvisioner.slotsAvailable(null)).isEqualTo(-1);
+    }
+}

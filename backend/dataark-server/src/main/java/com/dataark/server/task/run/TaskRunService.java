@@ -25,6 +25,8 @@ import com.dataark.server.task.TaskService;
 import com.dataark.server.task.TaskSpecAssembler;
 import com.dataark.server.task.WriteConcurrency;
 import com.dataark.server.task.dto.RunView;
+import com.dataark.server.engine.cluster.ClusterEndpoint;
+import com.dataark.server.engine.cluster.DedicatedClusterService;
 import com.dataark.server.task.engine.CdcEngineClient;
 import com.dataark.server.task.engine.SavepointPaths;
 import com.dataark.server.task.spec.ColumnMapping;
@@ -88,6 +90,11 @@ public class TaskRunService {
     private final RunCheckpointRepository checkpointRepository;
     /** ADR-0057 / B69：记录「作业从 Flink 消失」这一事实，供恢复候选查询使用。 */
     private final RunLostRepository lostRepository;
+    /**
+     * S1 方案 A：每作业专属集群（ADR-0062）。默认关闭，
+     * 关闭时下面所有分支都不会被走到（共享路径字节级不变）。
+     */
+    private final DedicatedClusterService dedicatedClusters;
 
     public TaskRunService(
             RunRepository runRepository,
@@ -106,7 +113,8 @@ public class TaskRunService {
             RunMetricSampleRepository sampleRepository,
             MetricsCollectionHealth metricsHealth,
             RunCheckpointRepository checkpointRepository,
-            RunLostRepository lostRepository) {
+            RunLostRepository lostRepository,
+            DedicatedClusterService dedicatedClusters) {
         this.runRepository = runRepository;
         this.taskService = taskService;
         this.datasourceRepository = datasourceRepository;
@@ -124,6 +132,22 @@ public class TaskRunService {
         this.metricsHealth = metricsHealth;
         this.checkpointRepository = checkpointRepository;
         this.lostRepository = lostRepository;
+        this.dedicatedClusters = dedicatedClusters;
+    }
+
+    /**
+     * 取该运行所属集群的客户端视图：专属集群的作业只能在自己的 REST 上查/停/取消。
+     *
+     * <p>为什么按 run 查而不是在内存里缓存：平台重启后内存没了，
+     * 但台账（engine_cluster_instance）还在——重启后继续巡检也必须是正确的那个集群。
+     */
+    private CdcEngineClient clientFor(RunRecord run) {
+        if (run == null) {
+            return engineClient;
+        }
+        return dedicatedClusters.findByRun(run.id())
+                .map(instance -> engineClient.forCluster(instance.endpoint()))
+                .orElse(engineClient);
     }
 
     // ------------------------------------------------------------------ 查询
@@ -181,7 +205,7 @@ public class TaskRunService {
             }
             attempted++;
             try {
-                var metrics = engineClient.jobMetrics(run.jobId());
+                var metrics = clientFor(run).jobMetrics(run.jobId());
                 if (metrics == null) {
                     // 采不到要说清楚是哪一步：引擎未配置 / REST 不可达 / 指标名不存在
                     log.info("采集作业指标返回空 run={} job={}", run.id(), run.jobId());
@@ -230,7 +254,7 @@ public class TaskRunService {
                 continue;
             }
             try {
-                CheckpointStatus status = engineClient.jobCheckpoints(run.jobId());
+                CheckpointStatus status = clientFor(run).jobCheckpoints(run.jobId());
                 if (status == null) {
                     continue;
                 }
@@ -580,18 +604,33 @@ public class TaskRunService {
                             + "（可在「引擎设置」页调整单任务并行度上限）");
         }
 
-        // S1 安全网（**不是 S1 的修复**）：JM Metaspace 余量不足时拒绝新提交。
-        // 为什么要在 slot 准入之前：这条限制与 slot 无关，且**排队也解决不了**——
-        // 余量只会随提交次数减少，等下去不会变好。必须明确拒绝并说清下一步，
-        // 而不是把作业丢给 Flink 等 JVM 抛 OOM（OOM 会连带杀掉正在正常运行的任务）。
-        assertJmMetaspaceHeadroom();
-
-        SlotAdmission admission = admissionFor(requiredSlots);
-        if (!admission.admitted()) {
-            if (settings.queueingEnabled()) {
-                return enqueue(task, trigger, savepointPath, requiredSlots, admission, switchoverId);
+        // S1 方案 A（ADR-0062）：两种执行模式的准入完全不同——
+        //   SHARED：看共享集群 slot/内存余量，不够可排队（历史行为）；
+        //   DEDICATED：作业跑在自己的 JM+TM 上，共享集群 slot 与共享 JM Metaspace 都**不相关**，
+        //              改看"专属集群套数/内存预算"，且**不排队**（独立资源没法靠等待变出来，
+        //              排队只会让人误以为"等一会儿就能起"）。
+        boolean dedicatedMode = document.executionMode() != null && document.executionMode().dedicated();
+        ClusterEndpoint dedicatedEndpoint = null;
+        if (dedicatedMode) {
+            if (!dedicatedClusters.enabled()) {
+                throw ApiException.conflict("任务的执行模式是「专属集群」，但平台未开启专属集群"
+                        + "（dataark.engine.dedicated.enabled=false）。请让管理员开启，"
+                        + "或把任务改回共享模式（不改变作业逻辑）");
             }
-            throw ApiException.conflict(admission.reason() + "；可等待资源释放后重试，或调大集群 slot");
+        } else {
+            // S1 安全网（**不是 S1 的修复**）：JM Metaspace 余量不足时拒绝新提交。
+            // 为什么要在 slot 准入之前：这条限制与 slot 无关，且**排队也解决不了**——
+            // 余量只会随提交次数减少，等下去不会变好。必须明确拒绝并说清下一步，
+            // 而不是把作业丢给 Flink 等 JVM 抛 OOM（OOM 会连带杀掉正在正常运行的任务）。
+            assertJmMetaspaceHeadroom();
+
+            SlotAdmission admission = admissionFor(requiredSlots);
+            if (!admission.admitted()) {
+                if (settings.queueingEnabled()) {
+                    return enqueue(task, trigger, savepointPath, requiredSlots, admission, switchoverId);
+                }
+                throw ApiException.conflict(admission.reason() + "；可等待资源释放后重试，或调大集群 slot");
+            }
         }
 
         Instant now = Instant.now();
@@ -603,9 +642,31 @@ public class TaskRunService {
         runRepository.insert(run, switchoverId);
         auditLogRepository.record(
                 trigger.equals("RESUME") ? "TASK_RESUME" : "TASK_SUBMIT",
-                "task", taskId, "version=" + task.currentVersion() + ",run=" + run.id());
+                "task", taskId, "version=" + task.currentVersion() + ",run=" + run.id()
+                        + (dedicatedMode ? ",mode=DEDICATED" : ""));
 
-        return doSubmit(run, task, document, savepointPath, preflightNote);
+        if (dedicatedMode) {
+            // 先落 run 再起集群：集群实例要绑定 runId（"作业停了就回收"靠这个对应关系），
+            // 而集群起不来时也要有一个 run 记录能写失败原因——否则用户只看到 409 不知道发生了什么。
+            try {
+                dedicatedEndpoint = dedicatedClusters.acquire(
+                        taskId, task.currentVersion(), run.id(), requiredSlots);
+            } catch (RuntimeException e) {
+                String message = safeMessage(e);
+                RunRecord failed = new RunRecord(
+                        run.id(), run.taskId(), run.taskVersion(), null, RunStatus.FAILED,
+                        run.trigger(), run.parallelism(), null, run.savepointPath(), null,
+                        "专属集群准备失败：" + message,
+                        run.createdAt(), null, Instant.now(), Instant.now());
+                runRepository.update(failed);
+                auditLogRepository.recordFailure("TASK_RUN_FAILED", "task_run", run.id(),
+                        "专属集群准备失败：" + message);
+                log.warn("专属集群准备失败 task={} run={}: {}", taskId, run.id(), message);
+                return toView(failed, task.name());
+            }
+        }
+
+        return doSubmit(run, task, document, savepointPath, preflightNote, dedicatedEndpoint);
     }
 
     /** 容量不足时落一条排队记录（不提交、不占 Flink 资源）。 */
@@ -661,14 +722,15 @@ public class TaskRunService {
     /** 提交（无预检说明）。 */
     private RunView doSubmit(RunRecord run, TaskRecord task, TaskSpecDocument document,
                              String savepointPath) {
-        return doSubmit(run, task, document, savepointPath, null);
+        return doSubmit(run, task, document, savepointPath, null, null);
     }
 
     /**
      * @param preflightNote B14：非 null 时附在提交消息里，说明「这次恢复没经过内容预检」
      */
     private RunView doSubmit(RunRecord run, TaskRecord task, TaskSpecDocument document,
-                             String savepointPath, String preflightNote) {
+                             String savepointPath, String preflightNote,
+                             ClusterEndpoint dedicatedEndpoint) {
         Path pipelineFile = null;
         try {
             // ETL 安全闸门（权威判定）：提交/恢复/切换/排队推进都必须过这里。
@@ -685,7 +747,11 @@ public class TaskRunService {
                     spec.transforms() == null ? 0 : spec.transforms().size(),
                     spec.routes() == null ? 0 : spec.routes().size());
             pipelineFile = writeSecureTempFile(yaml);
-            CdcEngineClient.SubmittedJob submitted = engineClient.submit(pipelineFile, savepointPath);
+            // 专属集群：提交必须打到它自己的 REST/RPC（forCluster 会替换 -D 地址），
+            // 否则作业会被丢到共享集群上，专属集群空转且"销毁后作业消失"无从解释。
+            CdcEngineClient submitClient = dedicatedEndpoint == null
+                    ? engineClient : engineClient.forCluster(dedicatedEndpoint);
+            CdcEngineClient.SubmittedJob submitted = submitClient.submit(pipelineFile, savepointPath);
             RunRecord running = new RunRecord(
                     run.id(), run.taskId(), run.taskVersion(), submitted.jobId(), RunStatus.RUNNING,
                     run.trigger(), run.parallelism(), run.queueSeq(), run.savepointPath(), run.savepointTriggerId(),
@@ -706,6 +772,10 @@ public class TaskRunService {
                 runRepository.update(requeued);
                 log.warn("提交遇资源不足，已回队列 run={}: {}", run.id(), message);
                 return toView(requeued, task.name());
+            }
+            if (dedicatedEndpoint != null) {
+                // 提交失败就回收集群：留着它既占内存，也会让下一次提交"复用"一个状态不明的集群
+                dedicatedClusters.releaseByRun(run.id(), "提交失败，回收专属集群");
             }
             RunRecord failed = new RunRecord(
                     run.id(), run.taskId(), run.taskVersion(), run.jobId(), RunStatus.FAILED,
@@ -1073,7 +1143,7 @@ public class TaskRunService {
         String savepointPath = run.savepointPath();
         String message;
         if (graceful) {
-            stopResult = engineClient.stop(run.jobId());
+            stopResult = clientFor(run).stop(run.jobId());
             if (stopResult == null) {
                 // 防御：实现方返回 null 时不能让停止接口 500（已发出的停止请求依然有效）
                 message = "已请求优雅停止（未取回保存点信息）";
@@ -1085,7 +1155,7 @@ public class TaskRunService {
             }
         } else {
             try {
-                engineClient.cancel(run.jobId());
+                clientFor(run).cancel(run.jobId());
                 message = run.status() == RunStatus.STOPPING
                         ? "已请求强制取消（不生成保存点），等待集群收敛"
                         : "已请求取消";
@@ -1304,6 +1374,7 @@ public class TaskRunService {
                 RunRecord failed = run.copy(null, RunStatus.FAILED, null, null, msg,
                         run.startedAt(), Instant.now(), Instant.now());
                 runRepository.update(failed);
+                dedicatedClusters.releaseByRun(failed.id(), "停止超时后收敛为失败，回收专属集群");
                 auditLogRepository.recordFailure("TASK_RUN_STOP_TIMEOUT", "task_run", run.id(), msg);
                 log.warn("STOPPING 超时，收敛为 FAILED run={} jobId={} stopAt={}", run.id(), run.jobId(), stopAt);
                 return failed;
@@ -1315,7 +1386,7 @@ public class TaskRunService {
 
         JobStatus status;
         try {
-            status = engineClient.status(current.jobId());
+            status = clientFor(current).status(current.jobId());
         } catch (RuntimeException e) {
             // 作业在 Flink 侧已不存在（REST 返回 404）：这**不是**"查询失败可忽略"，
             // 而是真实现状——JobManager 被重建/容器重启后，内存态作业就没了。
@@ -1329,6 +1400,8 @@ public class TaskRunService {
                 // B69：先记「丢之前是什么状态」再记审计——恢复候选只认 from_status=RUNNING，
                 // 这样"用户点了停止、作业随后消失"这类（STOPPING）不会被当成可恢复故障。
                 lostRepository.mark(lost.id(), lost.taskId(), current.status().name(), Instant.now());
+                // 作业没了 = 专属集群已无用途，必须回收（否则每次重启都会漏一套 JVM）
+                dedicatedClusters.releaseByRun(lost.id(), "作业在 Flink 中已不存在，回收专属集群");
                 auditLogRepository.recordFailure("TASK_RUN_LOST", "task_run", lost.id(),
                         "Flink 中找不到该 jobId（" + current.jobId() + "），已收敛为 FAILED，需重新提交");
                 return lost;
@@ -1348,6 +1421,10 @@ public class TaskRunService {
                 mapped.terminal() ? Instant.now() : null, Instant.now())
                 .withFlinkState(mapped.terminal() ? null : status.state());
         runRepository.update(updated);
+        if (mapped.terminal()) {
+            // 终态即回收：专属集群的定位是"跟着作业活"，作业结束还留着就是资源泄漏
+            dedicatedClusters.releaseByRun(updated.id(), "运行结束（" + mapped + "），回收专属集群");
+        }
         if (changed && mapped == RunStatus.FAILED) {
             // 只记「发生了状态变化」这一次，避免每轮巡检都重复写同一行审计
             auditLogRepository.recordFailure("TASK_RUN_FAILED", "task_run", updated.id(),
@@ -1374,7 +1451,7 @@ public class TaskRunService {
         }
         com.dataark.engine.flink.FlinkRestClient.SavepointOperation operation;
         try {
-            operation = engineClient.savepointOperation(run.jobId(), triggerId);
+            operation = clientFor(run).savepointOperation(run.jobId(), triggerId);
         } catch (RuntimeException e) {
             log.warn("查询保存点状态失败 run={} triggerId={}: {}",
                     run.id(), triggerId, safeMessage(e));
@@ -1401,7 +1478,7 @@ public class TaskRunService {
             // 也不能重新提交（"已有活跃运行"）——实测踩到的死锁。
             boolean jobGone = false;
             try {
-                engineClient.status(run.jobId());
+                clientFor(run).status(run.jobId());
             } catch (RuntimeException e) {
                 jobGone = isJobGone(e);
             }
@@ -1482,7 +1559,7 @@ public class TaskRunService {
     /** 取 Flink 异常根因；拿不到返回 null（不影响状态机）。 */
     private String rootCauseOrNull(RunRecord current) {
         try {
-            java.util.Optional<String> cause = engineClient.jobRootCause(current.jobId());
+            java.util.Optional<String> cause = clientFor(current).jobRootCause(current.jobId());
             return cause == null ? null : cause.orElse(null);
         } catch (RuntimeException e) {
             log.debug("读取作业异常失败 run={}: {}", current.id(), safeMessage(e));
