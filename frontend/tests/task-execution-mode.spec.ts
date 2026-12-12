@@ -172,4 +172,24 @@ describe('任务执行模式（S1 方案 A）', () => {
     }
     wrapper.unmount()
   })
+  it('并行度 > 1 时给出警示（实测会让增量同步失效），改回 1 后消失', async () => {
+    // 背景：2026-12-12 实测并行度 > 1 时快照能写入、但之后增量一条都不同步（静默丢数据），
+    // 服务端会拒绝保存。界面必须**提前**把后果说清楚，而不是让人在保存时撞 400 才莫名其妙。
+    const wrapper = await mountDialog(null)
+
+    expect(wrapper.find('[data-test="parallelism-warning"]').exists()).toBe(false)
+
+    const numbers = wrapper.findAll('input[type="number"]')
+    expect(numbers.length).toBeGreaterThan(0)
+    await numbers[0].setValue('2')
+    await flushPromises()
+
+    const warning = wrapper.get('[data-test="parallelism-warning"]')
+    expect(warning.text()).toContain('并行度暂时只能为 1')
+
+    await numbers[0].setValue('1')
+    await flushPromises()
+    expect(wrapper.find('[data-test="parallelism-warning"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

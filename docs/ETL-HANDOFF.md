@@ -135,6 +135,14 @@ stop+savepoint 正常、并发 2 套互不影响。**HA 未验证**（需 ZK/k8s
   ⇒ 是 Flink CDC 内部 enumerator 在并行度 > 1 时不下发 binlog split，不是平台配置能改的。
   可选路线（保持护栏 / 找"只压 source 并行度"的配置 / 升级 CDC 需单独立项）见 G-GATE。
 
+### 3.7b 长稳采样的判读口径
+
+`/tmp/soak/samples.jsonl` 里**干净起点是 2026-12-12 16:38:47**（之前的几条是采样器自测）。
+判读要点：① 一致性列必须全 OK（已带 90s 收敛窗口，假告警已排除）；
+② 共享集群没有定期 checkpoint，`checkpointsCompleted` 恒 0 **不是**故障；
+③ 内存看**趋势是否收敛**——注意 TM2 在最初 11 分钟涨了 61 MiB，属"待观察"，
+只有 24h 曲线才能区分堆扩张与泄漏。
+
 ### 3.8 环境状态（2026-12-12 15:55 起）
 
 Docker Engine（WSL2 `docker-desktop` 发行版）**已停止**，`docker` 命令报

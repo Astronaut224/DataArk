@@ -1035,6 +1035,15 @@ const columnCount = computed(() =>
           <el-form-item label="并行度">
             <el-input-number v-model="form.parallelism" :min="1" :max="128" />
             <span class="hint">同时消费的分片数，越大越吃集群 slot</span>
+            <!--
+              2026-12-12 实测：并行度 > 1 时首轮快照能写入，但之后的增量一条都不同步
+              （静默丢数据，平台仍显示运行中）。服务端会拒绝提交，这里提前把后果说清楚，
+              避免用户设完才在保存时撞到 400 而不明白原因。
+            -->
+            <span v-if="form.parallelism > 1" class="hint warn" data-test="parallelism-warning">
+              并行度暂时只能为 1：实测大于 1 时快照能写入、但之后的增量不会再同步到目标端
+              （平台仍显示运行中）。保存会被拒绝，请改回 1；需要更高吞吐请拆成多个任务。
+            </span>
           </el-form-item>
           <el-form-item label="结构变更">
             <el-select v-model="form.schemaChangeBehavior">
@@ -1243,6 +1252,11 @@ const columnCount = computed(() =>
   color: var(--da-text-muted);
   font-size: var(--da-font-sm);
   line-height: var(--da-line-relaxed);
+}
+
+/* 警示型提示：用 token，不写死颜色（深色主题下自动跟着变） */
+.hint.warn {
+  color: var(--da-warning);
 }
 
 .prefill-notes {
