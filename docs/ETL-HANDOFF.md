@@ -181,7 +181,8 @@ bash tests/ci/check-spring-constructors.sh
   -Dmaven.repo.local=D:/opt/maven-repository \
   -Dtest='ProcessClusterProvisionerTest,DedicatedClusterServiceTest' \
   -DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false
-PYTHONUTF8=1 python3 tests/etl-s1-cluster/e2e.py    # 需 loop 栈带 DATAARK_LOOP_DEDICATED_ENABLED=true
+PYTHONUTF8=1 python3 tests/etl-s1-cluster/e2e.py         # 生命周期 15/15（需 loop 栈带 DEDICATED_ENABLED=true）
+PYTHONUTF8=1 python3 tests/etl-s1-cluster/capacity.py    # 容量并发 9/9（需 max-clusters=2）
 ```
 
 单测只跑指定类时必加：`-DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false`。

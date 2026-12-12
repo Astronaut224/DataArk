@@ -662,6 +662,13 @@ public class TaskRunService {
                 auditLogRepository.recordFailure("TASK_RUN_FAILED", "task_run", run.id(),
                         "专属集群准备失败：" + message);
                 log.warn("专属集群准备失败 task={} run={}: {}", taskId, run.id(), message);
+                // 容量/配置类拒绝必须**以 409 返给调用方**，不能只落一条 FAILED 运行记录：
+                // 否则客户端看到 201（"提交成功"）却永远起不来，排队/重试逻辑也无从判断
+                // （2026-12-12 并发准入验收就因此判失败：3 个提交全 201，实际只起了 2 套）。
+                // 运行记录仍保留（审计需要），但状态码要如实。
+                if (e instanceof ApiException api) {
+                    throw api;
+                }
                 return toView(failed, task.name());
             }
         }
