@@ -97,6 +97,7 @@ def jm_vitals() -> dict:
         "heap_used": "Status.JVM.Memory.Heap.Used",
         "heap_committed": "Status.JVM.Memory.Heap.Committed",
         "metaspace": "Status.JVM.Memory.Metaspace.Used",
+        "old_gc": "Status.JVM.GarbageCollector.G1_Old_Generation.Count",
     }
     out: dict = {}
     for label, metric in keys.items():
@@ -167,14 +168,19 @@ def main() -> int:
     vitals = jm_vitals()
     if vitals.get("metaspace") and vitals["metaspace"] > 400:
         problems.append(f"JM Metaspace {vitals['metaspace']} MiB 偏高（S1 表征，按 ADR-0062 用专属集群隔离）")
+    # JM 的 RSS 不能用来判泄漏：Flink 给 JM 配的是 -Xms == -Xmx（实测 1459 MiB），
+    # 已提交堆从一开始就是满的，RSS 只跟"填充量"走，而填充量在两次 Young GC 之间会涨到接近上限
+    # （实测 peak 1002 MiB → Young GC → 154 MiB，Old GC 恒为 0）。
+    # 因此判据是：metaspace 是否增长（S1）+ 是否发生老年代回收（有晋升才可能泄漏），
+    # 而不是"RSS 涨了多少"。
     jm_trend = trends.get("jm") or {}
-    if (jm_trend.get("change_pct", 0) > 20 and vitals.get("heap_used") is not None
-            and vitals.get("heap_committed")
-            and vitals["heap_used"] < vitals["heap_committed"] * 0.4):
+    committed_heap_growth = False
+    if jm_trend.get("change_pct", 0) > 20:
         problems = [x for x in problems if not x.startswith("jm RSS 持续增长")]
-        committed_heap_growth = True
-    else:
-        committed_heap_growth = False
+        if vitals.get("old_gc"):
+            problems.append(f"JM 已发生老年代回收 {int(vitals['old_gc'])} 次且 RSS 仍增长，需按堆直方图排查")
+        else:
+            committed_heap_growth = True
 
     verdict = "通过" if not problems else "未通过"
     print("===== 长稳判读 =====")
@@ -188,7 +194,8 @@ def main() -> int:
         print(f"  JM 堆/元空间：used {vitals['heap_used']} MiB、"
               f"committed {vitals['heap_committed']} MiB、metaspace {vitals['metaspace']} MiB")
         if committed_heap_growth:
-            print("  ↳ 判定：JM RSS 增长来自**已提交堆**（used << committed），不计为泄漏")
+            print(f"  ↳ 判定：JM RSS 增长属**已提交堆填充**（Xms==Xmx；Old GC {int(vitals.get('old_gc') or 0)} 次），"
+                  "不计为泄漏（见 G-GATE 的 55 分钟观测：peak 1002→GC→154 MiB）")
     print(f"平台 GC 后 used：峰值 {heap_peak} MiB、末值 {heap_last} MiB")
     print(f"checkpoint completed：{checkpoint_note}")
     if restarts is not None:
