@@ -646,18 +646,23 @@ e2e 真的跑到了「补数」阶段，但**补数写 0 行**（目标 0 / 源 
 - 阈值可配：根因修复后把 `dataark.engine.max-sync-parallelism` 调到目标值即可放开，无需改代码；
 - 为什么是"拒绝"而不是"悄悄改成 1"：静默改配置会让容量规划与排障都失真。
 
-**根因仍未定位**（这是本项唯一剩下的工作）：并行度 2 的作业里，
-source 顶点 2 个 subtask 都是 RUNNING，但快照后不再读取 binlog；
-顶点指标里 `read-records` 在这版 CDC 上不可用（取到 0/空），无法据此判断读入量。
-下一步可以查：CDC 3.x `PrePartition/PostPartition` 在并行度 > 1 时的分配、
-`ScanSourceEnumerator` 在"子任务数 > 该表分片数"时是否迟迟不宣布快照完成。
+**根因已定位到"binlog split 不再被分配"（未修复）**——2026-12-12 TM 日志对照：
 
-**下一步（必须先做，不需要新决策）**：
-1. 定位并行度 ≥ 2 时 binlog 读取/分区路由（`PostPartition`）为何不再投递事件：
-   查 source 端 `BinlogSplitReader` 是否启动、`PostPartition` 的并行度与下游 sink 并行度是否匹配、
-   以及生成的 pipeline YAML 是否缺少 `pipeline.operator-chaining` / `sink.parallelism` 相关配置；
-2. 在修好之前，**平台应在提交时拒绝/告警 `parallelism > 1`**（宁可报错也不要静默丢数据）——
-   这条护栏是否上线由你确认（会改变现有任务的提交行为）。
+| 并行度 | 日志序列（`MySqlSourceReader`） |
+|---|---|
+| **1** | `adds split MySqlSnapshotSplit{pg_srcok:0}` → `reports offsets of finished snapshot splits` → **`adds split MySqlBinlogSplit{binlog-split}`** → `discovers table schema for binlog split success` → `received the binlog split` ⇒ **binlog 阶段已启动** |
+| **2** | `adds split MySqlSnapshotSplit{dg2_src:0}` → `reports offsets of finished snapshot splits` → **到此为止，没有任何 `MySqlBinlogSplit` 被分配** ⇒ 快照阶段结束但**binlog 阶段从未启动** |
+
+也就是说：数据链路本身没坏，是 **CDC 的 source enumerator 在并行度 > 1 时没有下发 `binlog-split`**
+（快照 split 读完后停在那里）。这解释了"快照全对、增量为零、作业仍 RUNNING"的全部现象。
+
+**为什么还没修**：这是 Flink CDC 3.7.0-1.20 内部的枚举逻辑（`MySqlSourceEnumerator` 在
+"每个 reader 是否都已完成快照"这一判断上未给出 binlog split），不是平台侧一行配置能改的。
+可选路线（按代价排序）：
+1. **保持当前护栏**（已上线、已验收）：只允许并行度 1，把静默丢数据变成明确拒绝 —— 本轮的处置；
+2. 查 CDC 是否有"强制单 source 并行度"的 pipeline 配置（`pipeline.parallelism` 是全局的，
+   需要确认能否只把 source 并行度压到 1，这样 sink 仍可并行）；
+3. 升级/替换 CDC 版本前先在隔离环境复现同一场景，确认上游已修 —— 属架构级变更，需单独立项。
 
 ### GL14「多任务并发（≥3）」单项验收（2026-12-12，4/4 PASS）
 

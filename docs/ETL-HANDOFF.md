@@ -129,8 +129,11 @@ stop+savepoint 正常、并发 2 套互不影响。**HA 未验证**（需 ZK/k8s
   - 保存时拒绝（400）：文案说明"快照能写、之后不再同步、平台仍显示运行中"；
   - 提交时拒绝（409）：覆盖**改造前就存在的历史任务**（用"先放宽阈值建任务、再恢复 1"复现）；
   - 并行度 1 不受影响（增量仍正常）；阈值 `dataark.engine.max-sync-parallelism`（默认 1，0=不限制）。
-- **根因仍未定位**：并行度 2 的作业里 source 两个 subtask 都是 RUNNING，但快照后不再读 binlog；
-  这版 CDC 的 `read-records` 指标取不到值，无法据此判断读入量。修复方向见 G-GATE 该节。
+- **根因已定位（未修复）**：TM 日志显示——并行度 1 时快照读完会继续
+  `adds split MySqlBinlogSplit{binlog-split}`（binlog 阶段启动）；
+  并行度 2 时快照读完就**停在原地，没有任何 `MySqlBinlogSplit` 被分配**。
+  ⇒ 是 Flink CDC 内部 enumerator 在并行度 > 1 时不下发 binlog split，不是平台配置能改的。
+  可选路线（保持护栏 / 找"只压 source 并行度"的配置 / 升级 CDC 需单独立项）见 G-GATE。
 
 ### 3.8 环境状态（2026-12-12 15:55 起）
 
