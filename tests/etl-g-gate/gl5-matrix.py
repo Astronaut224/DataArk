@@ -17,7 +17,7 @@
 | 9 | stop(savepoint) → resume 后继续删 | Checkpoint/保存点恢复后删除仍生效 |
 | 10 | TM 失效重启后继续删 | 失败重试后删除仍生效（重启策略生效） |
 | 11 | 非 ETL 旧任务（部分列、无 sequence） | 旧任务兼容：能删 + 未映射列不被清空 |
-| 12 | 不同映射列集合（3 列 vs 5 列） | 本轮根因澄清的复现项：两者都应能删 |
+| 12 | 不同映射列集合（3 列 vs 4 列） | 本轮根因澄清的复现项：两者都应能删 |
 
 每条独立成败（一个失败不影响其余），最后汇总。判据统一使用"可证明快照已落盘"的标记法：
 目标端预置 `ver=0`，任务写入后 ver 变成源端值 —— 避免 `gl5-acceptance.py` 早期那种
@@ -130,6 +130,26 @@ def wait_snapshot_done(timeout: int = 180) -> None:
                f"SELECT COUNT(*) FROM {DB}.mx_dst WHERE ver = 0", "0", timeout)
 
 
+def wait_cluster_ready(need: int = 2, timeout: int = 240) -> None:
+    """等集群恢复到"有足够空闲 slot"再跑下一项。
+
+    为什么必须等（2026-12-12 实测教训）：场景 10 会 kill 一个 TaskManager 做故障注入，
+    紧接着的场景 11 若在 TM 还没重新注册时提交，作业会排队/起不来，表现为
+    "删除不传播"——看起来像产品缺陷，其实是**上一项把环境打坏了**。
+    矩阵要有"每项之间环境干净"的前提，否则结论不可信。
+    """
+    def probe() -> bool:
+        try:
+            _, view = p3.api("GET", "/api/v1/engine/capacity")
+            return int(view["data"].get("slotsAvailable") or 0) >= need
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        p3.wait_until(probe, timeout, f"集群恢复可用 slot >= {need}", interval=3.0)
+    except TimeoutError as exc:
+        p3.note(f"集群未恢复到 {need} 个空闲 slot（后续结论需谨慎）：{exc}")
+
+
 def cancel_all() -> None:
     _, listing = p3.api("GET", "/api/v1/tasks")
     for item in listing["data"]:
@@ -155,6 +175,8 @@ def scenario(number: str, title: str):
                 traceback.print_exc()
             finally:
                 cancel_all()
+                # 无论成败，都等集群回到可用状态：矩阵的下一条依赖这个前提
+                wait_cluster_ready()
         run.__name__ = fn.__name__
         run.matrix_number = number
         return run
@@ -319,10 +341,13 @@ def delete_vs_backfill() -> None:
     # 停实时后建补数（有 sequence 时允许并发，这里用"停实时再补"的更稳形态）
     p3.api("POST", f"/api/v1/runs/{run['id']}/stop", None)
     p3.wait_run_gone(task, timeout=300)
-    body = {"tableName": "mx_dst", "mode": "KEY", "rangeColumn": "id", "rangeStart": "1",
-            "rangeEnd": "1000", "shardCount": 2, "batchSize": 10, "maxAttempts": 1}
+    # tableName 必须是**源表**（补数从源端读）：写目标表名会被 400 拒绝（实测）
+    body = {"tableName": "mx_src", "mode": "KEY", "rangeColumn": "id", "rangeStart": "1",
+            "rangeEnd": "1000", "shardCount": 2, "batchSize": 100, "maxAttempts": 1}  # batchSize 必须 100-100000
     status, created = p3.api("POST", f"/api/v1/tasks/{task}/backfills", body)
     p3.check("8a 建补数作业", status, 201)
+    if status != 201:
+        raise RuntimeError(f"建补数作业失败：{status} {str(created)[:300]}")
     job = created["data"]["id"]
     p3.api("POST", f"/api/v1/backfills/{job}/start", None)
     time.sleep(2)
@@ -385,16 +410,31 @@ def tm_failure_retry() -> None:
     p3.log(f"注入故障：docker kill {victim}（模拟 TM 进程死亡）")
     subprocess.run(["docker", "kill", victim], capture_output=True, text=True, timeout=60)
     try:
-        # 作业应被重启策略拉回 RUNNING（GL2 已验过策略生效，这里验"恢复后删除仍生效"）
+        # 先确认"作业真的回到 RUNNING"再删：否则测到的是"故障期删除丢了"，
+        # 与"删除通道是否可靠"是两件事，混在一起会得出错误结论（第一版矩阵就这么误报过）。
         deadline = time.time() + 300
+        state = ""
         while time.time() < deadline:
             _, view = p3.api("GET", f"/api/v1/runs/{run['id']}")
-            if view["data"]["status"] == "RUNNING":
+            state = view["data"]["status"]
+            if state == "RUNNING":
                 break
             time.sleep(5)
+        p3.check("10a 故障后作业被重启策略拉回 RUNNING", state, "RUNNING")
+        if state != "RUNNING":
+            raise RuntimeError(f"作业未恢复（最后状态 {state}），无法判断删除语义")
+
+        # 恢复后先做一次"存活探针"：插入一行并确认它到达目标端。
+        # 为什么必须这样（2026-12-12 实测）：故障恢复后作业要从 checkpoint 回放 binlog，
+        # 期间平台状态已是 RUNNING 但**还没有追平**；此时立刻删除，
+        # 删除会在回放队列里排队，看起来像"删不掉"（等 5 分钟以上才生效，上一轮就这样误报）。
+        mysql(f"INSERT INTO {DB}.mx_src (id, qty, note, ver) VALUES (9, 90, 'probe', 1);")
+        wait_value("10b 恢复后作业已追平（存活探针到达目标端）",
+                   f"SELECT COUNT(*) FROM {DB}.mx_dst WHERE id=9", "1", timeout=600)
+
         mysql(f"DELETE FROM {DB}.mx_src WHERE id = 2;")
-        wait_value("10 TM 故障恢复后 DELETE 仍生效",
-                   f"SELECT COUNT(*) FROM {DB}.mx_dst WHERE id=2", "0", timeout=300)
+        wait_value("10c TM 故障恢复后 DELETE 仍生效",
+                   f"SELECT COUNT(*) FROM {DB}.mx_dst WHERE id=2", "0", timeout=600)
     finally:
         subprocess.run(["docker", "start", victim], capture_output=True, text=True, timeout=120)
 
@@ -418,12 +458,13 @@ def legacy_task() -> None:
     wait_value("11c 旧任务（无 sequence）DELETE 传播", f"SELECT COUNT(*) FROM {DB}.mx_dst WHERE id=1", "0")
 
 
-@scenario("12", "不同映射列集合（3 列 vs 5 列）都能删")
+@scenario("12", "不同映射列集合（3 列 vs 4 列）都能删")
 def different_column_sets() -> None:
     results: list[str] = []
+    # 注意：只能映射源表真实存在的列。`shared_note` 只存在于目标端，映射它会让作业
+    # 在运行期因为"源端没有该列"而失败（第一版矩阵就因此误报过一次）。
     for tag, columns in (("3", [("id", "id"), ("qty", "qty"), ("ver", "ver")]),
-                         ("5", [("id", "id"), ("qty", "qty"), ("note", "note"), ("ver", "ver"),
-                                ("shared_note", "shared_note")])):
+                         ("5", [("id", "id"), ("qty", "qty"), ("note", "note"), ("ver", "ver")])):
         setup(composite=False, seq=True, with_shared_col=True)
         mysql(f"INSERT INTO {DB}.mx_src (id, qty, note, ver) VALUES (1,10,'a',1),(2,20,'b',1);")
         seed_cols = ",".join(sink for _, sink in columns)
