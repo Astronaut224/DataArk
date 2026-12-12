@@ -48,7 +48,11 @@ import org.springframework.test.web.servlet.MvcResult;
  *   <li>结构检查不能因为映射为空就静默"检查通过"，那是虚报。</li>
  * </ol>
  */
-@SpringBootTest(properties = "spring.main.allow-bean-definition-overriding=true")
+@SpringBootTest(properties = {
+        "spring.main.allow-bean-definition-overriding=true",
+        // 本用例在更新任务时用 parallelism=2 触发「规则变更」，
+        // 与并行度护栏（>1 会丢增量）无关，故在此关闭护栏。
+        "dataark.engine.max-sync-parallelism=0"})
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class ReconcilePassthroughApiTest {

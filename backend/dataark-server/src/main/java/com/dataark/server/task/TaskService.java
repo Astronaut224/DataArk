@@ -70,6 +70,8 @@ public class TaskService {
     private final com.dataark.server.task.etl.EtlGate etlGate;
     private final com.dataark.server.task.etl.EtlConfigValidator etlConfigValidator;
     private final com.dataark.server.metadata.MetadataService metadataService;
+    /** 并行度护栏（2026-12-12）：并行度 &gt; 1 时增量会静默丢失，默认只允许 1。 */
+    private final com.dataark.server.task.run.ParallelismGuardProperties parallelismGuard;
 
     /** server-id 分配空间：从 5400 起，每任务占 {@link #SERVER_ID_STEP} 个号，共 1000 个区间。 */
     static final int SERVER_ID_BASE = 5400;
@@ -92,7 +94,8 @@ public class TaskService {
             com.dataark.server.config.EngineProperties engineProperties,
             com.dataark.server.task.etl.EtlGate etlGate,
             com.dataark.server.task.etl.EtlConfigValidator etlConfigValidator,
-            com.dataark.server.metadata.MetadataService metadataService) {
+            com.dataark.server.metadata.MetadataService metadataService,
+            com.dataark.server.task.run.ParallelismGuardProperties parallelismGuard) {
         this.taskRepository = taskRepository;
         this.datasourceRepository = datasourceRepository;
         this.assembler = assembler;
@@ -103,6 +106,7 @@ public class TaskService {
         this.etlGate = etlGate;
         this.etlConfigValidator = etlConfigValidator;
         this.metadataService = metadataService;
+        this.parallelismGuard = parallelismGuard;
     }
 
     /**
@@ -120,7 +124,7 @@ public class TaskService {
             TaskProperties taskProperties,
             com.dataark.server.config.EngineProperties engineProperties) {
         this(taskRepository, datasourceRepository, assembler, objectMapper, auditLogRepository,
-                taskProperties, engineProperties, null, null, null);
+                taskProperties, engineProperties, null, null, null, null);
     }
 
     // ------------------------------------------------------------------ 写
@@ -587,6 +591,17 @@ public class TaskService {
         }
 
         int parallelism = request.parallelism() == null ? DEFAULT_PARALLELISM : request.parallelism();
+        // 2026-12-12 实测：并行度 ≥ 2 时首轮快照正常但**之后增量一条都不到**（静默丢数据）。
+        // 5 组单变量对照（1/2 表 × 1/2/3 并行度）证明与表数无关，只要 >1 就断供。
+        // 根因修好前默认只允许 1；阈值可配（dataark.engine.max-sync-parallelism）。
+        if (parallelismGuard != null && parallelismGuard.enabled()
+                && parallelism > parallelismGuard.maxAllowed()) {
+            problems.add("并行度 " + parallelism + " 暂不支持：实测并行度 > " 
+                    + parallelismGuard.maxAllowed()
+                    + " 时首轮快照能写入，但之后的增量变更不会再同步（源端改了、目标端不动，"
+                    + "且平台仍显示运行中）。根因修复前请把并行度设为 "
+                    + parallelismGuard.maxAllowed() + "；需要更多吞吐请拆成多个任务或等修复");
+        }
         String behavior = isBlank(request.schemaChangeBehavior())
                 ? DEFAULT_SCHEMA_BEHAVIOR : request.schemaChangeBehavior().trim();
         // 更新时 serverId 留空 = 保持原有分配（不能重新分配，否则每次编辑都会换区间）

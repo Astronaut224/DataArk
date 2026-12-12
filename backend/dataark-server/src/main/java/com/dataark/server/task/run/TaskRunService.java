@@ -95,6 +95,11 @@ public class TaskRunService {
      * 关闭时下面所有分支都不会被走到（共享路径字节级不变）。
      */
     private final DedicatedClusterService dedicatedClusters;
+    /**
+     * 并行度护栏（临时安全网）：并行度 &gt; 1 时增量会静默丢失（2026-12-12 实测，5 组对照）。
+     * 这里拦的是**已存在的历史任务**——它们建任务时还没有这条校验，不拦就会继续丢数据。
+     */
+    private final com.dataark.server.task.run.ParallelismGuardProperties parallelismGuard;
 
     public TaskRunService(
             RunRepository runRepository,
@@ -114,7 +119,8 @@ public class TaskRunService {
             MetricsCollectionHealth metricsHealth,
             RunCheckpointRepository checkpointRepository,
             RunLostRepository lostRepository,
-            DedicatedClusterService dedicatedClusters) {
+            DedicatedClusterService dedicatedClusters,
+            com.dataark.server.task.run.ParallelismGuardProperties parallelismGuard) {
         this.runRepository = runRepository;
         this.taskService = taskService;
         this.datasourceRepository = datasourceRepository;
@@ -133,6 +139,7 @@ public class TaskRunService {
         this.checkpointRepository = checkpointRepository;
         this.lostRepository = lostRepository;
         this.dedicatedClusters = dedicatedClusters;
+        this.parallelismGuard = parallelismGuard;
     }
 
     /**
@@ -609,6 +616,19 @@ public class TaskRunService {
         //   DEDICATED：作业跑在自己的 JM+TM 上，共享集群 slot 与共享 JM Metaspace 都**不相关**，
         //              改看"专属集群套数/内存预算"，且**不排队**（独立资源没法靠等待变出来，
         //              排队只会让人误以为"等一会儿就能起"）。
+        // 2026-12-12 实测：并行度 ≥ 2 时快照正常、增量断供（静默丢数据，平台仍显示运行中）。
+        // 5 组单变量对照（1/2 表 × 1/2/3 并行度）证明与表数无关。根因修复前拒绝提交，
+        // 宁可报错也不要让用户以为"在同步"。
+        if (parallelismGuard != null && parallelismGuard.enabled()
+                && requiredSlots > parallelismGuard.maxAllowed()) {
+            throw ApiException.conflict("该任务的并行度是 " + requiredSlots + "，但实测并行度 > "
+                    + parallelismGuard.maxAllowed()
+                    + " 时增量同步会失效：首轮快照能写入，之后源端的 INSERT/UPDATE/DELETE"
+                    + " 不会再同步到目标端（平台仍显示运行中）。"
+                    + "请把并行度改为 " + parallelismGuard.maxAllowed()
+                    + " 后重新提交；需要更高吞吐请拆分为多个任务，或等该缺陷修复");
+        }
+
         boolean dedicatedMode = document.executionMode() != null && document.executionMode().dedicated();
         ClusterEndpoint dedicatedEndpoint = null;
         if (dedicatedMode) {

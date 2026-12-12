@@ -3611,3 +3611,31 @@ vue-tsc 0 错、vite build 通过；前端全量 318 例里 317 通过，唯一�
 
 **环境**：本轮末 Docker Engine（WSL2 docker-desktop）停止，loop 栈不可用，
 `docker` 报 `dockerDesktopLinuxEngine` 不可达；真机类验证需等 Docker Desktop 重启。
+
+### 2026-12-12（第七轮）并行度缺陷边界钉死 + 临时护栏上线（6/6 真机）
+
+**边界用 5 组单变量实验钉死**（`tests/etl-g-gate/parallelism-matrix.py`）：
+
+| 组 | 表数 | 并行度 | 快照 | 增量 |
+|---|---|---|---|---|
+| A | 1 | 1 | ok | ok |
+| B | 1 | 2 | ok | 丢失 |
+| C | 2 | 1 | ok | ok |
+| D | 2 | 2 | ok | 丢失 |
+| E | 2 | 3 | ok | 丢失 |
+
+⇒ **与表数无关，只要并行度 > 1 就断供**。这同时推翻了我上一轮的两个推断：
+"并行度 > 表数才坏"（D 组并行度=表数，同样丢失）与"source 顶点指标能看出读入量"
+（这版 CDC 的 `read-records` 恒为 0/空，不能作为证据）。
+
+**顺手修掉一个会害人的文档 bug**：`docs/SIZING-onepage.md` 原来建议"并行度 ≥ 表数量"，
+正好把用户引向故障配置；已改为"并行度只允许 1"并附实测表。
+
+**临时护栏（不是修复）**：`ParallelismGuardProperties`（`dataark.engine.max-sync-parallelism`，默认 1）
+- 保存时拒绝 `parallelism > 1`（400），文案讲清"快照能写、之后不再同步、平台仍显示运行中"；
+- 提交时拒绝已存在的历史任务（409）——用"先放宽阈值建 p=2 任务、再恢复 1"复现真实升级场景；
+- 并行度 1 不受影响（增量仍正常），避免误伤正确配置；
+- 真机验收 6/6（`tests/etl-s1-cluster/parallelism-guard.py`）；单测 `ParallelismGuardPropertiesTest` 3 例。
+
+**根因仍未定位**：并行度 2 的作业里 source 两个 subtask 都 RUNNING，但快照后不再读 binlog；
+下一步查 CDC 3.x `PrePartition/PostPartition` 与 `ScanSourceEnumerator` 在"子任务数 > 表分片"时的行为。

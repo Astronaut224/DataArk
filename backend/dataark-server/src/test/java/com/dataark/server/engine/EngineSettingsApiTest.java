@@ -50,7 +50,10 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 @SpringBootTest(properties = {
         "dataark.security.auth-disabled=false",
         "dataark.security.admin-username=admin",
-        "dataark.security.admin-password=Test-Admin-Pass-1"})
+        "dataark.security.admin-password=Test-Admin-Pass-1",
+        // 本类验证「单任务并行度上限」的准入，需要能建 parallelism>1 的任务；
+        // 并行度护栏（>1 会丢增量）由 ParallelismGuardPropertiesTest 与真机脚本覆盖，这里关掉避免互相干扰。
+        "dataark.engine.max-sync-parallelism=0"})
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class EngineSettingsApiTest {
