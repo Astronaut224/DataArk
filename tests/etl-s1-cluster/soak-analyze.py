@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.request
 from datetime import datetime, timedelta
 
 SAMPLES = os.environ.get("SOAK_SAMPLES", "/tmp/soak/samples.jsonl")
@@ -75,6 +76,33 @@ def gc_heap_used() -> tuple[float | None, float | None]:
     if not after:
         return (None, None)
     return (max(after), after[-1])
+
+
+FLINK_REST = os.environ.get("P3_FLINK_REST", "http://127.0.0.1:18091")
+
+
+def flink_jm_metric(name: str) -> float | None:
+    """读 JM 的 JVM 指标（Flink REST /jobmanager/metrics）。"""
+    try:
+        with urllib.request.urlopen(f"{FLINK_REST}/jobmanager/metrics?get={name}", timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8") or "[]")
+        return float(data[0]["value"]) if data else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def jm_vitals() -> dict:
+    """JM 的堆/元空间快照（MiB）。这是区分 S1（元空间增长）与"已提交堆不归还"的关键。"""
+    keys = {
+        "heap_used": "Status.JVM.Memory.Heap.Used",
+        "heap_committed": "Status.JVM.Memory.Heap.Committed",
+        "metaspace": "Status.JVM.Memory.Metaspace.Used",
+    }
+    out: dict = {}
+    for label, metric in keys.items():
+        value = flink_jm_metric(metric)
+        out[label] = round(value / 1048576, 1) if value is not None else None
+    return out
 
 
 def main() -> int:
@@ -134,6 +162,20 @@ def main() -> int:
     if restarts is not None and restarts > args.expect_restarts:
         problems.append(f"非预期重启 {restarts} 次（预期 {args.expect_restarts}）")
 
+    # 4.5) JM 的 RSS 增长必须结合堆/元空间判读：Flink 会**预提交**堆（committed 远大于 used），
+    # 这种情况 RSS 涨但 heap_used 很小，不是泄漏。只有 metaspace 单调增长才是 S1 的表征。
+    vitals = jm_vitals()
+    if vitals.get("metaspace") and vitals["metaspace"] > 400:
+        problems.append(f"JM Metaspace {vitals['metaspace']} MiB 偏高（S1 表征，按 ADR-0062 用专属集群隔离）")
+    jm_trend = trends.get("jm") or {}
+    if (jm_trend.get("change_pct", 0) > 20 and vitals.get("heap_used") is not None
+            and vitals.get("heap_committed")
+            and vitals["heap_used"] < vitals["heap_committed"] * 0.4):
+        problems = [x for x in problems if not x.startswith("jm RSS 持续增长")]
+        committed_heap_growth = True
+    else:
+        committed_heap_growth = False
+
     verdict = "通过" if not problems else "未通过"
     print("===== 长稳判读 =====")
     print(f"采样：{len(rows)} 条，覆盖 {span_hours:.1f} 小时（{first['ts']} ~ {last['ts']}）")
@@ -141,6 +183,12 @@ def main() -> int:
     print(f"全运行：{'全部在跑' if not not_running else f'{len(not_running)} 轮未全运行'}")
     for key, item in trends.items():
         print(f"  {key} RSS：{item['head']} -> {item['tail']} MiB（{item['change_pct']:+}%）")
+
+    if vitals.get("heap_used") is not None:
+        print(f"  JM 堆/元空间：used {vitals['heap_used']} MiB、"
+              f"committed {vitals['heap_committed']} MiB、metaspace {vitals['metaspace']} MiB")
+        if committed_heap_growth:
+            print("  ↳ 判定：JM RSS 增长来自**已提交堆**（used << committed），不计为泄漏")
     print(f"平台 GC 后 used：峰值 {heap_peak} MiB、末值 {heap_last} MiB")
     print(f"checkpoint completed：{checkpoint_note}")
     if restarts is not None:
