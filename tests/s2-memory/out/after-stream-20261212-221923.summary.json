@@ -1,0 +1,98 @@
+{
+  "label": "after-stream",
+  "stamp": "20261212-221923",
+  "params": {
+    "label": "after-stream",
+    "task": "task_5b731ad47b6d4724",
+    "table": "scale_src",
+    "key": "id",
+    "compared": "qty,note,ver",
+    "jobs": 2,
+    "keys": 500000,
+    "rounds": 2,
+    "offset": 0,
+    "interval": 2.0,
+    "idle": 180.0,
+    "job_timeout": 1800
+  },
+  "baseline": {
+    "rss_mib": 399.2,
+    "threads": 64
+  },
+  "run_peak_rss_mib": 1794.4,
+  "run_max_heap_used_mib": 372.0,
+  "idle_rss_mib": [
+    552.0
+  ],
+  "idle_heap_used_mib": [
+    48.0
+  ],
+  "max_threads": 72,
+  "rounds": [
+    {
+      "round": 1,
+      "seconds": 6.3,
+      "jobs": [
+        {
+          "job": "rec_2e0d7952ff37464c",
+          "start": 1,
+          "end": 500000,
+          "status": "SUCCEEDED",
+          "sourceKeys": 498750,
+          "sinkKeys": 498750,
+          "missing": 0,
+          "extra": 0,
+          "fieldDiffs": 0,
+          "truncated": false,
+          "message": "未发现差异（缺失键 0，多余键 0，字段差异 0 个键）；表结构检查通过（映射列类型可兼容）"
+        },
+        {
+          "job": "rec_3d9800af2be3487c",
+          "start": 500001,
+          "end": 1000000,
+          "status": "SUCCEEDED",
+          "sourceKeys": 498750,
+          "sinkKeys": 498750,
+          "missing": 0,
+          "extra": 0,
+          "fieldDiffs": 0,
+          "truncated": false,
+          "message": "未发现差异（缺失键 0，多余键 0，字段差异 0 个键）；表结构检查通过（映射列类型可兼容）"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "seconds": 6.2,
+      "jobs": [
+        {
+          "job": "rec_08252c3142e24fdd",
+          "start": 1000001,
+          "end": 1500000,
+          "status": "SUCCEEDED",
+          "sourceKeys": 498750,
+          "sinkKeys": 498750,
+          "missing": 0,
+          "extra": 0,
+          "fieldDiffs": 0,
+          "truncated": false,
+          "message": "未发现差异（缺失键 0，多余键 0，字段差异 0 个键）；表结构检查通过（映射列类型可兼容）"
+        },
+        {
+          "job": "rec_956b5a42a2b14915",
+          "start": 1500001,
+          "end": 2000000,
+          "status": "SUCCEEDED",
+          "sourceKeys": 498750,
+          "sinkKeys": 498750,
+          "missing": 0,
+          "extra": 0,
+          "fieldDiffs": 0,
+          "truncated": false,
+          "message": "未发现差异（缺失键 0，多余键 0，字段差异 0 个键）；表结构检查通过（映射列类型可兼容）"
+        }
+      ]
+    }
+  ],
+  "sample_count": 87
+}

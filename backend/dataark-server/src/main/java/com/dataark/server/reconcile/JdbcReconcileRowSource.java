@@ -24,41 +24,56 @@ import org.slf4j.LoggerFactory;
  *   <li>连接设 {@code readOnly}，只执行一条 {@code SELECT}。</li>
  * </ul>
  */
-public class JdbcReconcileRowSource implements ReconcileRowSource {
+public class JdbcReconcileRowSource implements StreamingReconcileRowSource {
 
     private static final Logger log = LoggerFactory.getLogger(JdbcReconcileRowSource.class);
     private static final int QUERY_TIMEOUT_SECONDS = 600;
 
+    /**
+     * 流式读的取数方式（S2 内存专项）。
+     *
+     * <p>{@code Integer.MIN_VALUE} 是 MySQL Connector/J 的约定：「不要缓冲整个结果集，逐行从网络读」。
+     * 这是本改造能真正省内存的前提——只把平台侧的 List 去掉、却让驱动在客户端把结果集全缓冲起来，
+     * 堆照样会涨（而且从代码上完全看不出来）。MySQL 与 Doris 都走 MySQL 协议，客户端行为一致。
+     */
+    private static final int STREAM_FETCH_SIZE = Integer.MIN_VALUE;
+
+    /**
+     * 扫描一侧数据（兼容入口：物化成一个 List）。
+     *
+     * <p>核对主流程走 {@link #scanInto}；这个方法是既有调用方与单测的兼容路径，
+     * 与流式实现共用同一段 SQL 与同一套截断判定，不会出现两套语义。
+     */
     @Override
     public ScanResult scan(ScanRequest request) {
-        List<String> columns = new ArrayList<>(request.keyColumns());
-        for (String column : request.valueColumns()) {
-            if (!columns.contains(column)) {
-                columns.add(column);
-            }
-        }
-        String sql = buildSql(request, columns);
-        int limit = request.maxKeys() + 1;
-
         List<ScannedRow> rows = new ArrayList<>();
+        boolean truncated = scanInto(request, row -> {
+            rows.add(row);
+            return true;
+        });
+        return new ScanResult(List.copyOf(rows), truncated);
+    }
+
+    @Override
+    public boolean scanInto(ScanRequest request, RowConsumer consumer) {
+        List<String> columns = columnsOf(request);
+        String sql = buildSql(request, columns);
+        int keyCount = request.keyColumns().size();
         try (Connection connection = open(request.datasource(), request.password());
              Statement statement = connection.createStatement()) {
             connection.setReadOnly(true);
             statement.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-            statement.setMaxRows(limit);
+            statement.setFetchSize(STREAM_FETCH_SIZE);
             try (ResultSet resultSet = statement.executeQuery(sql)) {
+                int delivered = 0;
                 while (resultSet.next()) {
-                    List<String> values = new ArrayList<>(columns.size());
-                    for (int index = 1; index <= columns.size(); index++) {
-                        values.add(ValueNormalizer.normalize(resultSet.getObject(index)));
+                    if (delivered >= request.maxKeys()) {
+                        // SQL 带 LIMIT maxKeys+1：能取到第 maxKeys+1 行即说明被截断
+                        return true;
                     }
-                    int keyCount = request.keyColumns().size();
-                    List<String> keyValues = values.subList(0, keyCount);
-                    rows.add(toRow(keyValues, values));
-                    if (rows.size() > request.maxKeys()) {
-                        // 多取到一条即说明被截断：只保留 maxKeys 条，标记不完整
-                        rows.remove(rows.size() - 1);
-                        return new ScanResult(List.copyOf(rows), true);
+                    delivered++;
+                    if (!consumer.accept(rowOf(resultSet, columns, keyCount))) {
+                        return false;
                     }
                 }
             }
@@ -66,7 +81,27 @@ public class JdbcReconcileRowSource implements ReconcileRowSource {
             throw new IllegalStateException("读取核对数据失败（" + request.qualifiedTable() + "）："
                     + e.getMessage(), e);
         }
-        return new ScanResult(List.copyOf(rows), false);
+        return false;
+    }
+
+    /** 参与取数的列：键列在前（保持既有列序，行哈希与逐列比对都依赖这个顺序）。 */
+    private static List<String> columnsOf(ScanRequest request) {
+        List<String> columns = new ArrayList<>(request.keyColumns());
+        for (String column : request.valueColumns()) {
+            if (!columns.contains(column)) {
+                columns.add(column);
+            }
+        }
+        return columns;
+    }
+
+    /** 把当前结果集行转成 {@link ScannedRow}（值里允许 NULL，因此不能用 List.copyOf）。 */
+    private static ScannedRow rowOf(ResultSet resultSet, List<String> columns, int keyCount) throws SQLException {
+        List<String> values = new ArrayList<>(columns.size());
+        for (int index = 1; index <= columns.size(); index++) {
+            values.add(ValueNormalizer.normalize(resultSet.getObject(index)));
+        }
+        return toRow(values.subList(0, keyCount), values);
     }
 
     @Override

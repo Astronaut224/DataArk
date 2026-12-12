@@ -1,0 +1,30 @@
+# S2 内存专项：平台镜像的**诊断变体**（仅隔离测试环境使用，不进生产）
+#
+# 为什么需要它：正式镜像 `dataark/loop-server` 用的是 **JRE**（`/opt/java/openjdk` 里
+# 只有 java/jfr，没有 jcmd/jmap/jstack，也没有 libattach.so），
+# 所以"核对作业结束后 RSS 涨到 7.9 GiB"这件事无法区分是
+#   ① JVM 堆扩张后不归还 OS（正常），还是
+#   ② 有对象被长期持有（泄漏）。
+# 判据必须要 "GC 后存活对象/堆使用量"，因此需要 JDK 的诊断工具。
+#
+# 镜像只做一件事：把与运行期**同一 Java 大版本**的 JDK 工具与 attach 库拷进正式镜像，
+# 不改变应用、不改 JVM 参数、不改变启动命令 —— 诊断结论才代表正式镜像的行为。
+#
+# 用 `docker build -f deploy/docker/loop-server/Dockerfile.diag -t dataark/loop-server:0.3.0-diag .`
+# 构建；loop-stack.sh 通过 DATAARK_LOOP_SERVER_IMAGE 指过来即可。
+FROM maven:3.9-eclipse-temurin-21 AS jdk
+
+FROM dataark/loop-server:0.3.0
+
+# 只补诊断工具，不动 app.jar / 启动命令 / JVM 参数
+COPY --from=jdk /opt/java/openjdk/bin/jcmd /opt/java/openjdk/bin/jcmd
+COPY --from=jdk /opt/java/openjdk/bin/jmap /opt/java/openjdk/bin/jmap
+COPY --from=jdk /opt/java/openjdk/bin/jstack /opt/java/openjdk/bin/jstack
+COPY --from=jdk /opt/java/openjdk/bin/jps /opt/java/openjdk/bin/jps
+# attach 机制：jcmd/jmap 通过它连接目标 JVM（JRE 镜像里没有这个库）
+COPY --from=jdk /opt/java/openjdk/lib/libattach.so /opt/java/openjdk/lib/libattach.so
+COPY --from=jdk /opt/java/openjdk/lib/libinstrument.so /opt/java/openjdk/lib/libinstrument.so
+
+# 健康检查命令保持不变（沿用基础镜像）
+LABEL org.dataark.image.variant="diag" \
+      org.dataark.image.note="S2 memory diagnostics only; app.jar and JVM flags are unchanged"

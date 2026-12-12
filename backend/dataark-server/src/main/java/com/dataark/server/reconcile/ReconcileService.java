@@ -492,12 +492,26 @@ public class ReconcileService {
             // 目标端**不加** filter：它本来就只应包含过滤后的行（加了反而掩盖"该删没删"）。
             ReconcileRowSource.ScanRequest sourceRequest = sourceScanRequest(
                     job, route, source, password, keyColumns, comparedColumns, shard.predicate());
-            ReconcileRowSource.ScanResult sourceResult = sourceReader.scan(sourceRequest);
-            ReconcileRowSource.ScanResult sinkResult = sinkReader.scan(new ReconcileRowSource.ScanRequest(
+            ReconcileRowSource.ScanRequest sinkRequest = new ReconcileRowSource.ScanRequest(
                     sink, sinkPassword, route.sinkTable(), keyColumns, comparedColumns,
-                    shard.predicate(), job.maxKeys()));
-            Comparison comparison = compare(sourceResult.rows(), sinkResult.rows(), keyColumns,
-                    comparedColumns, sampleBudget);
+                    shard.predicate(), job.maxKeys());
+            Comparison comparison;
+            boolean truncated;
+            if (sourceReader instanceof StreamingReconcileRowSource streamingSource
+                    && sinkReader instanceof StreamingReconcileRowSource streamingSink) {
+                // S2：大表核对走流式（目标端只留「键→行哈希」紧凑索引，源端不落表）
+                StreamingScan streaming = compareStreaming(
+                        streamingSource, streamingSink, sourceRequest, sinkRequest, comparedColumns, sampleBudget);
+                comparison = streaming.comparison();
+                truncated = streaming.truncated();
+            } else {
+                // 兼容路径：替身/桩只提供 scan()。与流式路径共用同一套计数语义（见 compare）
+                ReconcileRowSource.ScanResult sourceResult = sourceReader.scan(sourceRequest);
+                ReconcileRowSource.ScanResult sinkResult = sinkReader.scan(sinkRequest);
+                comparison = compare(sourceResult.rows(), sinkResult.rows(), keyColumns,
+                        comparedColumns, sampleBudget);
+                truncated = sourceResult.truncated() || sinkResult.truncated();
+            }
             repository.insertDiffs(comparison.diffs().stream()
                     .map(diff -> new ReconcileDiffRecord(
                             diff.id(), job.id(), diff.kind(), diff.keyValue(), diff.columnName(),
@@ -508,7 +522,7 @@ public class ReconcileService {
                     ReconcileShardStatus.SUCCEEDED,
                     comparison.sourceKeys(), comparison.sinkKeys(),
                     comparison.missingKeys(), comparison.extraKeys(), comparison.fieldDiffs(),
-                    sourceResult.truncated() || sinkResult.truncated(),
+                    truncated,
                     shard.attempts() + 1, shard.lastError(),
                     startedAt, Instant.now(), shard.createdAt());
         } catch (RuntimeException e) {
@@ -519,6 +533,49 @@ public class ReconcileService {
                     shard.attempts() + 1, safeMessage(e),
                     startedAt, Instant.now(), shard.createdAt());
         }
+    }
+
+    /**
+     * 流式比对一个分片（S2）。
+     *
+     * <p>顺序刻意是「先目标端、后源端」：目标端要先建成索引，源端才能边读边判；
+     * 反过来就得把源端全部留住，省不了内存。两侧各用一条独立连接，互不影响。
+     *
+     * <p>样本明细：缺失行用源端当场的值；**多余行与字段差异**的目标端值在收尾后
+     * 再扫一次目标端补齐——只有真的存在差异时才付这次扫描的代价，
+     * 全表一致（最常见）不会多扫一遍。
+     */
+    private StreamingScan compareStreaming(
+            StreamingReconcileRowSource source,
+            StreamingReconcileRowSource sink,
+            ReconcileRowSource.ScanRequest sourceRequest,
+            ReconcileRowSource.ScanRequest sinkRequest,
+            List<String> comparedColumns,
+            int sampleBudget) {
+        StreamingComparison engine = new StreamingComparison(comparedColumns, sampleBudget);
+        boolean sinkTruncated = sink.scanInto(sinkRequest, row -> {
+            engine.sinkRow(row);
+            return true;
+        });
+        boolean sourceTruncated = source.scanInto(sourceRequest, row -> {
+            engine.sourceRow(row);
+            return true;
+        });
+        StreamingComparison.Outcome outcome = engine.finish();
+        if (outcome.sourceDuplicates() > 0 || outcome.sinkDuplicates() > 0) {
+            // 键列不是唯一列时会走到这里：计数按「键集合」算，重复出现只算一次
+            log.warn("核对样本存在重复键（源端 {} 次 / 目标端 {} 次），键列可能不是唯一列",
+                    outcome.sourceDuplicates(), outcome.sinkDuplicates());
+        }
+        if (engine.needsSinkDetail()) {
+            sink.scanInto(sinkRequest, row -> !engine.sinkDetailRow(row));
+            engine.markSinkDetailDone();
+        }
+        return new StreamingScan(engine.toComparison(Instant.now()), sourceTruncated || sinkTruncated);
+    }
+
+    /** 流式比对结果：比对结论 + 是否截断。 */
+    private record StreamingScan(Comparison comparison, boolean truncated) {
     }
 
     /**
@@ -871,12 +928,22 @@ public class ReconcileService {
         return map;
     }
 
-    private static String valueAt(ReconcileRowSource.ScannedRow row, int index) {
-        return index >= row.values().size() ? null : row.values().get(index);
+    static String valueAt(ReconcileRowSource.ScannedRow row, int index) {
+        return valueAt(row.values(), index);
     }
 
-    private static String valuesText(ReconcileRowSource.ScannedRow row) {
-        return String.join(", ", row.values().stream().map(value -> value == null ? "<null>" : value).toList());
+    /** 逐列取值（越界视为 null：两侧列数不一致时不编造值）。 */
+    static String valueAt(List<String> values, int index) {
+        return index >= values.size() ? null : values.get(index);
+    }
+
+    static String valuesText(ReconcileRowSource.ScannedRow row) {
+        return valuesText(row.values());
+    }
+
+    /** 行值的可读文本（样本展示用）：{@code v1, v2}，NULL 显示为 {@code <null>}。 */
+    static String valuesText(List<String> values) {
+        return String.join(", ", values.stream().map(value -> value == null ? "<null>" : value).toList());
     }
 
     // ------------------------------------------------------------------ 查询

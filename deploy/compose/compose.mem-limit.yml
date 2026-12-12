@@ -1,0 +1,16 @@
+# S2 内存专项：给平台容器设内存上限的 override（只在隔离测试环境按需使用）
+#
+# 为什么要单独一个文件：`mem_limit: ${VAR:-}` 在空值时 compose 直接报
+# "invalid size"，所以不能写进基础 compose 当"可选开关"。
+#
+# 用法：
+#   DATAARK_LOOP_SERVER_MEM_LIMIT=2g \
+#   docker compose --env-file .loop/compose.env -f deploy/compose/compose.loop.yml \
+#     -f deploy/compose/compose.mem-limit.yml up -d
+#
+# 作用：设了 cgroup 上限后，JVM 的 `-XX:MaxRAMPercentage=70` 会按**上限**而不是整机内存
+# 计算堆（本机 15.48 GiB ⇒ 堆可到 ~10.8 GiB；设 2g ⇒ 堆约 1.4 GiB），
+# 这才是"容量准入/资源保护"的正确落点，而不是靠调大堆内存。
+services:
+  dataark-server:
+    mem_limit: ${DATAARK_LOOP_SERVER_MEM_LIMIT:-2g}
