@@ -236,8 +236,12 @@ class PartialColumnSubmitGuardTest {
     }
 
     @Test
-    @DisplayName("部分列更新默认拒绝：它会让源端 DELETE 静默失效（2026-12-11 真机实测）")
-    void partialColumnUpdateRejectedWithoutDeleteAcknowledgement() throws Exception {
+    @DisplayName("部分列更新不再默认拒绝（2026-12-13 按授权解除：9 项条件全部真机通过）")
+    void partialColumnUpdateAllowedWithoutDeleteAcknowledgement() throws Exception {
+        // 历史：2026-12-11 发现 partial_columns 下 DELETE 静默失效，平台加了"必须显式确认"的硬护栏；
+        // 2026-12-12 修复（__DORIS_DELETE_SIGN__ 进列白名单）；2026-12-13 回归矩阵 12/12 +
+        // 专项 2/2 之后按授权原文 §五解除默认拒绝。
+        // 仍未验证的组合继续拒绝，但"部分列更新 + 删除"本身已是**已验证能力**，不该再挡。
         Map<String, Object> payload = payloadWithoutDeleteAck("delete-guard-" + UUID.randomUUID());
 
         MvcResult result = mockMvc.perform(post("/api/v1/tasks")
@@ -246,11 +250,9 @@ class PartialColumnSubmitGuardTest {
                 .andReturn();
         String body = result.getResponse().getContentAsString();
 
-        assertThat(result.getResponse().getStatus()).as(body).isEqualTo(400);
-        assertThat(body)
-                .as("必须说清后果（删除永久丢失）并给出两条出路，而不是只说'不允许'")
-                .contains("尚未默认放开")
-                .contains("partialColumnDeleteAccepted");
+        assertThat(result.getResponse().getStatus())
+                .as("部分列更新 + 删除已是已验证能力，不应再被 400 挡住：%s", body)
+                .isEqualTo(201);
     }
 
     @Test

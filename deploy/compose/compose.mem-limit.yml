@@ -1,16 +1,32 @@
-# S2 内存专项：给平台容器设内存上限的 override（只在隔离测试环境按需使用）
+# S2/GL10 资源保护 override：给 loop 栈的关键组件设 cgroup 内存上限
 #
 # 为什么要单独一个文件：`mem_limit: ${VAR:-}` 在空值时 compose 直接报
 # "invalid size"，所以不能写进基础 compose 当"可选开关"。
 #
-# 用法：
-#   DATAARK_LOOP_SERVER_MEM_LIMIT=2g \
+# 背景（2026-12-13 实测两次）：本机 WSL2 默认最多拿宿主内存的 50%（约 16 GiB），
+# 而基础 compose 里 `taskmanager.memory.process.size` 默认 8192m × 2 个 TM = 16 GiB，
+# 再叠加 Doris BE、MySQL 与平台进程 ⇒ **Docker 引擎整体崩溃**（不是容器 OOM，
+# 是 WSL 虚拟机被压垮，宿主侧 `docker` 直接连不上 npipe）。
+# 同一次事故里核对作业正在跑，因此这条与 GL10 直接相关，不只是 S2 的事。
+#
+# 用法（隔离测试环境）：
+#   DATAARK_LOOP_SERVER_MEM_LIMIT=3g DATAARK_LOOP_BE_MEM_LIMIT=4g \
 #   docker compose --env-file .loop/compose.env -f deploy/compose/compose.loop.yml \
 #     -f deploy/compose/compose.mem-limit.yml up -d
 #
-# 作用：设了 cgroup 上限后，JVM 的 `-XX:MaxRAMPercentage=70` 会按**上限**而不是整机内存
-# 计算堆（本机 15.48 GiB ⇒ 堆可到 ~10.8 GiB；设 2g ⇒ 堆约 1.4 GiB），
-# 这才是"容量准入/资源保护"的正确落点，而不是靠调大堆内存。
+# 取值依据（实测峰值）：平台核对 2 并发 × 50 万键 ≈ 1.8 GiB、Doris BE 千万级补数 ≈ 2.9 GiB、
+# 千万级核对 ≈ 2.2 GiB。留 30%~50% 余量后：平台 3g、BE 4g 足够，且总和仍远小于 WSL VM。
 services:
   dataark-server:
-    mem_limit: ${DATAARK_LOOP_SERVER_MEM_LIMIT:-2g}
+    # 平台容器上限；JVM 的 -XX:MaxRAMPercentage=70 会按**这个上限**算堆（而不是整机）
+    mem_limit: ${DATAARK_LOOP_SERVER_MEM_LIMIT:-3g}
+
+  doris-be:
+    # Doris BE 是千万级核对/补数里最容易吃内存的组件（MemTracker/查询/Compaction 都在这里）
+    mem_limit: ${DATAARK_LOOP_BE_MEM_LIMIT:-4g}
+
+  doris-fe:
+    mem_limit: ${DATAARK_LOOP_FE_MEM_LIMIT:-2g}
+
+  flink-jm:
+    mem_limit: ${DATAARK_LOOP_JM_MEM_LIMIT:-2g}

@@ -1,0 +1,42 @@
+{
+  "startedAt": "2026-12-12T23:19:17",
+  "table": "scale_src",
+  "sinkTable": "scale_dst",
+  "sourceRows": 9975000,
+  "keyRange": [
+    1,
+    9999999
+  ],
+  "config": {
+    "shards": 20,
+    "chunk": 500000,
+    "batch": 20000
+  },
+  "dorisBefore": {
+    "exec_mem_limit": "2147483648",
+    "beMemLimitMiB": 2112.1
+  },
+  "backfill": {
+    "job": "bf_231e4c5099504a86",
+    "status": "SUCCEEDED",
+    "seconds": 75.2,
+    "rowsRead": 9975000,
+    "rowsLoaded": 9975000,
+    "shards": 20,
+    "failedShards": 0,
+    "rowsPerSec": 132646,
+    "message": "全部成功：20 片",
+    "failedDetail": []
+  },
+  "targetRows": 9975000,
+  "sourceAgg": "4985200000\t1\t9999999",
+  "targetAgg": "4985200000\t1\t9999999",
+  "resources": {
+    "bePeakMiB": 2919.6,
+    "platformPeakMiB": 1283.0,
+    "samples": 26
+  },
+  "ok": true,
+  "pass": 2,
+  "fail": 0
+}

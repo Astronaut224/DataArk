@@ -621,18 +621,16 @@ public class TaskService {
             // 全列直通时"部分列更新"没有意义：写的就是全部列
             problems.add("没有字段映射（全列直通）时不需要开启部分列更新");
         }
-        if (partialColumnUpdate && !Boolean.TRUE.equals(request.partialColumnDeleteAccepted())) {
-            // 2026-12-11 真机实测（两种配置都验过）：只要 partial_columns=true，
-            // 源端 DELETE 就**不会**传播到 Doris——源已删、目标还在，且无任何报错。
-            // 全列任务同样如此，所以这不是"少映射列"的问题，而是通道本身不支持删除。
-            // 2026-12-12 更正：删除**已经能传播**（12 项回归矩阵 + 参考/自建场景全通过，
-            // 机制是把 __DORIS_DELETE_SIGN__ 加进 columns 白名单）。但这条护栏仍保留：
-            // 解除护栏属于"数据安全红线"变更，要由发布负责人确认，不能在实现层悄悄放开。
-            problems.add("部分列更新（partial_columns）与 DELETE 的组合尚未默认放开："
-                    + "删除已实测可传播（2026-12-12 12 项回归矩阵通过），但平台仍要求显式确认——"
-                    + "因为同一张目标表可能被其它任务写入，删除是**行级**语义，"
-                    + "会连带删掉别处维护的列。请确认该表的数据归属与删除影响后传 "
-                    + "partialColumnDeleteAccepted=true；若不确定，请改为全列同步或拆分任务");
+        if (partialColumnUpdate) {
+            // 2026-12-11 首次发现：partial_columns=true 时源端 DELETE 不传播（静默错误）。
+            // 2026-12-12 定位修复：把 __DORIS_DELETE_SIGN__ 加进 Stream Load 的 columns 白名单
+            // + 下发 sink.ignore.update-before=false。
+            // 2026-12-13 按授权原文 §五 **解除默认拒绝**：9 项条件全部真实通过
+            // （回归矩阵 12/12 + 专项 2/2，见 ETL-G-GATE §GL5），因此不再要求
+            // partialColumnDeleteAccepted=true —— 但仍必须让用户知道一条真实约束：
+            // **删除是行级语义**，同一目标表被多个任务写入时，任一任务删键会带走整行。
+            // 这条不阻塞保存（已验证的能力不该被"未验证"的旧护栏挡住），只做提示与日志留痕。
+            log.info("启用部分列更新且允许删除传播（已验证能力）：task={}，行级删除语义需告知使用者", name);
         }
         if (partialColumnUpdate && routes.size() > 1) {
             // Stream Load 的 columns 头是作业级单值，多表各有不同列时无法表达
