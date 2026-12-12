@@ -184,6 +184,7 @@ bash tests/ci/check-spring-constructors.sh
 PYTHONUTF8=1 python3 tests/etl-s1-cluster/e2e.py         # 生命周期 15/15（需 loop 栈带 DEDICATED_ENABLED=true）
 PYTHONUTF8=1 python3 tests/etl-s1-cluster/capacity.py    # 容量并发 9/9（需 max-clusters=2）
 PYTHONUTF8=1 python3 tests/etl-s1-cluster/savepoint-restore.py  # 跨集群保存点恢复 18/18 + 3 轮生命周期
+PYTHONUTF8=1 python3 tests/etl-s1-cluster/checkpoint.py --wait 30    # 定期 checkpoint 6/6（专属集群）
 PYTHONUTF8=1 python3 tests/etl-g-gate/gl5-shared-legacy.py      # GL5 专项 A/B（存量任务 + 共享表）
 ```
 

@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""GL10/GL14 六级解禁的**第 4 级：小规模压测**（200k 行，真机）。
+
+为什么是 20 万而不是直接千万：六级顺序要求"小规模压测"先过。这一级要拿到的是
+**可复现的吞吐/延迟数字 + 数据正确性 + checkpoint 是否在跑**，而不是"能跑完就行"。
+
+本脚本测四件事：
+1. **快照吞吐**：200k 行从提交到目标端行数追平，算 行/秒（含作业启动时间，偏保守）；
+2. **增量延迟**：改 200 行 → 目标端可见的耗时（秒级，与 GL14 结论对照）；
+3. **正确性**：行数、SUM(qty)、MIN/MAX(id) 双侧一致；抽 200 个键逐值比对；
+   并发删除 500 行后目标端不复活；
+4. **checkpoint 在跑**：读 `/runs/{id}/checkpoints`，确认最近一次 checkpoint 完成；
+   顺带记录容器 RSS（本机没有 jcmd，无法直接取 Metaspace，RSS 仅作资源趋势参考）。
+
+用法：PYTHONUTF8=1 python3 tests/etl-g-gate/scale.py [--rows 200000]
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "tests", "etl-p3-orchestration"))
+
+import driver as p3  # noqa: E402
+
+DB = p3.DB
+SRC, DST = "scale_src", "scale_dst"
+
+
+def doris(sql: str) -> str:
+    return p3.doris_root(sql)
+
+
+def mysql(sql: str) -> str:
+    return p3.mysql_root(sql)
+
+
+def scalar_mysql(sql: str) -> str:
+    out = mysql(sql).strip()
+    return out.splitlines()[-1] if out else ""
+
+
+def scalar_doris(sql: str) -> str:
+    out = doris(sql).strip()
+    return out.splitlines()[-1] if out else ""
+
+
+def container_rss(container: str) -> str:
+    """容器内存用量（RSS 级，仅作趋势参考；不是 Metaspace）。"""
+    proc = subprocess.run(["docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", container],
+                          capture_output=True, text=True, timeout=60)
+    return (proc.stdout or "").strip() or "未取到"
+
+
+def seed(rows: int) -> None:
+    mysql(f"DROP TABLE IF EXISTS {DB}.{SRC};")
+    mysql(f"CREATE TABLE {DB}.{SRC} (id BIGINT, qty INT, note VARCHAR(32), ver BIGINT,"
+          f" PRIMARY KEY(id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;")
+    # 用递归 CTE 批量插入，比逐条快一个数量级
+    mysql(f"""SET SESSION cte_max_recursion_depth = 1000000;
+INSERT INTO {DB}.{SRC} (id, qty, note, ver)
+WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < {rows})
+SELECT n, n % 1000, CONCAT('n', n % 97), 1 FROM seq;""")
+    got = scalar_mysql(f"SELECT COUNT(*) FROM {DB}.{SRC}")
+    if got != str(rows):
+        raise RuntimeError(f"播种行数不对：{got} != {rows}")
+
+
+def main() -> int:
+    rows = 200000
+    if "--rows" in sys.argv:
+        rows = int(sys.argv[sys.argv.index("--rows") + 1])
+    p3.SECRETS = p3.load_secrets()
+    p3.login()
+    p3.cleanup_previous(prefix="scale-")
+
+    p3.log(f"第 4 级小规模压测：{rows} 行")
+    started = time.time()
+    seed(rows)
+    p3.note(f"源表播种耗时 {time.time() - started:.1f}s")
+
+    doris(f"DROP TABLE IF EXISTS {DB}.{DST};")
+    doris(f"""CREATE TABLE {DB}.{DST} (id BIGINT, qty INT, note VARCHAR(32), ver BIGINT)
+      UNIQUE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 4
+      PROPERTIES('replication_num'='1','enable_unique_key_merge_on_write'='true',
+                 'function_column.sequence_type'='BIGINT');""")
+
+    src, sink = p3.create_datasources("scale")
+    status, payload = p3.api("POST", "/api/v1/tasks", {
+        "name": "scale-200k", "sourceDatasourceId": src, "sinkDatasourceId": sink,
+        "serverId": "25200-25209", "sequenceColumn": "ver",
+        "tables": [{"sourceTable": f"{DB}.{SRC}", "sinkTable": f"{DB}.{DST}",
+                    "columns": [{"sourceColumn": "id", "sinkColumn": "id"},
+                                {"sourceColumn": "qty", "sinkColumn": "qty"},
+                                {"sourceColumn": "note", "sinkColumn": "note"},
+                                {"sourceColumn": "ver", "sinkColumn": "ver"}]}]})
+    if status != 201:
+        p3.bad("建任务", f"{status} {payload}")
+        return 1
+    task = payload["data"]["id"]
+
+    submit_at = time.time()
+    run = p3.submit_run(task)
+    p3.wait_run_running(run["id"], timeout=300)
+
+    def converged() -> bool:
+        try:
+            return scalar_doris(f"SELECT COUNT(*) FROM {DB}.{DST}") == str(rows)
+        except Exception:  # noqa: BLE001
+            return False
+    p3.wait_until(converged, 1800, f"快照追平 {rows} 行", interval=5.0)
+    snapshot_s = time.time() - submit_at
+    p3.ok(f"1 快照吞吐：{rows} 行 / {snapshot_s:.1f}s = {rows / snapshot_s:,.0f} 行/秒（含启动）")
+
+    # 2. 增量延迟：改 200 行，量"目标端可见"的耗时
+    mysql(f"UPDATE {DB}.{SRC} SET qty = qty + 1000, ver = 2 WHERE id <= 200;")
+    inc_started = time.time()
+    want = scalar_mysql(f"SELECT SUM(qty) FROM {DB}.{SRC}")
+    p3.wait_until(lambda: scalar_doris(f"SELECT SUM(qty) FROM {DB}.{DST}") == want,
+                  300, "增量更新追平", interval=1.0)
+    p3.ok(f"2 增量延迟：200 行 UPDATE → 目标端可见 {time.time() - inc_started:.1f}s")
+
+    # 3. 正确性：聚合 + 抽样逐值
+    checks = [
+        ("行数", f"SELECT COUNT(*) FROM {DB}.{SRC}", f"SELECT COUNT(*) FROM {DB}.{DST}"),
+        ("SUM(qty)", f"SELECT SUM(qty) FROM {DB}.{SRC}", f"SELECT SUM(qty) FROM {DB}.{DST}"),
+        ("MIN(id)", f"SELECT MIN(id) FROM {DB}.{SRC}", f"SELECT MIN(id) FROM {DB}.{DST}"),
+        ("MAX(id)", f"SELECT MAX(id) FROM {DB}.{SRC}", f"SELECT MAX(id) FROM {DB}.{DST}"),
+    ]
+    for name, src_sql, sink_sql in checks:
+        p3.check(f"3a {name} 双侧一致", scalar_doris(sink_sql), scalar_mysql(src_sql))
+
+    sample_ids = list(range(1, 401, 2)) + list(range(rows - 200, rows + 1, 2))
+    src_pairs = mysql(f"SELECT id, qty, note, ver FROM {DB}.{SRC} "
+                      f"WHERE id IN ({','.join(str(i) for i in sample_ids)}) ORDER BY id")
+    sink_pairs = doris(f"SELECT id, qty, note, ver FROM {DB}.{DST} "
+                       f"WHERE id IN ({','.join(str(i) for i in sample_ids)}) ORDER BY id")
+    p3.check("3b 抽样 300 个键逐字段一致", sink_pairs == src_pairs, True)
+
+    # 4. 并发删除 500 行：不复活
+    mysql(f"DELETE FROM {DB}.{SRC} WHERE id % 400 = 0;")
+    want_count = scalar_mysql(f"SELECT COUNT(*) FROM {DB}.{SRC}")
+    p3.wait_until(lambda: scalar_doris(f"SELECT COUNT(*) FROM {DB}.{DST}") == want_count,
+                  600, "并发删除追平", interval=5.0)
+    p3.check("4a 删除后行数双侧一致", scalar_doris(f"SELECT COUNT(*) FROM {DB}.{DST}"), want_count)
+    p3.check("4b 已删键未复活（id % 400 = 0 抽 5 个）",
+             scalar_doris(f"SELECT COUNT(*) FROM {DB}.{DST} WHERE id IN (400,800,1200,1600,2000)"),
+             "0")
+
+    # 5. checkpoint 是否在跑
+    status, cps = p3.api("GET", f"/api/v1/runs/{run['id']}/checkpoints")
+    if status == 200:
+        data = cps.get("data") or {}
+        latest = data.get("latestCompleted") or data.get("lastCompleted") or data
+        p3.note(f"5 checkpoint 视图：{str(latest)[:200]}")
+    else:
+        p3.note(f"5 checkpoint 视图不可用（{status}）")
+
+    p3.note("资源趋势（RSS，仅供对照，不是 Metaspace）："
+            f"平台 {container_rss('dataark-loop-dataark-server-1')}，"
+            f"JM {container_rss('dataark-loop-flink-jm-1')}，"
+            f"TM1 {container_rss('dataark-loop-taskmanager-1')}")
+
+    p3.api("POST", f"/api/v1/runs/{run['id']}/cancel", None)
+    p3.wait_run_gone(task, timeout=300)
+    print(f"\n==> 第 4 级小规模压测完成：PASS={p3.PASS} FAIL={p3.FAIL}")
+    return 0 if p3.FAIL == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

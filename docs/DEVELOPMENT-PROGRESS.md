@@ -3537,3 +3537,34 @@ vue-tsc 0 错、vite build 通过；前端全量 318 例里 317 通过，唯一�
 
 **GL5 护栏状态**：技术前提全部满足，剩余未覆盖项仅"删除落在初始快照窗口"。
 默认拒绝保持不变——解除数据安全护栏属需用户确认的变更，不在实现层静默放开。
+
+### 2026-12-12（第四轮）Checkpoint 从"未配置"到"实测在跑" + 200k 小规模压测
+
+**核查发现一个此前没人注意的缺口**：平台生成的 pipeline **从未配置 checkpoint 间隔**，
+`/jobs/:id/checkpoints/config` 长期是 `interval=Long.MAX_VALUE`（=不检查点）。
+也就是说 GL2/GL3 的故障一致性靠的是 binlog 回放，**"Checkpoint 持久化"其实不成立**。
+
+**三次实测定位真开关**（只认 `/jobs/:id/checkpoints/config` 的生效值）：
+
+| 尝试 | 生效值 | 结论 |
+|---|---|---|
+| 集群 `flink-conf.yaml` 写 `execution.checkpointing.interval` | `MAX_VALUE` | 无效（CDC 作业内自己设成 MAX_VALUE） |
+| pipeline YAML 写 `pipeline.execution.checkpointing.interval: 10s` | `MAX_VALUE` | 无效（键不被采纳） |
+| 作业级 `-Dexecution.checkpointing.interval=10s` | `interval=10000, mode=exactly_once` | **有效** |
+
+实现：`CliCdcEngineClient.forCluster()` 给专属集群加 `-D...interval=30s` + `EXACTLY_ONCE`；
+**共享集群不动**（既有生产路径，零回归；需要时由部署方在 `CLIENT_OPTIONS` 显式开）。
+验收 6/6：生效配置 30s、`status=HEALTHY completed=3`、checkpoint 落盘、期间数据仍同步。
+回归：开启 checkpoint 后重跑跨集群保存点/删除用例 **18/18 仍全绿**（提交节奏变化没破坏删除语义）。
+
+**第 4 级小规模压测**（`tests/etl-g-gate/scale.py`，200k 行，9/9 PASS）：
+
+- 快照吞吐：200 000 行 / 41.3s ≈ **4 846 行/秒**（含作业启动，偏保守）；
+- 增量延迟：200 行 UPDATE → 目标端可见 **9.7s**；
+- 正确性：行数 / SUM(qty) / MIN/MAX(id) 双侧一致，抽样 300 键逐字段一致；
+- 并发删除 500 行后行数双侧一致、已删键不复活；
+- 资源（RSS 参考）：平台 302 MiB、JM 1.04 GiB、TM 1.01 GiB。
+  注：**不是 Metaspace** —— 平台镜像无 `jcmd`，无法在本形态复测 Metaspace。
+
+**GL10/GL14 仍不能说通过**：第 4 级只是起点，门禁还要求多任务并发(≥3)、
+千万级、24h 长稳、大规模，这些本机资源不足，缺口已如实记录。

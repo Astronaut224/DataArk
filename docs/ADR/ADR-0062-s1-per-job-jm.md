@@ -100,7 +100,7 @@
 | CPU/内存/Slot/实例数量准入 | `DedicatedClusterService.admit()`：套数上限 + 内存预算（按**配置值**，不按 RSS）+ 端口段 | 单测（拒绝文案含现有/上限数字） |
 | 启动/提交/异常退出处理 | 创建失败 → FAILED + 日志保留 + 回收半起进程；提交失败 → 回收集群 | 单测 |
 | 孤儿实例与残留清理 | 启动收敛扫描目录 + 按命令行匹配杀残留；过期日志按天数清理 | 单测 + 真机（孤儿目录清理） |
-| Checkpoint / Savepoint | 每实例独立 checkpoint 目录；savepoint 用全局目录（跨集群恢复前提） | **已真机验证**：停服→保存点落盘→新集群恢复→停服期间变更被回放追平→删除仍生效（18/18） |
+| Checkpoint / Savepoint | 每实例独立 checkpoint 目录；**定期 checkpoint 由作业级 `-D` 开启（30s / exactly_once）**；savepoint 用全局目录 | **均已真机验证**：checkpoint `HEALTHY completed=3` 且落盘（6/6）；savepoint 停服→新集群恢复→变更追平→删除仍生效（18/18） |
 | 销毁前保留诊断信息 | 销毁时日志归档到 `logs/<clusterId>`，checkpoint 不删 | 单测 |
 | 容量不足的拒绝 | 明确 409 + 数字与调参项；**不排队**（独立资源等不出来） | 单测 |
 | 执行模式配置与资源监控界面 | **已做**：任务编辑弹窗「执行模式」；引擎设置页「专属集群」卡片（容量/实例/进程/强制销毁） | 组件测试（engine-settings +3、task-execution-mode +2），vue-tsc/vite build 通过 |

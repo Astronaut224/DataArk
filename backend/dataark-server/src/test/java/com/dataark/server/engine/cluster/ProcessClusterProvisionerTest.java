@@ -53,6 +53,15 @@ class ProcessClusterProvisionerTest {
     }
 
     @Test
+    @DisplayName("conf 里不写 checkpoint 间隔（实测对 CDC 作业无效，真实开关是作业级 -D）")
+    void confDoesNotFakeCheckpointInterval() {
+        String yaml = provisioner.confYaml(spec("file:///tmp/savepoints"));
+        assertThat(yaml).doesNotContain("execution.checkpointing.interval");
+        // 但 checkpoint 目录必须写在 conf 里（作业级 -D 只负责间隔）
+        assertThat(yaml).contains("state.checkpoints.dir: file://");
+    }
+
+    @Test
     @DisplayName("必须带重启策略：缺了 TM 挂一次作业就永久失败")
     void confAlwaysHasRestartStrategy() {
         String yaml = provisioner.confYaml(spec("file:///tmp/savepoints"));

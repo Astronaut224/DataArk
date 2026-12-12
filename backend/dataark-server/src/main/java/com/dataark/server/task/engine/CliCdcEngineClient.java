@@ -78,10 +78,21 @@ public class CliCdcEngineClient implements CdcEngineClient {
         if (host != null && host.contains(":")) {
             host = host.substring(0, host.lastIndexOf(':'));
         }
+        // 定期 checkpoint 只能在这里开，**写在集群 flink-conf 里对 CDC 作业无效**：
+        // 2026-12-12 实测，CDC 3.x 会给作业设置 interval=Long.MAX_VALUE（等于不检查点），
+        // 且 pipeline YAML 里写 `pipeline.execution.checkpointing.interval` 也不被采纳
+        // （生效配置仍是 MAX_VALUE）。真正生效的是作业级 `-D`：
+        // 同样参数经 `-D` 传入后，/jobs/:id/checkpoints/config 变成
+        // {"mode":"exactly_once","interval":10000}（已验证）。
+        //
+        // 只对**专属集群**加：共享集群是既有生产路径，行为保持不变（零回归），
+        // 需要时由部署方在 DATAARK_ENGINE_CLIENT_OPTIONS 里显式开启。
         java.util.List<String> overrides = java.util.List.of(
                 "-Drest.address=" + host,
                 "-Drest.port=" + endpoint.restPort(),
-                "-Djobmanager.rpc.address=" + host);
+                "-Djobmanager.rpc.address=" + host,
+                "-Dexecution.checkpointing.interval=30s",
+                "-Dexecution.checkpointing.mode=EXACTLY_ONCE");
         return new CliCdcEngineClient(properties, endpoint.restUrl(), overrides);
     }
 

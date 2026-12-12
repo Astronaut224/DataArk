@@ -503,6 +503,39 @@ e2e 真的跑到了「补数」阶段，但**补数写 0 行**（目标 0 / 源 
 现在容量/配置类拒绝直接以 **409** 返回（运行记录仍保留供审计），
 这正是决策要求的"容量准入必须在并发情况下有效，不能仅依靠前端检查"。
 
+#### S1 定期 Checkpoint：从"根本没有"到"实测在跑"（2026-12-12，6/6 PASS）
+
+**先说发现**：核查时发现平台生成 pipeline **从未配置 checkpoint 间隔**，
+`/jobs/:id/checkpoints/config` 长期是 `{"mode":"at_least_once","interval":9223372036854775807}`
+——也就是"不检查点"。此前 GL2/GL3 的故障一致性是靠 binlog 回放，不是靠 checkpoint。
+"Checkpoint 持久化"因此**不成立**，必须先修再谈验证。
+
+**三次实测定位真开关**（每次都以 `/jobs/:id/checkpoints/config` 的生效值为准，不看文档）：
+
+| 尝试 | 生效结果 | 结论 |
+|---|---|---|
+| 写进专属集群 `flink-conf.yaml` 的 `execution.checkpointing.interval` | `interval=Long.MAX_VALUE` | **无效**：CDC 3.x 在作业里自己把间隔设成 MAX_VALUE，覆盖集群配置 |
+| 写进 pipeline YAML 的 `pipeline.execution.checkpointing.interval: 10s` | 仍 `Long.MAX_VALUE` | **无效**：该键不被采纳（YAML 能解析，但配置没落到作业上） |
+| 作业级 `-Dexecution.checkpointing.interval=10s`（与平台同一条 CLI 路径） | `{"mode":"exactly_once","interval":10000}` | **有效** |
+
+**实现**：`CliCdcEngineClient.forCluster()` 在专属集群的 `-D` 覆盖里追加
+`-Dexecution.checkpointing.interval=30s` 与 `-Dexecution.checkpointing.mode=EXACTLY_ONCE`。
+**只对专属集群生效**：共享集群是既有生产路径，本轮不动它（零回归）；
+需要用共享集群的项目可以在 `DATAARK_ENGINE_CLIENT_OPTIONS` 里显式加同样的键。
+
+**验收**（`tests/etl-s1-cluster/checkpoint.py`，走平台提交路径）：
+
+| 断言 | 实测 |
+|---|---|
+| conf 里有 checkpoint 目录、且**不**写 interval（单一真相） | PASS |
+| 作业生效配置为 30s / exactly_once | PASS（`interval=30000`） |
+| 平台侧看到已完成 checkpoint | PASS（`status=HEALTHY completed=3`） |
+| checkpoint 落盘 | PASS（目录下有 `chk-*`） |
+| checkpoint 运行期间数据仍同步、作业仍 RUNNING | PASS |
+
+**回归**：checkpoint 会改变 sink 的提交节奏（Doris batch sink 在 checkpoint 时提交），
+因此重跑了跨集群保存点/删除用例确认删除语义未被破坏（见下一节 18/18）。
+
 #### S1 Savepoint 跨集群恢复 + 生命周期数字（2026-12-12，18/18 PASS）
 
 `tests/etl-s1-cluster/savepoint-restore.py`：
