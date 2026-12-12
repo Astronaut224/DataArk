@@ -103,7 +103,10 @@ def main() -> int:
     p3.login()
     p3.cleanup_previous(prefix="scale-")
 
-    p3.log(f"第 4 级小规模压测：{rows} 行")
+    # 分级别记录：200k=第 4 级小规模；≥1M=第 5 级（千万级）；任务名也带上规模，
+    # 否则跑完在任务列表里全是 "scale-200k"，事后无法确认证据对应哪一次。
+    level = "第 5 级（千万级）" if rows >= 1000000 else "第 4 级（小规模）"
+    p3.log(f"{level}压测：{rows} 行")
     started = time.time()
     seed(rows)
     p3.note(f"源表播种耗时 {time.time() - started:.1f}s")
@@ -118,7 +121,7 @@ def main() -> int:
 
     src, sink = p3.create_datasources("scale")
     status, payload = p3.api("POST", "/api/v1/tasks", {
-        "name": "scale-200k", "sourceDatasourceId": src, "sinkDatasourceId": sink,
+        f"name": f"scale-{rows // 1000}k", "sourceDatasourceId": src, "sinkDatasourceId": sink,
         "serverId": "25200-25209", "sequenceColumn": "ver",
         # 并行度可被环境变量覆盖：用来做"是并行度还是行数导致增量停摆"的单变量对照
         "parallelism": int(os.environ.get("PARALLELISM", 2 if rows >= 1000000 else 1)),
