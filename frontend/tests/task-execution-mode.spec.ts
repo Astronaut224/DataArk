@@ -172,9 +172,10 @@ describe('任务执行模式（S1 方案 A）', () => {
     }
     wrapper.unmount()
   })
-  it('并行度 > 1 时给出警示（实测会让增量同步失效），改回 1 后消失', async () => {
-    // 背景：2026-12-12 实测并行度 > 1 时快照能写入、但之后增量一条都不同步（静默丢数据），
-    // 服务端会拒绝保存。界面必须**提前**把后果说清楚，而不是让人在保存时撞 400 才莫名其妙。
+  it('并行度 > 1 时提示代价（多一个 checkpoint 周期），改回 1 后消失', async () => {
+    // 背景：2026-12-12 实测并行度 > 1 时增量断供（静默丢数据），当时界面警示"只能为 1"。
+    // 2026-12-13 根因修复（缺作业级 checkpoint）并按 1/2/3/4 真机验证后解除到 4，
+    // 因此文案从"会被拒绝"改为"多一个 checkpoint 周期的代价"，避免用户以为功能没放开。
     const wrapper = await mountDialog(null)
 
     expect(wrapper.find('[data-test="parallelism-warning"]').exists()).toBe(false)
@@ -185,7 +186,8 @@ describe('任务执行模式（S1 方案 A）', () => {
     await flushPromises()
 
     const warning = wrapper.get('[data-test="parallelism-warning"]')
-    expect(warning.text()).toContain('并行度暂时只能为 1')
+    expect(warning.text()).toContain('1~4')
+    expect(warning.text()).toContain('checkpoint')
 
     await numbers[0].setValue('1')
     await flushPromises()
