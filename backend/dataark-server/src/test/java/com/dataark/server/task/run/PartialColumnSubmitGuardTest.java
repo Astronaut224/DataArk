@@ -109,7 +109,7 @@ class PartialColumnSubmitGuardTest {
         payload.put("tables", List.of(table));
         if (partialColumnUpdate) {
             payload.put("partialColumnUpdate", true);
-            // 部分列更新本身不支持 DELETE（2026-12-11 实测）：这些用例验证的是"能不能提交"，
+            // 部分列 + DELETE 已实测可传播（2026-12-12），但护栏仍在：这些用例验证的是"能不能提交"，
             // 因此显式接受该风险；护栏本身由 PartialColumnDeleteGuardTest 覆盖
             payload.put("partialColumnDeleteAccepted", true);
         }
@@ -189,7 +189,7 @@ class PartialColumnSubmitGuardTest {
         payload.put("sourceDatasourceId", sourceId);
         payload.put("sinkDatasourceId", sinkId);
         payload.put("partialColumnUpdate", true);
-            // 部分列更新本身不支持 DELETE（2026-12-11 实测）：这些用例验证的是"能不能提交"，
+            // 部分列 + DELETE 已实测可传播（2026-12-12 矩阵）；护栏仍在，这些用例验证的是"能不能提交"，
             // 因此显式接受该风险；护栏本身由 PartialColumnDeleteGuardTest 覆盖
             payload.put("partialColumnDeleteAccepted", true);
         payload.put("sharedTableWriteAcknowledged", true);
@@ -249,7 +249,7 @@ class PartialColumnSubmitGuardTest {
         assertThat(result.getResponse().getStatus()).as(body).isEqualTo(400);
         assertThat(body)
                 .as("必须说清后果（删除永久丢失）并给出两条出路，而不是只说'不允许'")
-                .contains("不支持 DELETE")
+                .contains("尚未默认放开")
                 .contains("partialColumnDeleteAccepted");
     }
 

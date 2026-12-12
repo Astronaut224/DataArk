@@ -608,10 +608,14 @@ public class TaskService {
             // 2026-12-11 真机实测（两种配置都验过）：只要 partial_columns=true，
             // 源端 DELETE 就**不会**传播到 Doris——源已删、目标还在，且无任何报错。
             // 全列任务同样如此，所以这不是"少映射列"的问题，而是通道本身不支持删除。
-            problems.add("部分列更新（partial_columns）不支持 DELETE：源端删除的行会永久留在目标端"
-                    + "且不会报错（2026-12-11 真机实测，全列与部分列任务都一样）。"
-                    + "若该表数据确实不会被删除，可传 partialColumnDeleteAccepted=true 明确接受该风险；"
-                    + "否则请关闭部分列更新，改为全列同步");
+            // 2026-12-12 更正：删除**已经能传播**（12 项回归矩阵 + 参考/自建场景全通过，
+            // 机制是把 __DORIS_DELETE_SIGN__ 加进 columns 白名单）。但这条护栏仍保留：
+            // 解除护栏属于"数据安全红线"变更，要由发布负责人确认，不能在实现层悄悄放开。
+            problems.add("部分列更新（partial_columns）与 DELETE 的组合尚未默认放开："
+                    + "删除已实测可传播（2026-12-12 12 项回归矩阵通过），但平台仍要求显式确认——"
+                    + "因为同一张目标表可能被其它任务写入，删除是**行级**语义，"
+                    + "会连带删掉别处维护的列。请确认该表的数据归属与删除影响后传 "
+                    + "partialColumnDeleteAccepted=true；若不确定，请改为全列同步或拆分任务");
         }
         if (partialColumnUpdate && routes.size() > 1) {
             // Stream Load 的 columns 头是作业级单值，多表各有不同列时无法表达

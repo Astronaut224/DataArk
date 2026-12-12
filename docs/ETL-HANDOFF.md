@@ -11,8 +11,8 @@
 ## 1. 一句话状态
 
 **P0–P5 功能已开发并用真机验收；G 门禁 10 通过 + 1 部分 + 2 未通过 + 2 不适用 ⇒ 仍不具备生产发布条件。**
-卡在两处：**GL5 剩余两项专项**（功能与 12 项矩阵已全通过，但"存量任务 update-before 回归"
-与"多任务共享目标表删除并发"未做，护栏按决策保留）与 **GL10/GL14 规模项**（需六级解禁）。
+卡在两处：**GL5 护栏的解除需要发布负责人确认**（技术前提已全部满足：参考 7/7、自建 8/8、
+矩阵 12/12、专项 A/B 全通过；仅"删除落在初始快照窗口"未覆盖）与 **GL10/GL14 规模项**（需六级解禁）。
 本轮**现场复现了 S1**：共享 JM 在 12+ 次提交后 Exited 239（`flink-jm` 容器日志尾部是类加载失败），
 与 ADR-0062 的结论一致——规模门禁不能建在共享 JM 上。
 S1：方案 A 已获授权并**进入产品化**——专属集群生命周期/容量准入/回收/重启识别已落地并真机验证中；
@@ -183,6 +183,8 @@ bash tests/ci/check-spring-constructors.sh
   -DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false
 PYTHONUTF8=1 python3 tests/etl-s1-cluster/e2e.py         # 生命周期 15/15（需 loop 栈带 DEDICATED_ENABLED=true）
 PYTHONUTF8=1 python3 tests/etl-s1-cluster/capacity.py    # 容量并发 9/9（需 max-clusters=2）
+PYTHONUTF8=1 python3 tests/etl-s1-cluster/savepoint-restore.py  # 跨集群保存点恢复 18/18 + 3 轮生命周期
+PYTHONUTF8=1 python3 tests/etl-g-gate/gl5-shared-legacy.py      # GL5 专项 A/B（存量任务 + 共享表）
 ```
 
 单测只跑指定类时必加：`-DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false`。
