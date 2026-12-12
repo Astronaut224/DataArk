@@ -670,7 +670,7 @@ e2e 真的跑到了「补数」阶段，但**补数写 0 行**（目标 0 / 源 
 
 `tests/etl-s1-cluster/soak.py`：3 个任务（并行度 1）持续写入，**每 5 分钟采样一次**，
 记录：一致性（行数 + 抽样逐值，带 90s 收敛窗口）、容器 RSS（平台/JM/TM）、作业状态、checkpoint 进度。
-采样落 `/tmp/soak/samples.jsonl`，`--report` 汇总；脚本支持**跨轮次续跑**（state.json 复用任务，不重建表）。
+采样落 `D:/tmp/soak/samples.jsonl`（Windows 上 Python 的 `/tmp` 解析到当前盘符根），`--report` 汇总；脚本支持**跨轮次续跑**（state.json 复用任务，不重建表）。
 
 三个设计取舍（都是踩过的坑）：
 1. **一致性判定必须给收敛窗口**：第一版插完立刻比对，"CDC 还没追平"被误报成不一致，
