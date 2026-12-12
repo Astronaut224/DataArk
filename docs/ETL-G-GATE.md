@@ -593,10 +593,12 @@ e2e 真的跑到了「补数」阶段，但**补数写 0 行**（目标 0 / 源 
 5. 跨集群 savepoint 恢复（专属 → 专属/共享）**未做真机验证**。
 6. 实测 Metaspace 未在本轮重复测量（沿用 POC 的 43.8 MiB 基线与 0.1 MiB 极差）。
 
-### ⛔ 阻断级发现：并行度 ≥ 2 时增量同步**完全丢失**（2026-12-12 实测）
+### ⛔→✅ 并行度 ≥ 2 静默丢增量 —— **已修复**（2026-12-12 发现 / 2026-12-13 修复并真机验证）
 
-**结论：这是目前最严重的一个缺陷，高于 GL10/GL14 的所有规模项，必须先修。**
-现象是"首轮快照正常、之后的变更一条都不再到达目标端"——**静默丢数据**，
+**结论：根因已定位、已在平台侧修复、并按 1/2/3/4 并行度真机验证通过。**
+下面保留原始取证过程（作为"为什么会静默失败"的记录），修复与验证见本节末尾。
+
+原始现象：首轮快照正常、之后的变更一条都不再到达目标端——**静默丢数据**，
 平台侧状态仍是 RUNNING，界面看不出异常。
 
 **最小复现（3 行数据，与规模无关）**：
@@ -636,7 +638,7 @@ e2e 真的跑到了「补数」阶段，但**补数写 0 行**（目标 0 / 源 
 ⇒ **与表数量无关；只要并行度 > 1，快照之后就不再同步任何增量。**
 这同时**推翻了此前的推断**（"并行度 > 表数才坏"）：D 组并行度 = 表数，同样丢失；
 也推翻了 `docs/SIZING-onepage.md` 原文"并行度建议 ≥ 表数量"——那句话会直接把用户导向故障配置，
-文档已更正为"并行度只允许 1"。
+文档当时更正为"并行度只允许 1"；2026-12-13 根因修复后又更正为"已验证 1~4"。
 
 **已落地的临时护栏（2026-12-12）**：
 - 保存时校验：`TaskService.validate` 拒绝 `parallelism > dataark.engine.max-sync-parallelism`（默认 1），
@@ -656,13 +658,84 @@ e2e 真的跑到了「补数」阶段，但**补数写 0 行**（目标 0 / 源 
 也就是说：数据链路本身没坏，是 **CDC 的 source enumerator 在并行度 > 1 时没有下发 `binlog-split`**
 （快照 split 读完后停在那里）。这解释了"快照全对、增量为零、作业仍 RUNNING"的全部现象。
 
-**为什么还没修**：这是 Flink CDC 3.7.0-1.20 内部的枚举逻辑（`MySqlSourceEnumerator` 在
-"每个 reader 是否都已完成快照"这一判断上未给出 binlog split），不是平台侧一行配置能改的。
-可选路线（按代价排序）：
-1. **保持当前护栏**（已上线、已验收）：只允许并行度 1，把静默丢数据变成明确拒绝 —— 本轮的处置；
-2. 查 CDC 是否有"强制单 source 并行度"的 pipeline 配置（`pipeline.parallelism` 是全局的，
-   需要确认能否只把 source 并行度压到 1，这样 sink 仍可并行）；
-3. 升级/替换 CDC 版本前先在隔离环境复现同一场景，确认上游已修 —— 属架构级变更，需单独立项。
+**为什么还没修（当时的判断，已被下面推翻）**：这是 Flink CDC 3.7.0-1.20 内部的枚举逻辑，
+不是平台侧一行配置能改的。当时的候选路线里，第 2 条（"查 CDC 是否有强制单 source 并行度的配置"）
+方向不对；真正的原因与"并行度"本身无关，而是**缺 checkpoint**。
+
+#### 根因（2026-12-13，反汇编 + JM 日志双向确认）
+
+`flink-cdc-pipeline-connector-mysql.jar` 里 `MySqlSnapshotSplitAssigner` 的字节码（`javap -p -c`）：
+
+```java
+// onFinishedSplits(Map)
+if (allSnapshotSplitsFinished()) {
+    if (AssignerStatus.isAssigningSnapshotSplits(assignerStatus)) {
+        if (currentParallelism == 1) {                 // ← 并行度 1 的捷径
+            assignerStatus = assignerStatus.onFinish();
+        } else {
+            // 只是打一行日志，**不翻转状态**
+            LOG.info("... waiting for a complete checkpoint to mark the assigner finished.");
+        }
+    }
+}
+```
+
+状态只能由 checkpoint 回调翻转（`notifyCheckpointComplete` 里判断 `checkpointIdToFinish` 再 `onFinish()`），
+而 `checkpointIdToFinish` 只在 `snapshotState(checkpointId)` 里被赋值 —— **没有 checkpoint 就永远不翻转**。
+没翻转时 `MySqlHybridSplitAssigner.getNext()` 走到 `return Optional.empty()`，
+`MySqlSourceEnumerator.assignSplits()` 对空结果只 `break`，**不打日志不报错**；
+且 `shouldCloseIdleReader` 依赖 `binlogSplitTaskId != null`（此时恒 null），
+所以 reader 既不会被关闭也不会收到 no-more-splits —— 作业就一直"看起来在运行"。
+
+⇒ 真正的缺失项是**作业级 checkpoint**，而 CDC 默认 `execution.checkpointing.interval = Long.MAX_VALUE`
+（等于不检查点）。这也解释了此前记录的"共享集群 `completed` 恒为 0"。
+
+#### 修复（平台侧，已合入）
+
+`CliCdcEngineClient.buildCommand` 现在对**所有集群**注入（原来只给专属集群）：
+
+```
+-Dexecution.checkpointing.interval=<dataark.engine.checkpoint-interval，默认 30s>
+-Dexecution.checkpointing.mode=EXACTLY_ONCE
+-Dstate.checkpoints.num-retained=<dataark.engine.checkpoints-to-retain，默认 3>
+[-Dstate.checkpoints.dir=<dataark.engine.checkpoint-storage，配置了才下发>]
+```
+
+配置里已存在的同类 `-D` 会让位（避免两处各配一份、排障时看不出谁生效）；
+配 `0/off` 可整体关闭注入。
+
+**明确无效的做法（不要再试）**：把 `execution.checkpointing.interval` 写进 pipeline YAML ——
+CDC 3.7 的 `PipelineOptions` 里没有这个键，实测三次生效值仍是 `MAX_VALUE`。
+
+#### 真机验证（2026-12-13，`tests/etl-g-gate/parallelism-matrix.py`）
+
+修复前同样的 5 组里 B/D/E 三组 100% 断供；修复后：
+
+| 组 | 表数 | 并行度 | 首轮快照 | 增量 | 快照→增量切换耗时 |
+|---|---|---|---|---|---|
+| A | 1 | 1 | ok | **ok** | 5.4s |
+| B | 1 | 2 | ok | **ok（原为丢失）** | 31.4s |
+| C | 2 | 1 | ok | **ok** | 21.4s |
+| D | 2 | 2 | ok | **ok（原为丢失）** | 32.2s |
+| E | 2 | 3 | ok | **ok（原为丢失）** | 21.3s |
+| F | 4 | 4 | ok | **ok** | 17.5s |
+
+JM 日志里的交接链完整（并行度 2 的作业）：
+
+```
+Snapshot split assigner received all splits finished, waiting for a complete checkpoint ...
+Triggering checkpoint 1 ...
+Snapshot split assigner is turn into finished status.
+The enumerator assigns split MySqlBinlogSplit{...} to subtask 0
+```
+
+**代价（必须写进验收口径）**：并行度 > 1 时"快照写完 → 增量开始"天然多**一个 checkpoint 周期**，
+按默认 30s 计实测 17~32s。这不是缺陷，是 CDC 保证 exactly-once 交接的设计；
+SLA 要按"秒级 + 一个 checkpoint 周期"谈。
+
+**仍未覆盖**：checkpoint 存储默认是 JobManager 内存（`state.checkpoints.dir` 未配），
+所以"JM 重启后从 checkpoint 恢复"仍不成立，故障恢复继续靠 binlog 回放 + 重启策略；
+需要跨重启状态请配 `dataark.engine.checkpoint-storage`。
 
 ### GL14「24h 长稳」——采样器已启动（进行中，不可判通过）
 
@@ -779,7 +852,19 @@ e2e 真的跑到了「补数」阶段，但**补数写 0 行**（目标 0 / 源 
 因此千万级吞吐目前**无法通过加并行度提升**，7 112 行/秒就是当前上限的实测值；
 若要对外承诺容量，必须按这个数字谈（1000 万 ≈ 23 分钟，1 亿 ≈ 4 小时，线性外推属**推断**）。
 
-### ⚠️ 长稳期间观察到的平台内存异常（未定性，必须跟进）
+### ⚠️→✅ 长稳期间观察到的平台内存异常 —— 已定性为 S2，根因与整改见专项文档
+
+**结论：不是泄漏。** 判据用的是「GC 结束后的堆 used（存活集）」，不是 RSS。
+诊断镜像补上 jcmd/JFR/NMT 后实测：运行期存活集峰值 1372 MiB，作业结束静默 180s 后回落到 **49 MiB**；
+RSS 随之从 2678 MiB 降到 852 MiB。⇒ 属于「一次性加载把堆顶上去 + 堆无上限 + 空闲不归还」。
+
+已做结构性整改（核对改流式 + 紧凑索引）：同参数下存活集峰值 **1372 → 372 MiB（−73%）**、
+峰值 RSS **2678 → 1794 MiB**、静默末期 **852 → 552 MiB**，一致性不变（0 差异）。
+
+完整证据、基线、复现命令、容量准入公式见 **[S2-MEMORY-ANALYSIS](S2-MEMORY-ANALYSIS.md)**。
+S2 与 S1（JM/TM Metaspace 永不卸载）**分开管理**，根因不同。
+
+原始观察记录（保留）：
 
 长稳采样（`soak.py`，每 5 分钟）记录到平台容器 RSS：
 

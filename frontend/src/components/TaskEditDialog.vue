@@ -1036,13 +1036,15 @@ const columnCount = computed(() =>
             <el-input-number v-model="form.parallelism" :min="1" :max="128" />
             <span class="hint">同时消费的分片数，越大越吃集群 slot</span>
             <!--
-              2026-12-12 实测：并行度 > 1 时首轮快照能写入，但之后的增量一条都不同步
-              （静默丢数据，平台仍显示运行中）。服务端会拒绝提交，这里提前把后果说清楚，
-              避免用户设完才在保存时撞到 400 而不明白原因。
+              2026-12-13：并行度 > 1 的静默丢增量根因已修复（作业级 checkpoint 未开启，
+              CDC 的快照分配器在并行度 > 1 时必须等一次完成的 checkpoint 才放行 binlog split）。
+              已真机验证 1~4，因此默认上限变成 4；超过上限仍会被服务端拒绝。
+              文案改为"提示代价"，不再说"只能为 1"——否则用户会以为功能没有放开。
             -->
             <span v-if="form.parallelism > 1" class="hint warn" data-test="parallelism-warning">
-              并行度暂时只能为 1：实测大于 1 时快照能写入、但之后的增量不会再同步到目标端
-              （平台仍显示运行中）。保存会被拒绝，请改回 1；需要更高吞吐请拆成多个任务。
+              已真机验证的并行度范围是 1~4：并行度大于 1 时"快照写完 → 增量可见"会多一个
+              checkpoint 周期（默认 30 秒，实测 17~32 秒），这是 CDC 保证不丢数据的交接机制。
+              超过 4 会被服务端拒绝（slot 占用也没必要）。
             </span>
           </el-form-item>
           <el-form-item label="结构变更">

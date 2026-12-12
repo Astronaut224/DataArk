@@ -1030,7 +1030,7 @@ bash deploy/scripts/loop-stack.sh down --purge    # 停并删数据卷
 
 ```
 需要的 slot ≈ 同时运行的同步任务数 × 各自并行度
-并行度建议 ≥ 该任务同步的表数量
+并行度按 slot 规划（已验证 1~4；>4 会被平台拒绝）
 ```
 
 | 档位 | 并发任务 | 建议 slot | 命令 |

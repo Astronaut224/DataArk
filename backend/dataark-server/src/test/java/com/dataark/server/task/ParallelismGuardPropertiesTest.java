@@ -9,17 +9,30 @@ import org.junit.jupiter.api.Test;
 /**
  * 并行度护栏的配置语义。
  *
- * <p>为什么值得单独测：这条护栏直接决定"能不能提交"，默认值写错就会要么放行丢数据的配置、
- * 要么把所有人卡死。三个边界必须钉住：未配置=1、配 0/负数=不限制、配 N=按 N 放行。
+ * <p>为什么值得单独测：这条护栏直接决定"能不能提交"。并行度 &gt; 1 的静默丢增量根因
+ * （缺作业级 checkpoint）已在 2026-12-13 修复，真机验证过 1/2/3/4，因此默认上限从 1 提到 4；
+ * 但仍必须守住两条：未配置=4（已验证范围）、配 0/负数=不限制（显式放开）。
  */
 class ParallelismGuardPropertiesTest {
 
     @Test
-    @DisplayName("未配置时默认只允许 1（当前唯一被证明不丢增量的配置）")
-    void defaultsToOne() {
+    @DisplayName("未配置时默认允许到 4（已真机验证的最大并行度）")
+    void defaultsToVerifiedCeiling() {
         ParallelismGuardProperties properties = new ParallelismGuardProperties(null);
-        assertThat(properties.maxAllowed()).isEqualTo(1);
+        assertThat(properties.maxAllowed())
+                .isEqualTo(ParallelismGuardProperties.DEFAULT_MAX_PARALLELISM)
+                .isEqualTo(ParallelismGuardProperties.VERIFIED_MAX_PARALLELISM);
         assertThat(properties.enabled()).isTrue();
+    }
+
+    @Test
+    @DisplayName("已验证范围判定：1~4 为已验证，5 起提示未验证")
+    void verifiedRange() {
+        ParallelismGuardProperties properties = new ParallelismGuardProperties(null);
+        assertThat(properties.verified(1)).isTrue();
+        assertThat(properties.verified(4)).isTrue();
+        assertThat(properties.verified(5)).isFalse();
+        assertThat(properties.verified(0)).isFalse();
     }
 
     @Test

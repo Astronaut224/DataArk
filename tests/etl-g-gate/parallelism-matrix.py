@@ -170,8 +170,17 @@ def main() -> int:
             p3.api("DELETE", f"/api/v1/tasks/{item['id']}")
     src_ds, sink_ds = p3.create_datasources("pm")
 
+    # 2026-12-13：支持只跑一组自定义（用于并行度 4 等后续验证），
+    # 例：--only X --tables 4 --parallelism 4
+    groups = GROUPS
+    if "--only" in sys.argv:
+        name = sys.argv[sys.argv.index("--only") + 1]
+        tables = int(sys.argv[sys.argv.index("--tables") + 1]) if "--tables" in sys.argv else 1
+        parallelism = int(sys.argv[sys.argv.index("--parallelism") + 1]) if "--parallelism" in sys.argv else tables
+        groups = [(name, tables, parallelism, "25900-25909")]
+
     rows = []
-    for group, tables, parallelism, server_id in GROUPS:
+    for group, tables, parallelism, server_id in groups:
         p3.log(f"[{group}] 表数={tables} 并行度={parallelism}")
         try:
             row = run_group(group, tables, parallelism, server_id, src_ds, sink_ds)

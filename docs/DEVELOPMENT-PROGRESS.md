@@ -3707,3 +3707,85 @@ S1 已验能力与边界 → 上线前清单 → 易误解点 → 证据边界�
 涨到**约 7.9 GiB 且不回落**（当时 CPU 0.15%、仅 3 个轻任务）。两种解释目前**分不开**：
 ① JVM 堆扩张后不归还 OS（正常）；② 真泄漏。判据需要"GC 后堆使用量"，而平台镜像**没有 jcmd**。
 ⇒ 本轮只记录"RSS 不回落"，不下"泄漏"结论；下一轮先给镜像加 jcmd/JMX 再定性。
+
+### 2026-12-13（第十一轮）⛔→✅ 并行度 > 1 根因修复：缺的不是并行度逻辑，是 checkpoint
+
+**这是本轮价值最高的一条**（此前被记为"阻断级、根因未定位"）。
+
+**根因（反汇编 `flink-cdc-pipeline-connector-mysql.jar` + JM 日志双向确认）**：
+`MySqlSnapshotSplitAssigner.onFinishedSplits` 在 `currentParallelism == 1` 时直接把状态置
+`finished`；**并行度 > 1 时只打印 "waiting for a complete checkpoint"，不翻转状态**，
+翻转只能由 `notifyCheckpointComplete` 触发。而 CDC 默认
+`execution.checkpointing.interval = Long.MAX_VALUE`（等于不检查点）⇒ 状态永远停住 ⇒
+`MySqlHybridSplitAssigner.getNext()` 永不产出 `MySqlBinlogSplit` ⇒ 增量事件根本不进管道。
+`MySqlSourceEnumerator.assignSplits()` 对空结果只 `break`，**不打日志不报错**，所以平台显示 RUNNING。
+
+**为什么此前查错方向**：一直在查"CDC 的 split 路由 / 并行度配置"，但那是结果不是原因；
+真正的变量是"有没有 checkpoint"。同时这也解释了旧记录里"共享集群 `completed` 恒为 0"。
+
+**修复**：`CliCdcEngineClient.buildCommand` 对**所有集群**注入
+`-Dexecution.checkpointing.interval`（默认 30s，新增 `dataark.engine.checkpoint-interval`）、
+`mode=EXACTLY_ONCE`、`state.checkpoints.num-retained`（默认 3），
+可选 `state.checkpoints.dir`（`dataark.engine.checkpoint-storage`）。
+原来只有专属集群路径加，共享集群没加——这正是缺陷能在默认环境复现的原因。
+
+**真机验证（同一脚本，修复前后对照）**：
+
+| 组 | 表数 | 并行度 | 修复前增量 | 修复后增量 | 切换耗时 |
+|---|---|---|---|---|---|
+| A | 1 | 1 | ok | ok | 5.4s |
+| B | 1 | 2 | **丢失** | **ok** | 31.4s |
+| C | 2 | 1 | ok | ok | 21.4s |
+| D | 2 | 2 | **丢失** | **ok** | 32.2s |
+| E | 2 | 3 | **丢失** | **ok** | 21.3s |
+| F | 4 | 4 | 未测 | **ok** | 17.5s |
+
+**顺带纠正一条旧结论**：`docs/SIZING-onepage.md` 之前写"并行度建议 ≥ 表数量"——
+在修复前这是把用户引向故障；现在该建议不再有正确性风险，但仍需按 slot 与任务数规划。
+
+**代价（写进 SLA 口径）**：并行度 > 1 时"快照写完 → 增量可见"多一个 checkpoint 周期，
+默认 30s 下实测 17~32s。这是 CDC 保证 exactly-once 交接的设计，不是缺陷。
+
+### 2026-12-13（第十二轮）S2 内存专项定性：不是泄漏，是一次性加载 + 堆无上限 + 空闲不归还
+
+判据不是 RSS 而是**GC 后的堆 used（存活集）**——先给平台镜像补诊断能力
+（`Dockerfile.diag`：同一份 app.jar、同一 JVM 参数，只补 jcmd 等工具），
+再以环境变量注入 `-Xlog:gc*` + `-XX:NativeMemoryTracking=summary` + JFR + `-XX:G1PeriodicGCInterval=30000`。
+
+**决定性数据**（2 并发 × 50 万键 × 2 轮）：
+
+| 指标 | 改造前 | 改造后 |
+|---|---|---|
+| 基线 RSS | 394 MiB | 399 MiB |
+| 运行期峰值 RSS | 2678 MiB | **1794 MiB** |
+| GC 后**存活集峰值** | 1372 MiB | **372 MiB（−73%）** |
+| 静默末期 RSS | 852 MiB | **552 MiB** |
+| 静默末期存活集 | 49 MiB | 48 MiB（都回落到基线） |
+| 一致性 | 0 差异 | 0 差异 |
+
+⇒ 存活集能回落到基线 = **没有泄漏**；RSS 不回落是"已提交堆不归还 + 空闲不触发 GC"。
+历史 7.9 GiB 也是同一机制（48 个作业反复把堆顶上去后停住）。
+
+**结构性整改**：核对从"两侧全量行装内存（键文本+行哈希+全部列值）"改成
+"目标端只留紧凑键→哈希索引（`CompactKeyIndex`，开放寻址无装箱）+ 源端不落表 + 列值只取样本行"，
+JDBC 侧 `setFetchSize(Integer.MIN_VALUE)` 让驱动逐行读（否则驱动会把结果集又攒起来）。
+两条路径（流式/兼容）由 `StreamingComparisonEquivalenceTest` 用同一份数据逐字段比对守住。
+
+**运行期保护**：提供 `deploy/compose/compose.mem-limit.yml`（容器内存上限，堆按上限算）、
+空闲期 GC 归还（实测 RSS 2678→852 MiB）、核对并发固定 2、单次 50 万键上限。
+**明确不做**：靠调大 Xmx / 加内存 / 定期重启"解决"S2。详见 `docs/S2-MEMORY-ANALYSIS.md`。
+
+### 2026-12-13（第十三轮）区间边界加固：end+1 与宽度溢出（Long.MAX_VALUE 不再误判）
+
+用户语义统一为「主键区间双闭 [start, end]」，内部规范形仍是左闭右开（分片首尾衔接靠它）。
+本轮改的是**边界算术**：
+
+- `parseKey(end) + 1` 在 `end = Long.MAX_VALUE` 时溢出成负数，报错文案还是
+  「起始主键必须小于结束主键」——与事实相反，用户无从自查；改用 BigInteger，
+  并把"上界是 MAX_VALUE"渲染成 `<= 9223372036854775807`；
+- 宽度 `to - from` 在极端跨度（MIN_VALUE ~ MAX_VALUE）溢出，会把"区间比片数还小"误判成真；
+- 空区间（start > end）文案改为「不能大于…区间为双闭区间」，避免与"单条记录区间合法"混淆。
+
+**回归矩阵**（`BackfillPlannerTest` 新增 8 例）：Long.MAX_VALUE 上界、切到上界不丢尾、
+负主键连续切分（相邻片首尾严格衔接）、极端跨度、单条记录区间（多量级）、空区间文案、
+重复规划幂等、复合主键场景区间列只作用在范围列上。后端全量 **808/808**。

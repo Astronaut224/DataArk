@@ -621,12 +621,10 @@ public class TaskRunService {
         // 宁可报错也不要让用户以为"在同步"。
         if (parallelismGuard != null && parallelismGuard.enabled()
                 && requiredSlots > parallelismGuard.maxAllowed()) {
-            throw ApiException.conflict("该任务的并行度是 " + requiredSlots + "，但实测并行度 > "
-                    + parallelismGuard.maxAllowed()
-                    + " 时增量同步会失效：首轮快照能写入，之后源端的 INSERT/UPDATE/DELETE"
-                    + " 不会再同步到目标端（平台仍显示运行中）。"
-                    + "请把并行度改为 " + parallelismGuard.maxAllowed()
-                    + " 后重新提交；需要更高吞吐请拆分为多个任务，或等该缺陷修复");
+            throw ApiException.conflict("该任务的并行度是 " + requiredSlots + "，超过当前允许上限 "
+                    + parallelismGuard.maxAllowed() + "（并行度直接决定 slot 占用）。"
+                    + "已真机验证的范围是 1~" + ParallelismGuardProperties.VERIFIED_MAX_PARALLELISM
+                    + "；需要更高吞吐请拆分任务，或由运维先验证后再调大 "                    + "dataark.engine.max-sync-parallelism");
         }
 
         boolean dedicatedMode = document.executionMode() != null && document.executionMode().dedicated();

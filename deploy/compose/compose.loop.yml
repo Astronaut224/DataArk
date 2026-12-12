@@ -171,7 +171,7 @@ services:
       DATAARK_ENGINE_MIN_JM_METASPACE_HEADROOM_MB: ${DATAARK_ENGINE_MIN_JM_METASPACE_HEADROOM_MB:-0}
       # 并行度护栏（2026-12-12 实测：并行度>1 时快照正常、增量静默丢失）。
       # 默认 1 = 只允许并行度 1；0 = 不限制（仅用于根因修复后放开或临时取证）。
-      DATAARK_ENGINE_MAX_SYNC_PARALLELISM: ${DATAARK_ENGINE_MAX_SYNC_PARALLELISM:-1}
+      DATAARK_ENGINE_MAX_SYNC_PARALLELISM: ${DATAARK_ENGINE_MAX_SYNC_PARALLELISM:-4}
       # 作业级 checkpoint（2026-12-13）：并行度 > 1 时 Flink CDC 要等一次完成的 checkpoint
       # 才把快照分配器置为 finished 并放行 binlog split；这里默认 30s，与生产口径一致。
       DATAARK_ENGINE_CHECKPOINT_INTERVAL: ${DATAARK_ENGINE_CHECKPOINT_INTERVAL:-30s}

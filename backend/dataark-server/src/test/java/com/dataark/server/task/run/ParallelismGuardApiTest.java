@@ -132,20 +132,31 @@ class ParallelismGuardApiTest {
     }
 
     @Test
-    @DisplayName("并行度 2：保存时被拒（400），文案说明快照能写但之后不再同步")
-    void refusesParallelismGreaterThanOne() throws Exception {
-        mockMvc.perform(post("/api/v1/tasks")
+    @DisplayName("并行度 2：放行（根因已修复，1~4 已真机验证不再需要拒绝）")
+    void allowsVerifiedParallelism() throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/v1/tasks")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(taskPayload(2))))
+                .andReturn();
+        String body = result.getResponse().getContentAsString();
+        assertThat(result.getResponse().getStatus()).as("并行度 2 应被放行: %s", body).isEqualTo(201);
+    }
+
+    @Test
+    @DisplayName("超过上限（默认 6）：保存时被拒（400），文案说明上限与已验证范围")
+    void refusesParallelismAboveCeiling() throws Exception {
+        mockMvc.perform(post("/api/v1/tasks")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(taskPayload(7))))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(
                         org.hamcrest.Matchers.containsString("并行度")))
                 .andExpect(jsonPath("$.message").value(
-                        org.hamcrest.Matchers.containsString("增量")));
+                        org.hamcrest.Matchers.containsString("上限")));
     }
 
     @Test
-    @DisplayName("并行度 1：放行，且能正常提交（护栏不能误伤唯一正确的配置）")
+    @DisplayName("并行度 1：放行，且能正常提交（护栏不能误伤基本配置）")
     void allowsParallelismOne() throws Exception {
         MvcResult result = mockMvc.perform(post("/api/v1/tasks")
                         .contentType(MediaType.APPLICATION_JSON)

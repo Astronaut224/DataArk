@@ -591,16 +591,18 @@ public class TaskService {
         }
 
         int parallelism = request.parallelism() == null ? DEFAULT_PARALLELISM : request.parallelism();
-        // 2026-12-12 实测：并行度 ≥ 2 时首轮快照正常但**之后增量一条都不到**（静默丢数据）。
-        // 5 组单变量对照（1/2 表 × 1/2/3 并行度）证明与表数无关，只要 >1 就断供。
-        // 根因修好前默认只允许 1；阈值可配（dataark.engine.max-sync-parallelism）。
+        // 2026-12-13：并行度 > 1 的增量断供**根因已修复**（所有集群统一注入作业级 checkpoint，
+        // CDC 的快照分配器要等一次完成的 checkpoint 才放行 binlog split）。
+        // 真机已验证 1/2/3/4（parallelism-matrix.py 6 组全过）。
+        // 护栏仍然保留，但职责变了：从"挡住已知缺陷"变成"挡住未经验证的配置 + 控制 slot 占用"。
         if (parallelismGuard != null && parallelismGuard.enabled()
                 && parallelism > parallelismGuard.maxAllowed()) {
-            problems.add("并行度 " + parallelism + " 暂不支持：实测并行度 > " 
-                    + parallelismGuard.maxAllowed()
-                    + " 时首轮快照能写入，但之后的增量变更不会再同步（源端改了、目标端不动，"
-                    + "且平台仍显示运行中）。根因修复前请把并行度设为 "
-                    + parallelismGuard.maxAllowed() + "；需要更多吞吐请拆成多个任务或等修复");
+            problems.add("并行度 " + parallelism + " 超过当前允许上限 " + parallelismGuard.maxAllowed()
+                    + "：并行度直接决定 slot 占用，超过上限会挤压同集群其它任务。"
+                    + "已真机验证的范围是 1~"
+                    + com.dataark.server.task.run.ParallelismGuardProperties.VERIFIED_MAX_PARALLELISM
+                    + "，请在该范围内取值，或由运维先按 tests/etl-g-gate/parallelism-matrix.py "
+                    + "在隔离环境验证后调大 dataark.engine.max-sync-parallelism");
         }
         String behavior = isBlank(request.schemaChangeBehavior())
                 ? DEFAULT_SCHEMA_BEHAVIOR : request.schemaChangeBehavior().trim();
