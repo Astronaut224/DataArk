@@ -1,0 +1,13 @@
+﻿
+java.lang.OutOfMemoryError: Metaspace. The metaspace out-of-memory error has occurred. This can mean two things: either
+ the job requires a larger size of JVM metaspace to load classes or there is a class loading leak. In the first case 't
+askmanager.memory.jvm-metaspace.size' configuration option should be increased. If the error persists (usually in clust
+er after several job (re-)submissions) then there is probably a class loading leak in user code or some of its dependen
+cies which has to be investigated and fixed. The task executor has to be shutdown...
+java.lang.OutOfMemoryError: Metaspace. The metaspace out-of-memory error has occurred. This can mean two things: either
+ the job requires a larger size of JVM metaspace to load classes or there is a class loading leak. In the first case 't
+askmanager.memory.jvm-metaspace.size' configuration option should be increased. If the error persists (usually in clust
+er after several job (re-)submissions) then there is probably a class loading leak in user code or some of its dependen
+cies which has to be investigated and fixed. The task executor has to be shutdown...
+
+

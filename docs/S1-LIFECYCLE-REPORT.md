@@ -9,9 +9,34 @@
 
 ## 1. 结论速览
 
+### ⚠️ 本轮新增发现：S1 缺陷**同时作用于 TaskManager**（此前只记录了 JM 侧）
+
+跑 GL5 完整回归（12 个作业，共用同一套 JM/TM）时，**TaskManager 在第 6~7 个作业后也崩了**：
+
+```
+java.lang.OutOfMemoryError: Metaspace. ... If the error persists (usually in cluster
+after several job (re-)submissions) then there is probably a class loading leak in user
+code or some of its dependencies ... The task executor has to be shutdown...
+```
+
+证据：`docs/evidence/v1.1-20261213/s1-taskmanager-metaspace-oom.txt`
+
+**这意味着**：S1 不是"JM 的 Metaspace 问题"，而是**每个作业提交都会在 JM 与 TM 各留下一份
+不卸载的用户代码类加载器**。所以：
+- 共享集群的作业**提交次数**（不是运行时长）才是硬上限；
+- 默认 256m 的 TM metaspace 在**约 6~8 次提交**后必然崩溃——这与"跑几个任务就挂"的现场现象一致；
+- 生产用共享集群时必须把 `taskmanager.memory.jvm-metaspace.size` 一并调大并配合定期重启，
+  或直接用独立集群（本报告 §3 证明隔离有效）。
+
+> 本轮为让 GL5 跑完，把 JM/TM 的 metaspace 上限从 256m 提到 **512m**——这是**测试放行手段**，
+> 不是修复；S1 缺陷本身仍然存在（据此如实记录，见 §5）。
+
+### 汇总
+
 | 口径 | 轮次 | Metaspace 增长 | 每轮 | 类加载 | 集群/进程回收 | 判定 |
 |---|---|---|---|---|---|---|
 | **共享集群** | 实测 5 轮成功，**第 6 轮起失败** | 181.34 → 238.11 MiB | **+26~34 MiB/轮**（≈+3900 类） | 32184 → 42062 | 不适用（共享 JM） | **复现 S1 缺陷**：第 6 次提交 `OutOfMemoryError: Metaspace`，JM 进程退出 |
+| **共享 TM** | GL5 第 6~7 个作业 | — | 同量级 | — | 不适用 | **TM 同样 OOM（本轮新发现）** |
 | **独立集群** | 5 轮 | 73.57 → 73.61 MiB | **+0.04 MiB（≈0）** | 14034 → 14034（**0 增长**） | 每轮 `clusters 1→0`、`procs 3→1`，`orphan_ok=True` **5/5** | **隔离有效 + 回收有效** |
 
 **一句话**：共享集群下每次提交都留下约 26~34 MiB 永久类加载残留，第 6 次左右把 256m 的
