@@ -1,0 +1,40 @@
+{
+  "mode": "dedicated",
+  "rounds": 3,
+  "before": {
+    "metaspace_mib": 72.79,
+    "classes_loaded": 14026,
+    "classes_unloaded": 0,
+    "threads": 77
+  },
+  "after": {
+    "metaspace_mib": 73.08,
+    "classes_loaded": 14026,
+    "classes_unloaded": 0,
+    "threads": 77
+  },
+  "perRound": [
+    {
+      "round": 1,
+      "task": "task_7623b127447f4f1c",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 409 {'code': 'CONFLICT', 'message': '创建专属集群失败：JobManager 进程启动即退出（pid=6768）：mory (128.000mb (134217728 bytes)).\\n\\tat org.apache.flink.runtime.jobmanager.JobManagerProcessUtils.proce"
+    },
+    {
+      "round": 2,
+      "task": "task_638f697c191749e6",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 409 {'code': 'CONFLICT', 'message': '创建专属集群失败：JobManager 进程启动即退出（pid=7074）：mory (128.000mb (134217728 bytes)).\\n\\tat org.apache.flink.runtime.jobmanager.JobManagerProcessUtils.proce"
+    },
+    {
+      "round": 3,
+      "task": "task_aac906e0913e432f",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 409 {'code': 'CONFLICT', 'message': '创建专属集群失败：JobManager 进程启动即退出（pid=7373）：mory (128.000mb (134217728 bytes)).\\n\\tat org.apache.flink.runtime.jobmanager.JobManagerProcessUtils.proce"
+    }
+  ],
+  "metaspace_growth_mib": 0.29,
+  "orphan_rounds": [],
+  "pass": 0,
+  "fail": 0
+}

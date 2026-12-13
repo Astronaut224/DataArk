@@ -1,0 +1,157 @@
+{
+  "mode": "dedicated",
+  "rounds": 5,
+  "before": {
+    "metaspace_mib": 73.57,
+    "classes_loaded": 14034,
+    "classes_unloaded": 0,
+    "threads": 71
+  },
+  "after": {
+    "metaspace_mib": 73.61,
+    "classes_loaded": 14034,
+    "classes_unloaded": 0,
+    "threads": 72
+  },
+  "perRound": [
+    {
+      "round": 1,
+      "task": "task_502d69ba181c43b2",
+      "steps": {
+        "submit": "RUNNING",
+        "stop_graceful": "CANCELED"
+      },
+      "clusters_after_submit": 1,
+      "destroyed_records": 42,
+      "cluster_row": {
+        "id": "cl_9496f2c41f6d",
+        "taskId": "task_502d69ba181c43b2",
+        "taskVersion": 1,
+        "runId": "run_adcd87d7793842ae",
+        "status": "RUNNING",
+        "restUrl": "http://127.0.0.1:18500",
+        "jmPid": 6174,
+        "tmPid": 6754,
+        "memoryMb": 2048,
+        "slots": 1,
+        "createdAt": "2026-12-13T08:04:59.205355966Z"
+      },
+      "procs_after_submit": 3,
+      "clusters_after_stop": 0,
+      "procs_after_stop": 1,
+      "orphan_ok": true
+    },
+    {
+      "round": 2,
+      "task": "task_3e98eb9fb01f4fd2",
+      "steps": {
+        "submit": "RUNNING",
+        "stop_graceful": "CANCELED"
+      },
+      "clusters_after_submit": 1,
+      "destroyed_records": 43,
+      "cluster_row": {
+        "id": "cl_af8271e02872",
+        "taskId": "task_3e98eb9fb01f4fd2",
+        "taskVersion": 1,
+        "runId": "run_30c49de874d34940",
+        "status": "RUNNING",
+        "restUrl": "http://127.0.0.1:18500",
+        "jmPid": 8120,
+        "tmPid": 8709,
+        "memoryMb": 2048,
+        "slots": 1,
+        "createdAt": "2026-12-13T08:07:01.414092263Z"
+      },
+      "procs_after_submit": 3,
+      "clusters_after_stop": 0,
+      "procs_after_stop": 1,
+      "orphan_ok": true
+    },
+    {
+      "round": 3,
+      "task": "task_3c37663230a042ee",
+      "steps": {
+        "submit": "RUNNING",
+        "stop_graceful": "CANCELED"
+      },
+      "clusters_after_submit": 1,
+      "destroyed_records": 44,
+      "cluster_row": {
+        "id": "cl_5d266d7e8fb6",
+        "taskId": "task_3c37663230a042ee",
+        "taskVersion": 1,
+        "runId": "run_7e5abf6753894530",
+        "status": "RUNNING",
+        "restUrl": "http://127.0.0.1:18500",
+        "jmPid": 10067,
+        "tmPid": 10650,
+        "memoryMb": 2048,
+        "slots": 1,
+        "createdAt": "2026-12-13T08:09:03.273379260Z"
+      },
+      "procs_after_submit": 3,
+      "clusters_after_stop": 0,
+      "procs_after_stop": 1,
+      "orphan_ok": true
+    },
+    {
+      "round": 4,
+      "task": "task_7758197485464685",
+      "steps": {
+        "submit": "RUNNING",
+        "stop_graceful": "CANCELED"
+      },
+      "clusters_after_submit": 1,
+      "destroyed_records": 45,
+      "cluster_row": {
+        "id": "cl_6dfef196cf64",
+        "taskId": "task_7758197485464685",
+        "taskVersion": 1,
+        "runId": "run_7cb96b663db14531",
+        "status": "RUNNING",
+        "restUrl": "http://127.0.0.1:18500",
+        "jmPid": 12004,
+        "tmPid": 12591,
+        "memoryMb": 2048,
+        "slots": 1,
+        "createdAt": "2026-12-13T08:11:03.748793429Z"
+      },
+      "procs_after_submit": 3,
+      "clusters_after_stop": 0,
+      "procs_after_stop": 1,
+      "orphan_ok": true
+    },
+    {
+      "round": 5,
+      "task": "task_b7c661add2c94a0b",
+      "steps": {
+        "submit": "RUNNING",
+        "stop_graceful": "CANCELED"
+      },
+      "clusters_after_submit": 1,
+      "destroyed_records": 46,
+      "cluster_row": {
+        "id": "cl_d99eda6f4f30",
+        "taskId": "task_b7c661add2c94a0b",
+        "taskVersion": 1,
+        "runId": "run_cfbea1d6e3364061",
+        "status": "RUNNING",
+        "restUrl": "http://127.0.0.1:18500",
+        "jmPid": 13960,
+        "tmPid": 14541,
+        "memoryMb": 2048,
+        "slots": 1,
+        "createdAt": "2026-12-13T08:13:02.631615109Z"
+      },
+      "procs_after_submit": 3,
+      "clusters_after_stop": 0,
+      "procs_after_stop": 1,
+      "orphan_ok": true
+    }
+  ],
+  "metaspace_growth_mib": 0.04,
+  "orphan_rounds": [],
+  "pass": 0,
+  "fail": 0
+}

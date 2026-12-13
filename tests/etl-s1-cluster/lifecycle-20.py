@@ -94,8 +94,19 @@ def platform_procs() -> int:
 
 
 def cluster_capacity() -> dict:
+    """专属集群容量视图。
+
+    注意：`instances` 里**包含已销毁（DESTROYED）的历史记录**，判断"当前有几套在跑"
+    必须看 `clusters` 字段，不能数 `instances` 长度（2026-12-13 踩过：一度报出 40 个"集群"，
+    实际是 40 条已销毁记录）。这个累积本身也是长期运行风险，单独计数。
+    """
     status, payload = p3.api("GET", "/api/v1/engine/clusters")
-    return payload.get("data") or {} if status == 200 else {}
+    data = (payload.get("data") or {}) if status == 200 else {}
+    instances = data.get("instances") or []
+    data["_active"] = int(data.get("clusters") or 0)
+    data["_destroyedRecords"] = sum(1 for item in instances if item.get("status") == "DESTROYED")
+    data["_records"] = len(instances)
+    return data
 
 
 def prepare() -> tuple[str, str]:
@@ -121,6 +132,9 @@ def create_task(name: str, src_ds: str, sink_ds: str, server_id: str, dedicated:
     body = {
         "name": name, "sourceDatasourceId": src_ds, "sinkDatasourceId": sink_ds,
         "serverId": server_id, "sequenceColumn": "ver", "parallelism": 1,
+        # 20 轮都写同一张目标表（这是有意的：每轮任务上一个已停/已删），
+        # 共享表重叠护栏会拦住——这里显式确认，避免把它当成测试失败。
+        "sharedTableWriteAcknowledged": True,
         "tables": [{"sourceTable": f"{DB}.{TABLE}", "sinkTable": f"{DB}.s1life_dst",
                     "columns": [{"sourceColumn": "id", "sinkColumn": "id"},
                                 {"sourceColumn": "qty", "sinkColumn": "qty"},
@@ -253,16 +267,19 @@ def run_dedicated_rounds(rounds: int, src_ds: str, sink_ds: str) -> dict:
             run = submit(task)
             row["steps"]["submit"] = wait_status(run["id"], {"RUNNING", "FAILED"}, 600).get("status")
             clusters = cluster_capacity()
-            row["clusters_after_submit"] = len(clusters.get("instances") or [])
+            row["clusters_after_submit"] = clusters.get("_active")
+            row["destroyed_records"] = clusters.get("_destroyedRecords")
             row["cluster_row"] = (clusters.get("instances") or [{}])[0]
             row["procs_after_submit"] = platform_procs()
-            stopped = stop_run(run["id"], graceful=True)
+            stopped = stop_run(run["id"], graceful=True, wait=90)
             row["steps"]["stop_graceful"] = stopped.get("status")
             time.sleep(6)
             clusters_after = cluster_capacity()
-            row["clusters_after_stop"] = len(clusters_after.get("instances") or [])
+            row["clusters_after_stop"] = clusters_after.get("_active")
             row["procs_after_stop"] = platform_procs()
-            row["orphan_ok"] = row["clusters_after_stop"] == 0
+            # 回收判据：活动集群数归零 **且** 进程数回落到基线（只剩平台自身）
+            row["orphan_ok"] = (row["clusters_after_stop"] == 0
+                                and (row["procs_after_stop"] or 0) <= 1)
         except Exception as exc:  # noqa: BLE001
             row["error"] = f"{type(exc).__name__}: {exc}"[:200]
         finally:

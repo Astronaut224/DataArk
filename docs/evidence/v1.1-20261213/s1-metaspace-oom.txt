@@ -1,0 +1,12 @@
+﻿
+2026-12-13 07:44:46,326 INFO  org.apache.flink.configuration.GlobalConfiguration           [] - Loading dynamic configu
+ration property: jobmanager.memory.jvm-metaspace.size, 268435456b
+Caused by: java.util.concurrent.CompletionException: java.lang.OutOfMemoryError: Metaspace
+Caused by: java.lang.OutOfMemoryError: Metaspace
+java.lang.OutOfMemoryError: Metaspace. The metaspace out-of-memory error has occurred. This can mean two things: either
+ Flink Master requires a larger size of JVM metaspace to load classes or there is a class loading leak. In the first ca
+se 'jobmanager.memory.jvm-metaspace.size' configuration option should be increased. If the error persists (usually in c
+luster after several job (re-)submissions) then there is probably a class loading leak in user code or some of its depe
+ndencies which has to be investigated and fixed. The Flink Master has to be shutdown...
+
+

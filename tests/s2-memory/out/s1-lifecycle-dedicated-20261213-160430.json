@@ -1,0 +1,104 @@
+{
+  "mode": "dedicated",
+  "rounds": 3,
+  "before": {
+    "metaspace_mib": 73.08,
+    "classes_loaded": 14030,
+    "classes_unloaded": 0,
+    "threads": 73
+  },
+  "after": {
+    "metaspace_mib": 73.26,
+    "classes_loaded": 14033,
+    "classes_unloaded": 0,
+    "threads": 71
+  },
+  "perRound": [
+    {
+      "round": 1,
+      "task": "task_02d4a19c9b954dc7",
+      "steps": {
+        "submit": "RUNNING",
+        "stop_graceful": "CANCELED"
+      },
+      "clusters_after_submit": 40,
+      "cluster_row": {
+        "id": "cl_47a44e852e2f",
+        "taskId": "task_02d4a19c9b954dc7",
+        "taskVersion": 1,
+        "runId": "run_c6209dadc10b4fde",
+        "status": "RUNNING",
+        "restUrl": "http://127.0.0.1:18500",
+        "jmPid": 122,
+        "tmPid": 707,
+        "memoryMb": 2048,
+        "slots": 1,
+        "createdAt": "2026-12-13T07:56:56.073065761Z"
+      },
+      "procs_after_submit": 3,
+      "clusters_after_stop": 40,
+      "procs_after_stop": 1,
+      "orphan_ok": false
+    },
+    {
+      "round": 2,
+      "task": "task_c1dfcd6021f1436c",
+      "steps": {
+        "submit": "RUNNING",
+        "stop_graceful": "CANCELED"
+      },
+      "clusters_after_submit": 41,
+      "cluster_row": {
+        "id": "cl_f09ba7cb8af2",
+        "taskId": "task_c1dfcd6021f1436c",
+        "taskVersion": 1,
+        "runId": "run_6354f3c8809c49cb",
+        "status": "RUNNING",
+        "restUrl": "http://127.0.0.1:18500",
+        "jmPid": 2128,
+        "tmPid": 2715,
+        "memoryMb": 2048,
+        "slots": 1,
+        "createdAt": "2026-12-13T07:59:28.629026619Z"
+      },
+      "procs_after_submit": 3,
+      "clusters_after_stop": 41,
+      "procs_after_stop": 1,
+      "orphan_ok": false
+    },
+    {
+      "round": 3,
+      "task": "task_d3a4795915814036",
+      "steps": {
+        "submit": "RUNNING",
+        "stop_graceful": "CANCELED"
+      },
+      "clusters_after_submit": 42,
+      "cluster_row": {
+        "id": "cl_1847314aabc5",
+        "taskId": "task_d3a4795915814036",
+        "taskVersion": 1,
+        "runId": "run_71274e2524b848e7",
+        "status": "RUNNING",
+        "restUrl": "http://127.0.0.1:18500",
+        "jmPid": 4127,
+        "tmPid": 4714,
+        "memoryMb": 2048,
+        "slots": 1,
+        "createdAt": "2026-12-13T08:01:59.564782771Z"
+      },
+      "procs_after_submit": 3,
+      "clusters_after_stop": 42,
+      "procs_after_stop": 1,
+      "orphan_ok": false
+    }
+  ],
+  "metaspace_growth_mib": 0.18,
+  "orphan_rounds": [
+    1,
+    2,
+    3
+  ],
+  "pass": 0,
+  "fail": 0
+}

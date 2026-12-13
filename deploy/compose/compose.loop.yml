@@ -112,6 +112,12 @@ services:
       # 默认 18081：8081 留给平台直连端口（与 compose.dev.yml 的约定一致），
       # 而 Flink 官方默认 REST 端口也是 8081，两者必须错开
       - "${DATAARK_LOOP_FLINK_PORT:-18081}:8081"
+    volumes:
+      # 保存点是**JM 写、平台读**：两者必须看到同一个目录，否则
+      # ①平台停止时的"保存点目录预检"会报缺少 _metadata；
+      # ②恢复时给 Flink 的 file:// 路径在 JM 看来是空的（实测踩过：round 卡在 STOPPING）。
+      # 生产同样要求共享存储（NFS/HDFS/S3），本地栈用同一宿主机目录模拟。
+      - ${DATAARK_LOOP_STATE}/savepoints:/tmp/savepoints
     networks:
       - loop
 
@@ -131,6 +137,9 @@ services:
       FLINK_PROPERTIES: |
         taskmanager.memory.process.size: ${DATAARK_LOOP_TM_MEM_MB:-8192}m
         taskmanager.memory.jvm-metaspace.size: ${DATAARK_LOOP_TM_METASPACE_MB:-256}m
+    volumes:
+      # 与 JM/平台一致的保存点/检查点目录（TM 参与状态快照的写出）
+      - ${DATAARK_LOOP_STATE}/savepoints:/tmp/savepoints
     networks:
       - loop
 

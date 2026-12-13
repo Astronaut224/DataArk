@@ -1,0 +1,45 @@
+===== cl_48c5db0165c5 =====
+INFO  [] - Loading configuration property: state.checkpoints.dir, file:///data/clusters/checkpoints/cl_48c5db0165c5
+INFO  [] - The derived from fraction jvm overhead memory (51.200mb (53687092 bytes)) is less than its min value 192.000mb (201326592 bytes), min value will be used instead
+Exception in thread "main" org.apache.flink.configuration.IllegalConfigurationException: JobManager memory configuration failed: The configured Total Flink Memory (64.000mb (67108864 bytes)) is less than the configured Off-heap Memory (128.000mb (134217728 bytes)).
+	at org.apache.flink.runtime.jobmanager.JobManagerProcessUtils.processSpecFromConfigWithNewOptionToInterpretLegacyHeap(JobManagerProcessUtils.java:78)
+	at org.apache.flink.runtime.util.bash.BashJavaUtils.getJmResourceParams(BashJavaUtils.java:101)
+	at org.apache.flink.runtime.util.bash.BashJavaUtils.runCommand(BashJavaUtils.java:68)
+	at org.apache.flink.runtime.util.bash.BashJavaUtils.main(BashJavaUtils.java:56)
+Caused by: org.apache.flink.configuration.IllegalConfigurationException: The configured Total Flink Memory (64.000mb (67108864 bytes)) is less than the configured Off-heap Memory (128.000mb (134217728 bytes)).
+	at org.apache.flink.runtime.util.config.memory.jobmanager.JobManagerFlinkMemoryUtils.deriveFromTotalFlinkMemory(JobManagerFlinkMemoryUtils.java:122)
+	at org.apache.flink.runtime.util.config.memory.jobmanager.JobManagerFlinkMemoryUtils.deriveFromTotalFlinkMemory(JobManagerFlinkMemoryUtils.java:36)
+	at org.apache.flink.runtime.util.config.memory.ProcessMemoryUtils.deriveProcessSpecWithTotalProcessMemory(ProcessMemoryUtils.java:119)
+	at org.apache.flink.runtime.util.config.memory.ProcessMemoryUtils.memoryProcessSpecFromConfig(ProcessMemoryUtils.java:84)
+	at org.apache.flink.runtime.jobmanager.JobManagerProcessUtils.processSpecFromConfig(JobManagerProcessUtils.java:83)
+	at org.apache.flink.runtime.jobmanager.JobManagerProcessUtils.processSpecFromConfigWithNewOptionToInterpretLegacyHeap(JobManagerProcessUtils.java:73)
+	... 3 more
+===== cl_32d92cf3feb5 =====
+INFO  [] - Loading configuration property: state.checkpoints.dir, file:///data/clusters/checkpoints/cl_32d92cf3feb5
+INFO  [] - The derived from fraction jvm overhead memory (51.200mb (53687092 bytes)) is less than its min value 192.000mb (201326592 bytes), min value will be used instead
+Exception in thread "main" org.apache.flink.configuration.IllegalConfigurationException: JobManager memory configuration failed: The configured Total Flink Memory (64.000mb (67108864 bytes)) is less than the configured Off-heap Memory (128.000mb (134217728 bytes)).
+	at org.apache.flink.runtime.jobmanager.JobManagerProcessUtils.processSpecFromConfigWithNewOptionToInterpretLegacyHeap(JobManagerProcessUtils.java:78)
+	at org.apache.flink.runtime.util.bash.BashJavaUtils.getJmResourceParams(BashJavaUtils.java:101)
+	at org.apache.flink.runtime.util.bash.BashJavaUtils.runCommand(BashJavaUtils.java:68)
+	at org.apache.flink.runtime.util.bash.BashJavaUtils.main(BashJavaUtils.java:56)
+Caused by: org.apache.flink.configuration.IllegalConfigurationException: The configured Total Flink Memory (64.000mb (67108864 bytes)) is less than the configured Off-heap Memory (128.000mb (134217728 bytes)).
+	at org.apache.flink.runtime.util.config.memory.jobmanager.JobManagerFlinkMemoryUtils.deriveFromTotalFlinkMemory(JobManagerFlinkMemoryUtils.java:122)
+	at org.apache.flink.runtime.util.config.memory.jobmanager.JobManagerFlinkMemoryUtils.deriveFromTotalFlinkMemory(JobManagerFlinkMemoryUtils.java:36)
+	at org.apache.flink.runtime.util.config.memory.ProcessMemoryUtils.deriveProcessSpecWithTotalProcessMemory(ProcessMemoryUtils.java:119)
+	at org.apache.flink.runtime.util.config.memory.ProcessMemoryUtils.memoryProcessSpecFromConfig(ProcessMemoryUtils.java:84)
+	at org.apache.flink.runtime.jobmanager.JobManagerProcessUtils.processSpecFromConfig(JobManagerProcessUtils.java:83)
+	at org.apache.flink.runtime.jobmanager.JobManagerProcessUtils.processSpecFromConfigWithNewOptionToInterpretLegacyHeap(JobManagerProcessUtils.java:73)
+	... 3 more
+===== env of dedicated =====
+DATAARK_ENGINE_DEDICATED_ENABLED=true
+DATAARK_ENGINE_DEDICATED_JM_MEMORY_MB=512
+DATAARK_ENGINE_DEDICATED_JM_METASPACE_MB=256
+DATAARK_ENGINE_DEDICATED_MAX_CLUSTERS=1
+DATAARK_ENGINE_DEDICATED_MEMORY_BUDGET_MB=2048
+DATAARK_ENGINE_DEDICATED_REST_PORT_END=18520
+DATAARK_ENGINE_DEDICATED_REST_PORT_START=18500
+DATAARK_ENGINE_DEDICATED_RPC_PORT_END=19020
+DATAARK_ENGINE_DEDICATED_RPC_PORT_START=19000
+DATAARK_ENGINE_DEDICATED_STATE_DIR=/data/clusters
+DATAARK_ENGINE_DEDICATED_TM_MEMORY_MB=768
+DATAARK_ENGINE_DEDICATED_TM_METASPACE_MB=256
