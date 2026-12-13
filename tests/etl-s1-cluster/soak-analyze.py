@@ -127,11 +127,21 @@ def main() -> int:
 
     # 1) 一致性 / 全运行
     bad_consistency = [row["ts"] for row in rows if not row.get("consistent")]
-    not_running = [row["ts"] for row in rows if row.get("allRunning") is False]
+    def is_auth_expired(row: dict) -> bool:
+        """该轮是否是"平台令牌过期"造成的状态缺失（历史采样没有 authExpired 字段，靠状态值兜底）。"""
+        if row.get("authExpired"):
+            return True
+        return any(str(item.get("status", "")).startswith("HTTP401") for item in (row.get("runs") or []))
+
+    auth_expired = [row["ts"] for row in rows if is_auth_expired(row)]
+    not_running = [row["ts"] for row in rows
+                   if row.get("allRunning") is False and not is_auth_expired(row)]
     if bad_consistency:
         problems.append(f"不一致轮次 {len(bad_consistency)} 个（首末：{bad_consistency[0]} ~ {bad_consistency[-1]}）")
     if not_running:
         problems.append(f"作业未全运行轮次 {len(not_running)} 个（首末：{not_running[0]} ~ {not_running[-1]}）")
+    if auth_expired:
+        print(f"  ↳ 鉴权失效轮次 {len(auth_expired)} 个（令牌 TTL，属测试脚本问题，已在采样端自动重登录）")
 
     # 2) 内存趋势
     trends = {}

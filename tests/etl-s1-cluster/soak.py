@@ -151,15 +151,30 @@ def sample(started: list[dict], round_no: int) -> dict:
         row["rss_mb"] = {name: rss_mb(container) for name, container in CONTAINERS.items()}
 
         # 4) 状态：每条运行的平台状态 + checkpoint 进度
+        #    注意：登录令牌有 TTL（实测约 12 小时），长稳跑到后半程会全线 401。
+        #    401 是**测试脚本的问题**，不是产品故障——所以这里遇到 401 自动重登录后重试一次，
+        #    仍失败才记 HTTP401（判读脚本会把 HTTP401 归类为"脚本鉴权失效"，不当成作业异常）。
         states = []
         for item in started:
             status, view = p3.api("GET", f"/api/v1/runs/{item['runId']}")
+            if status == 401:
+                p3.SECRETS = p3.load_secrets()
+                p3.login()
+                status, view = p3.api("GET", f"/api/v1/runs/{item['runId']}")
             state = view["data"]["status"] if status == 200 else f"HTTP{status}"
             status_cp, cps = p3.api("GET", f"/api/v1/runs/{item['runId']}/checkpoints")
+            if status_cp == 401:
+                p3.SECRETS = p3.load_secrets()
+                p3.login()
+                status_cp, cps = p3.api("GET", f"/api/v1/runs/{item['runId']}/checkpoints")
             completed = (cps.get("data") or {}).get("completed") if status_cp == 200 else None
             states.append({"task": item["taskId"], "status": state, "checkpointsCompleted": completed})
         row["runs"] = states
+        # 鉴权失效不算"作业没在跑"：把 HTTP401 单独标出，交给判读脚本区分
+        row["authExpired"] = any(str(item["status"]).startswith("HTTP401") for item in states)
         row["allRunning"] = all(item["status"] == "RUNNING" for item in states)
+        if row["authExpired"]:
+            row["allRunning"] = None
     except Exception as exc:  # noqa: BLE001
         row["error"] = str(exc)[:300]
         row["consistent"] = None
