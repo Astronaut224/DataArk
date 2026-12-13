@@ -1,0 +1,6 @@
+{
+  "logProbe": "--- logback/log4j ---\napp.jar\n/opt/flink-1.20.1/conf/logback-session.xml\n/opt/flink-1.20.1/conf/logback.xml\n/opt/flink-1.20.1/conf/logback-console.xml\n",
+  "dbTables": "",
+  "dbTotalMb": "NULL",
+  "checkpointEnv": "DATAARK_ENGINE_CHECKPOINTS_TO_RETAIN=3\nDATAARK_ENGINE_SAVEPOINT_DIRECTORY=file:///tmp/savepoints\nDATAARK_ENGINE_CHECKPOINT_INTERVAL=30s\nDATAARK_ENGINE_CHECKPOINT_STORAGE=\n"
+}

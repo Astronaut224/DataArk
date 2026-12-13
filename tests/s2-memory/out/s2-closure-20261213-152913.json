@@ -1,0 +1,89 @@
+{
+  "table": "scale_src",
+  "rows": 9975000,
+  "conditions": {
+    "1.重复核对不导致存活对象持续增长": {
+      "pass": false,
+      "gc_used_before": 29.0,
+      "gc_used_after": 29.0,
+      "gc_growth_mib": 0.0,
+      "rss_before": 422.0,
+      "rss_after": 772.8,
+      "rss_growth_mib": 350.8,
+      "rounds": [
+        {
+          "round": 1,
+          "range": [
+            1,
+            250000
+          ],
+          "status": "SUCCEEDED",
+          "sourceKeys": 249375,
+          "truncated": false,
+          "rss": 576.4
+        },
+        {
+          "round": 2,
+          "range": [
+            250001,
+            500000
+          ],
+          "status": "SUCCEEDED",
+          "sourceKeys": 249375,
+          "truncated": false,
+          "rss": 560.2
+        },
+        {
+          "round": 3,
+          "range": [
+            500001,
+            750000
+          ],
+          "status": "SUCCEEDED",
+          "sourceKeys": 249375,
+          "truncated": false,
+          "rss": 773.1
+        }
+      ]
+    },
+    "2.千万级核对保持有界内存": {
+      "pass": true,
+      "segments": 40,
+      "scanned_keys": 9975000,
+      "coverage": 1.0,
+      "peak_rss_mib": 859.2,
+      "container_limit_mib": 3072,
+      "gc_used_last_mib": 29.0,
+      "truncated_any": false
+    },
+    "3.并发核对遵守资源准入": {
+      "pass": true,
+      "submitted": 3,
+      "executor_threads": 2,
+      "statuses": [
+        "SUCCEEDED",
+        "SUCCEEDED",
+        "SUCCEEDED"
+      ],
+      "concurrently_running_snapshot": 0
+    },
+    "4.取消后资源正确释放": {
+      "pass": true,
+      "status": "SUCCEEDED",
+      "gc_used_mib": 29.0,
+      "rss_mib": 648.0
+    },
+    "5.截断不得判为完整成功": {
+      "pass": true,
+      "maxKeys": 1000,
+      "status": "SUCCEEDED",
+      "sourceKeys": 1000,
+      "truncated": true,
+      "note": "截断时平台以 truncated=true 标记，报告口径不得当作完整核对"
+    }
+  },
+  "metrics": [],
+  "pass": 4,
+  "fail": 1,
+  "ok": false
+}

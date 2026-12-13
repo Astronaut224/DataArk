@@ -1,0 +1,39 @@
+{
+  "capturedAt": "2026-12-13T15:50:53",
+  "logRotation": {
+    "logFiles": null,
+    "totalMb": null,
+    "rotationConfigured": false,
+    "detail": "--- files ---\n--- total ---\n--- oldest/newest ---\n--- rotation config ---\nsh: 1: \n: not found\nerror: unexpected argument '-\n' found\n\n  tip: to pass '-\n' as a value, use '-- -\n'\n\nUsage: wc [OPTION]... [FILE]...\n\nFor more information, try '--help'.\ntail: option used in invalid context -- 1\nhead: parse error: 0\nhead: parse error: 0\n",
+    "pass": false
+  },
+  "historyGrowth": {
+    "rowCounts": {
+      "task_run": null,
+      "task_run_event": null,
+      "audit_log": null
+    },
+    "databaseMb": null,
+    "retentionConfig": "",
+    "pass": false,
+    "note": "本栈用 MySQL；生产默认 SQLite。判据是「增长有界/可清理」，不是「行数固定」。"
+  },
+  "checkpointRetention": {
+    "retainedConfig": "3（默认）",
+    "storageConfig": "（未配置 ⇒ JobManager 内存）",
+    "jmCheckpointDirFiles": "0",
+    "pass": true,
+    "note": "未配置 checkpoint-storage 时不落盘：无文件堆积风险，但 JM 重启后不可恢复（既有结论）。"
+  },
+  "dateBoundary": {
+    "sourceTotal": 15,
+    "sourceByDay": {
+      "2026-01-01": 5,
+      "2026-01-02": 5,
+      "2026-01-03": 5
+    },
+    "skipped": true,
+    "reason": "未提供任务（TIME 模式需要既有任务或数据源）",
+    "pass": false
+  }
+}

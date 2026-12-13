@@ -1,0 +1,171 @@
+{
+  "mode": "shared",
+  "rounds": 20,
+  "before": {
+    "metaspace_mib": 181.34,
+    "classes_loaded": 32184,
+    "classes_unloaded": 835,
+    "threads": 112
+  },
+  "after": {
+    "metaspace_mib": 0.0,
+    "classes_loaded": null,
+    "classes_unloaded": null,
+    "threads": null
+  },
+  "perRound": [
+    {
+      "round": 1,
+      "task": "task_b520f14e904b4ba0",
+      "steps": {
+        "submit": "RUNNING",
+        "stop_graceful": "CANCELED",
+        "resume": "RUNNING",
+        "cancel": "CANCELED"
+      },
+      "savepoint": false,
+      "vitals": {
+        "metaspace_mib": 181.58,
+        "classes_loaded": 37581,
+        "classes_unloaded": 908,
+        "threads": 119
+      },
+      "platform_procs": 1
+    },
+    {
+      "round": 2,
+      "task": "task_bdfb698a52fc48e9",
+      "steps": {
+        "submit": "RUNNING",
+        "stop_graceful": "CANCELED",
+        "resume": "RUNNING",
+        "cancel": "CANCELED"
+      },
+      "savepoint": false,
+      "vitals": {
+        "metaspace_mib": 213.62,
+        "classes_loaded": 41495,
+        "classes_unloaded": 908,
+        "threads": 125
+      },
+      "platform_procs": 1
+    },
+    {
+      "round": 3,
+      "task": "task_65ccd5207d604da7",
+      "steps": {
+        "submit": "RUNNING",
+        "stop_graceful": "CANCELED"
+      },
+      "savepoint": false,
+      "error": "TimeoutError: timed out"
+    },
+    {
+      "round": 4,
+      "task": "task_6dd3ba3703444a66",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': 'f1df81c2-0b3f-4f58-9146-7d4bcc61054b'}"
+    },
+    {
+      "round": 5,
+      "task": "task_ad22103e08b74175",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': '9e73e231-c910-4894-a36e-adfb0b02a981'}"
+    },
+    {
+      "round": 6,
+      "task": "task_17d80f7ccba94e0c",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': 'f36f59a0-69e5-4500-8441-28ff85db824e'}"
+    },
+    {
+      "round": 7,
+      "task": "task_32246113017b461f",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': '4d9542ab-4bdd-4b43-82d1-740fe80b8f08'}"
+    },
+    {
+      "round": 8,
+      "task": "task_21b0ba5980274712",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': '52cfc6ce-f4d7-4f8f-b897-486e5a2d57d2'}"
+    },
+    {
+      "round": 9,
+      "task": "task_649ff5933261499a",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': '60dd4256-a198-4ec5-9eb6-31de4ec6675e'}"
+    },
+    {
+      "round": 10,
+      "task": "task_44822981b8ba4ea4",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': 'f21e93e4-92b4-442b-8100-22e7dcc44502'}"
+    },
+    {
+      "round": 11,
+      "task": "task_2a4a226936eb4bf3",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': 'dcd3966d-831a-4af1-941d-dd64c4dcf259'}"
+    },
+    {
+      "round": 12,
+      "task": "task_7e158f7fa2f94c88",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': 'dfc7043e-98e7-4b03-9fe6-6444b623159e'}"
+    },
+    {
+      "round": 13,
+      "task": "task_6b7d8463f13643f3",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': '88c791af-cf73-46a0-95f8-54c228418496'}"
+    },
+    {
+      "round": 14,
+      "task": "task_55b8744866e441e7",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': '3c8ab395-5a4c-48b9-9cb3-41e3379ff4b8'}"
+    },
+    {
+      "round": 15,
+      "task": "task_073ad20119554d98",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': '316f20c2-be34-4a12-8f68-ba23173add73'}"
+    },
+    {
+      "round": 16,
+      "task": "task_1d024ef33ae145e4",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': '8b51501e-d591-411e-b1c7-c5160b9983bc'}"
+    },
+    {
+      "round": 17,
+      "task": "task_0b42799dd2dc45fa",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': '04f2f2ec-4adc-496d-b0e7-b219d12b6da5'}"
+    },
+    {
+      "round": 18,
+      "task": "task_26707a652bd14329",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': '67ba84ab-ecc8-4af9-b796-920c0656ce3f'}"
+    },
+    {
+      "round": 19,
+      "task": "task_5a4f1db87b904e3c",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': '83240013-3edb-49a9-b318-712e7294e873'}"
+    },
+    {
+      "round": 20,
+      "task": "task_2acc7cb9c02a4fa8",
+      "steps": {},
+      "error": "RuntimeError: 提交失败 502 {'code': 'ENGINE_CALL_FAILED', 'message': '查询集群概览失败：无法连接 Flink REST（http://flink-jm:8081）', 'traceId': '4c9863ad-2d2a-4b49-a78c-50594bdd168e'}"
+    }
+  ],
+  "metaspace_growth_mib": -181.34,
+  "per_round_mib": -9.067,
+  "classes_growth": -32184,
+  "pass": 0,
+  "fail": 0
+}
