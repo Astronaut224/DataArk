@@ -1,49 +1,45 @@
-# S2/GL10 资源保护 override：给 loop 栈的关键组件设 cgroup 内存上限
+# 资源保护 override：给 loop 栈的关键组件设 cgroup 内存上限。
 #
 # 为什么要单独一个文件：`mem_limit: ${VAR:-}` 在空值时 compose 直接报
 # "invalid size"，所以不能写进基础 compose 当"可选开关"。
 #
-# 背景（2026-12-13 实测两次）：本机 WSL2 默认最多拿宿主内存的 50%（约 16 GiB），
+# 背景（2026-12-13 实测三次）：本机 WSL2 默认最多拿宿主内存的 50%（约 16 GiB），
 # 而基础 compose 里 `taskmanager.memory.process.size` 默认 8192m × 2 个 TM = 16 GiB，
-# 再叠加 Doris BE、MySQL 与平台进程 ⇒ **Docker 引擎整体崩溃**（不是容器 OOM，
-# 是 WSL 虚拟机被压垮，宿主侧 `docker` 直接连不上 npipe）。
-# 同一次事故里核对作业正在跑，因此这条与 GL10 直接相关，不只是 S2 的事。
+# 再叠加 Doris BE/FE、MySQL 与平台进程 ⇒ Docker 引擎整体崩溃（不是容器 OOM，
+# 是 WSL 虚拟机被压垮，宿主侧 docker 直接连不上 npipe）。
+#
+# 一致性铁律（2026-12-13 实测踩过）：容器上限必须 ≥ 组件自报的进程内存
+#   - Flink JM/TM：jobmanager/taskmanager.memory.process.size（compose.loop.yml 固定 2048m）
+#   - Doris FE：fe.conf 的 JVM 堆（默认 2g）
+#   - Doris BE：mem_limit（BE 自己按物理内存比例规划）
+# 给得比自报值小，进程会被 cgroup 直接 OOM kill，而日志里只看到"进程没了"。
+# 实测：FE 给 1500m 时稳定跑在 1497/1500（临界）；给 2560m 时又跑到 2519/2560（98%），
+# 因此 FE 下限按 3.5g 给；JM 给 1500m 时 1139/1500（76%）。
 #
 # 用法（隔离测试环境）：
-#   DATAARK_LOOP_SERVER_MEM_LIMIT=3g DATAARK_LOOP_BE_MEM_LIMIT=4g \
+#   DATAARK_LOOP_SERVER_MEM_LIMIT=3g DATAARK_LOOP_BE_MEM_LIMIT=3g \
 #   docker compose --env-file .loop/compose.env -f deploy/compose/compose.loop.yml \
 #     -f deploy/compose/compose.mem-limit.yml up -d
 #
-# 取值依据（实测峰值）：平台核对 2 并发 × 50 万键 ≈ 1.8 GiB、Doris BE 千万级补数 ≈ 2.9 GiB、
-# 千万级核对 ≈ 2.2 GiB。留 30%~50% 余量后：平台 3g、BE 4g 足够，且总和仍远小于 WSL VM。
-# 一致性铁律（2026-12-13 实测踩过）：**容器上限必须 ≥ 组件自报的进程内存**
-#   - Flink JM/TM：`jobmanager/taskmanager.memory.process.size`（compose.loop.yml 固定 2048m）
-#   - Doris FE：`fe.conf` 的 JVM 堆（默认 2g）
-#   - Doris BE：`mem_limit`（BE 自己按物理内存比例规划）
-# 给得比自报值小，JVM 会被 cgroup 直接 OOM kill，而日志里只看到"进程没了"。
-# 实测：FE 给 1500m 时稳定跑在 1497/1500（随时被杀）；JM 给 1500m 时 1139/1500（76%）。
-
+# 取值依据（实测峰值）：平台核对 2 并发 × 50 万键 ≈ 1.8 GiB（改造后 0.79~1.3 GiB）、
+# Doris BE 千万级补数 ≈ 2.9 GiB、千万级核对 ≈ 1.6~2.2 GiB、FE 稳态 ≈ 2.6 GiB。
 services:
   dataark-server:
-    # 平台容器上限；JVM 的 -XX:MaxRAMPercentage=70 会按**这个上限**算堆（而不是整机）
+    # 平台容器上限；JVM 的 -XX:MaxRAMPercentage=70 会按这个上限算堆（而不是整机）
     mem_limit: ${DATAARK_LOOP_SERVER_MEM_LIMIT:-3g}
 
   taskmanager:
-    # 必须 ≥ `taskmanager.memory.process.size`（compose.loop.yml 里 2048m），同 JM 的道理
+    # 必须 >= taskmanager.memory.process.size（compose.loop.yml 里 2048m）
     mem_limit: ${DATAARK_LOOP_TM_MEM_LIMIT:-2560m}
 
   doris-be:
     # Doris BE 是千万级核对/补数里最容易吃内存的组件（MemTracker/查询/Compaction 都在这里）
-    mem_limit: ${DATAARK_LOOP_BE_MEM_LIMIT:-4g}
+    mem_limit: ${DATAARK_LOOP_BE_MEM_LIMIT:-3g}
 
   doris-fe:
-    # 实测教训：给 1500m 时 FE 稳定跑在 1497/1500（随时被 OOM kill）。
-    # Doris FE 默认 JVM 堆就要 2g（fe.conf 的 JAVA_OPTS -Xmx），再叠元数据/连接，
-    # 所以下限应按 2.5g 给，不能"看着够用"就给 1.5g。
-    mem_limit: ${DATAARK_LOOP_FE_MEM_LIMIT:-2560m}
+    # FE 的 JVM 堆默认 2g，加元数据/连接后实测能到 2.6 GiB ⇒ 上限给 3.5g
+    mem_limit: ${DATAARK_LOOP_FE_MEM_LIMIT:-3584m}
 
   flink-jm:
-    # 注意：必须 ≥ `jobmanager.memory.process.size`（compose.loop.yml 里固定 2048m），
-    # 否则 JVM 会被 cgroup 直接 OOM kill。实测 1500m 上限时 JM 已用到 1228 MB（82%），
-    # 长稳跑到一半就被杀——这类"配置自相矛盾"比内存泄漏更难查。
+    # 必须 >= jobmanager.memory.process.size（2048m），否则 JVM 会被 cgroup OOM kill
     mem_limit: ${DATAARK_LOOP_JM_MEM_LIMIT:-2560m}

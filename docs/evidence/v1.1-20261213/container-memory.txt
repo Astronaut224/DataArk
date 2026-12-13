@@ -1,0 +1,6 @@
+﻿dataark-loop-dataark-server-1 limit=3072MiB used=421MiB restarts=0
+dataark-loop-flink-jm-1 limit=2560MiB used=1508MiB restarts=0
+dataark-loop-taskmanager-1 limit=2560MiB used=1228MiB restarts=0
+dataark-loop-doris-be-1 limit=3072MiB used=1560MiB restarts=0
+dataark-loop-doris-fe-1 limit=2560MiB used=2519MiB restarts=0
+dataark-loop-mysql-1 limit=0MiB used=588MiB restarts=0

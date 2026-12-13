@@ -1,0 +1,9 @@
+﻿
+dataark-loop-taskmanager-1	Up 15 hours	flink:1.20.1-scala_2.12-java17
+dataark-loop-doris-be-1	Up 15 hours	apache/doris:be-3.1.4
+dataark-loop-doris-fe-1	Up 15 hours	apache/doris:fe-3.1.4
+dataark-loop-flink-jm-1	Up 15 hours	flink:1.20.1-scala_2.12-java17
+dataark-loop-dataark-server-1	Up 16 hours (healthy)	dataark/loop-server:0.3.0-diag
+dataark-loop-mysql-1	Up 16 hours (healthy)	mysql:8.0
+
+

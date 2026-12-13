@@ -1,0 +1,12 @@
+﻿
+name   state   jid                             
+----   -----   ---                             
+soak-3 RUNNING d12dfc8c555ecd541aac4d9b98b4433a
+soak-2 RUNNING d619f64dba00ec9822937f568d8c1b60
+soak-1 RUNNING 1bab468ca87a4f60163b13a5316eaf72
+
+
+
+soak-3 RUNNING completed=1802 failed=0 restored=0 in_progress=0
+soak-2 RUNNING completed=1802 failed=0 restored=0 in_progress=0
+soak-1 RUNNING completed=1803 failed=0 restored=0 in_progress=0

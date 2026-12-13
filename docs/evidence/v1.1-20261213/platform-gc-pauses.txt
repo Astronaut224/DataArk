@@ -1,0 +1,51 @@
+﻿
+[2026-12-12T16:20:48.445+0000][0.644s][info][gc,start    ] GC(0) Pause Young (Normal) (G1 Evacuation Pause)
+[2026-12-12T16:20:48.455+0000][0.654s][info][gc          ] GC(0) Pause Young (Normal) (G1 Evacuation Pause) 37M->19M(49
+M) 10.052ms
+[2026-12-12T16:20:48.675+0000][0.874s][info][gc,start    ] GC(1) Pause Young (Normal) (G1 Evacuation Pause)
+[2026-12-12T16:20:48.684+0000][0.883s][info][gc          ] GC(1) Pause Young (Normal) (G1 Evacuation Pause) 37M->20M(49
+M) 9.106ms
+[2026-12-12T16:20:48.949+0000][1.148s][info][gc,start    ] GC(2) Pause Young (Normal) (G1 Evacuation Pause)
+[2026-12-12T16:20:48.956+0000][1.155s][info][gc          ] GC(2) Pause Young (Normal) (G1 Evacuation Pause) 38M->22M(49
+M) 6.797ms
+[2026-12-12T16:20:49.219+0000][1.419s][info][gc,start    ] GC(3) Pause Young (Concurrent Start) (Metadata GC Threshold)
+[2026-12-12T16:20:49.229+0000][1.428s][info][gc          ] GC(3) Pause Young (Concurrent Start) (Metadata GC Threshold)
+ 31M->23M(49M) 9.301ms
+[2026-12-12T16:20:49.236+0000][1.436s][info][gc,start    ] GC(4) Pause Remark
+[2026-12-12T16:20:49.239+0000][1.438s][info][gc          ] GC(4) Pause Remark 23M->23M(49M) 2.631ms
+[2026-12-12T16:20:49.243+0000][1.443s][info][gc,start    ] GC(4) Pause Cleanup
+[2026-12-12T16:20:49.244+0000][1.443s][info][gc          ] GC(4) Pause Cleanup 23M->23M(49M) 0.467ms
+[2026-12-12T16:20:49.740+0000][1.939s][info][gc,start    ] GC(5) Pause Young (Prepare Mixed) (G1 Evacuation Pause)
+[2026-12-12T16:20:49.746+0000][1.945s][info][gc          ] GC(5) Pause Young (Prepare Mixed) (G1 Evacuation Pause) 42M-
+>24M(49M) 6.269ms
+[2026-12-12T16:20:50.048+0000][2.247s][info][gc,start    ] GC(6) Pause Young (Mixed) (G1 Evacuation Pause)
+[2026-12-12T16:20:50.054+0000][2.253s][info][gc          ] GC(6) Pause Young (Mixed) (G1 Evacuation Pause) 42M->24M(49M
+) 6.368ms
+[2026-12-12T16:20:50.275+0000][2.474s][info][gc,start    ] GC(7) Pause Young (Concurrent Start) (G1 Evacuation Pause)
+[2026-12-12T16:20:50.284+0000][2.483s][info][gc          ] GC(7) Pause Young (Concurrent Start) (G1 Evacuation Pause) 4
+3M->26M(49M) 9.406ms
+[2026-12-12T16:20:50.297+0000][2.496s][info][gc,start    ] GC(8) Pause Remark
+[2026-12-12T16:20:50.300+0000][2.499s][info][gc          ] GC(8) Pause Remark 28M->28M(49M) 3.410ms
+[2026-12-12T16:20:50.308+0000][2.507s][info][gc,start    ] GC(8) Pause Cleanup
+[2026-12-12T16:20:50.308+0000][2.507s][info][gc          ] GC(8) Pause Cleanup 28M->28M(49M) 0.336ms
+[2026-12-12T16:20:50.505+0000][2.704s][info][gc,start    ] GC(9) Pause Young (Prepare Mixed) (G1 Evacuation Pause)
+[2026-12-12T16:20:50.514+0000][2.713s][info][gc          ] GC(9) Pause Young (Prepare Mixed) (G1 Evacuation Pause) 43M-
+>28M(50M) 9.479ms
+[2026-12-12T16:20:50.901+0000][3.100s][info][gc,start    ] GC(10) Pause Young (Mixed) (G1 Evacuation Pause)
+[2026-12-12T16:20:50.908+0000][3.107s][info][gc          ] GC(10) Pause Young (Mixed) (G1 Evacuation Pause) 43M->29M(60
+M) 7.249ms
+[2026-12-12T16:20:51.434+0000][3.633s][info][gc,start    ] GC(11) Pause Young (Concurrent Start) (G1 Evacuation Pause)
+[2026-12-12T16:20:51.440+0000][3.639s][info][gc          ] GC(11) Pause Young (Concurrent Start) (G1 Evacuation Pause) 
+52M->29M(60M) 6.445ms
+[2026-12-12T16:20:51.451+0000][3.650s][info][gc,start    ] GC(12) Pause Remark
+[2026-12-12T16:20:51.454+0000][3.653s][info][gc          ] GC(12) Pause Remark 29M->29M(60M) 2.930ms
+[2026-12-12T16:20:51.458+0000][3.657s][info][gc,start    ] GC(12) Pause Cleanup
+[2026-12-12T16:20:51.458+0000][3.658s][info][gc          ] GC(12) Pause Cleanup 29M->29M(60M) 0.393ms
+[2026-12-12T16:20:51.962+0000][4.161s][info][gc,start    ] GC(13) Pause Young (Prepare Mixed) (G1 Evacuation Pause)
+[2026-12-12T16:20:51.968+0000][4.167s][info][gc          ] GC(13) Pause Young (Prepare Mixed) (G1 Evacuation Pause) 53M
+->29M(60M) 5.702ms
+[2026-12-12T16:20:52.429+0000][4.629s][info][gc,start    ] GC(14) Pause Young (Mixed) (G1 Evacuation Pause)
+[2026-12-12T16:20:52.435+0000][4.634s][info][gc          ] GC(14) Pause Young (Mixed) (G1 Evacuation Pause) 55M->29M(60
+M) 5.732ms
+
+

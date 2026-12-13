@@ -1,0 +1,72 @@
+{
+  "startedAt": "2026-12-13T00:20:53",
+  "stoppedAt": "2026-12-13T15:25:43",
+  "spanHours": 14.76,
+  "samples": 166,
+  "rounds": 166,
+  "consistentRounds": 166,
+  "inconsistentRounds": [],
+  "authExpiredRounds": 31,
+  "notRunningRounds": [],
+  "rss": {
+    "platform": {
+      "min": 376.7,
+      "max": 402.5,
+      "head": 389.4,
+      "tail": 397.6
+    },
+    "jm": {
+      "min": 1069.1,
+      "max": 1538.0,
+      "head": 1449.2,
+      "tail": 1501.4
+    },
+    "tm1": {
+      "min": 1191.9,
+      "max": 1239.0,
+      "head": 1218.4,
+      "tail": 1202.5
+    }
+  },
+  "checkpoints": {
+    "samples": 33,
+    "first": {
+      "soak-3": 1451,
+      "soak-2": 1451,
+      "soak-1": 1452
+    },
+    "last": {
+      "soak-1": 1772,
+      "soak-3": 1771,
+      "soak-2": 1772
+    },
+    "failed_total": 0,
+    "restored_total": 0,
+    "abnormal_rows": []
+  },
+  "stopped": [
+    {
+      "task": "soak-3",
+      "run": "run_594f527b8e984831",
+      "status_before": "RUNNING",
+      "cancel_http": 200
+    },
+    {
+      "task": "soak-2",
+      "run": "run_23f9d74a4b7d4a84",
+      "status_before": "RUNNING",
+      "cancel_http": 200
+    },
+    {
+      "task": "soak-1",
+      "run": "run_731a325c34c7446f",
+      "status_before": "RUNNING",
+      "cancel_http": 200
+    }
+  ],
+  "verdict": {
+    "consistency": "通过",
+    "jobsAlive": "通过",
+    "duration": "实测 14.76 小时；24h/72h 未完成（本次授权明确延期，不相乘为通过）"
+  }
+}

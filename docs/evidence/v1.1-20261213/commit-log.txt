@@ -1,0 +1,20 @@
+﻿c8d2a1a fix(soak): 平台令牌 TTL 过期导致状态列 401 —— 采样端自动重登录 + 判读端区分
+3245567 docs(gate): 长稳 5 小时数据 + 深层健康检查（0 容器重启、checkpoint 608/608/609 零失败）
+9ab813f docs: 新增 V1.1 验收交付汇总（支持范围/性能容量/生产建议/残留风险/门禁状态）
+c55eabf fix(soak): JM 判据改为"元空间 + 老年代回收"，不再用 RSS 判泄漏
+3ada6c2 docs(gate): JM 堆 55 分钟观测证据（peak 1002→GC→154 MiB、Old GC=0、Metaspace 稳定 ⇒ 非泄漏非 S1）
+cd4182b docs(gate): 记录长稳首小时数据与 JM「已提交堆 vs 元空间」的判读口径
+0ba72b8 fix(soak): 判读脚本必须用"堆/元空间"区分已提交堆增长与真泄漏
+d701b40 fix(compose): 内存上限必须 ≥ 组件自报进程内存（FE 1497/1500、JM 1139/1500 实测临界）
+ea6738d test(soak): 长稳判读脚本（趋势/存活集/checkpoint/重启的可执行判据）+ G-GATE 记录运行中实测
+075c9dd test(gl14): 大规模档位脚本（多任务并发/中等规模/资源峰值/隔离性/容量准入）
+b0436c4 docs(adr): ADR-0063 所有 CDC 作业默认注入作业级 checkpoint（根因、否决方案、代价与 SLA 口径）
+9c54280 docs: 风险登记补 S2（与 S1 分开管理）+ 并行度/区间缺陷标记为已闭环
+35e6a3e docs: 重写发版就绪报告 + 补 14~17 轮进度（并行度/GL5/GL10/环境事故）
+680a4ea feat(gl5): 按授权解除 partial_columns×DELETE 默认拒绝（9 项条件真机全通过）
+7b48ff7 feat(parallelism): 解除已验证范围的并行度护栏（1~4），并补齐深层验收脚本
+5a59ae0 fix(backfill): 区间边界加固 —— end+1 与宽度改用 BigInteger，Long.MAX_VALUE 不再误判
+f973697 fix(engine): 所有集群统一注入作业级 checkpoint —— 修复并行度>1 增量静默丢失
+2f815c9 perf(reconcile): 核对改流式 + 紧凑索引，单作业存活集 1372→372 MiB（S2 定性）
+fd2c729 docs(gl14): 记录长稳期间平台 RSS 涨到 7.9GiB 不回落（未定性，需 jcmd/GC 视图）
+c8dbef3 fix(backfill): 区间上界被当开区间导致静默漏行（补数/核对都受影响）+ 真机验证

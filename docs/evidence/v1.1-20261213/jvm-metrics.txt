@@ -1,0 +1,4 @@
+﻿JM.Threads = 133
+JM.Metaspace = 190146672
+JM.HeapUsed = 450670840
+JM.HeapCommitted = 1530920960
