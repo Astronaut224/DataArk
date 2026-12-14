@@ -95,6 +95,32 @@
 > 本手册第 8 步的**历史补数不需要 Flink**，可以先完整验证跨网链路；
 > 只有想测「实时增量」时才需要按第 9 步额外装 Flink。
 
+> **坑 4：想看「数据转换（ETL）」界面，只改 `.env` 不够——还要确认 compose 透传。**
+> ETL 入口由服务端能力清单决定：`GET /api/v1/etl/capabilities` 返回 **403 `ETL_DISABLED`** 时，
+> 任务编辑弹窗里「表与字段映射」下的 **「数据转换（ETL）」开关整行不渲染**（这是刻意设计：
+> 关闭时前端与旧版逐字节一致，不会出现"点了报错"的死入口）。
+>
+> 开启要**同时**满足两点，缺一个都还是 403：
+> 1. `.env` 里 `DATAARK_ETL_ENABLED=true`；
+> 2. `deploy/compose/compose.images.yml` 的 `environment:` 里有该变量的透传
+>    （**2026-12-14 修**：历史上这份 compose 漏了 `DATAARK_ETL_ENABLED` 与 `DATAARK_ETL_L4_MODE`，
+>    导致"按文档设了 true 却依然 403"，排查时容易误判成"新功能没部署"）。
+>
+> 改完只重建平台容器（web/flink 不用动）：
+> ```bash
+> cd /data/dataark/src
+> docker compose --env-file .env -f deploy/compose/compose.images.yml --profile cdc \
+>   up -d --no-deps --force-recreate dataark-server
+> ```
+> 判定成功的三条实证（缺一条就是没开成）：
+> - 容器内 `DATAARK_ETL_ENABLED=true`；
+> - 启动日志有 `ETL 已启用：L4 校验策略=required（DATAARK_ENGINE_FLINK_CDC_HOME=已配置）`；
+> - `GET /api/v1/etl/capabilities` 返回 **200 且 `"enabled":true`**。
+>
+> 前端是**打开弹窗时**拉能力清单，所以开关开好后**重新打开一次任务编辑弹窗**即可，不必刷新页面。
+> L4（编译校验）依赖 `DATAARK_ENGINE_FLINK_CDC_HOME`（`-cdc` 镜像里是 `/opt/flink-cdc`）；
+> 若用精简镜像，L4 不可用而 `l4-mode=required` 时会拒绝保存 ETL 配置——那时要么换 `-cdc` 镜像，要么显式接受 `l4-mode=off`（仅开发环境）。
+
 ---
 
 ## 3. 五步总览
