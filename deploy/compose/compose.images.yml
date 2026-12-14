@@ -67,6 +67,13 @@ services:
       DATAARK_ENGINE_QUEUE_INTERVAL_SECONDS: ${DATAARK_ENGINE_QUEUE_INTERVAL_SECONDS:-20}
       DATAARK_ENGINE_SLOT_BUDGET: ${DATAARK_ENGINE_SLOT_BUDGET:-}
       DATAARK_ENGINE_MAX_PARALLELISM_PER_TASK: ${DATAARK_ENGINE_MAX_PARALLELISM_PER_TASK:-64}
+      # 实时 ETL（P4）：**默认关闭**。关闭时 /api/v1/etl/* 一律 403 + ETL_DISABLED、
+      # 前端「数据转换（ETL）」开关不渲染、也不加载 L4 校验器（省资源且不在生产引入 CDC 依赖）。
+      # 开启前提见 docs/ETL-RELEASE-READINESS.md：本体能力已验收，但 S1（共享集群元空间残留）
+      # 与 GL5 单 TM 故障恢复仍有未通过项，开之前请按该文档的资源建议部署。
+      # L4 策略 required（默认）= 编译校验不可用就拒绝保存 ETL 配置；off 只允许开发环境用。
+      DATAARK_ETL_ENABLED: ${DATAARK_ETL_ENABLED:-false}
+      DATAARK_ETL_L4_MODE: ${DATAARK_ETL_L4_MODE:-required}
       JAVA_OPTS: ${DATAARK_SERVER_JAVA_OPTS:--XX:MaxRAMPercentage=75}
     ports:
       # 默认 8081，避免与 dataark-web 的 8080 冲突
