@@ -1,6 +1,6 @@
 # ADR-0065：路线 3（原 P6）——独立的 Flink SQL 流式任务通道立项
 
-- 状态：已采纳（2026-12-29；首期双表 INNER JOIN PoC 已完成，生产化未开始）
+- 状态：已采纳（2026-12-29；首期双表 INNER JOIN PoC 已完成，首期正式规格已定稿，生产化未开始）
 - 日期：2026-12-29
 - 相关：[ADR-0061 受限 ETL 表达式](ADR-0061-etl-constrained-expressions.md)、
   [ADR-0062 S1 每作业专属集群](ADR-0062-s1-per-job-jm.md)、
@@ -10,6 +10,7 @@
   [ETL-NEXT-PLAN](../ETL-NEXT-PLAN.md) 批次 E
 - 影响面：新的 `mysql-cdc → Flink SQL → Doris` 流式任务通道（新任务类型、新运行器/提交路径、
   独立版本/状态模型）；不改动现有 CDC pipeline/YAML 通道与批次 S
+- 首期正式规格：[ETL-FLINK-SQL-STREAMING-SPEC](../ETL-FLINK-SQL-STREAMING-SPEC.md)；发布 Issue：[#11](https://github.com/Astronaut224/DataArk/issues/11)
 
 ## 背景
 
@@ -196,5 +197,7 @@ SQL 是平台生成形态的 Flink DDL：两个 `mysql-cdc` 源表 + `doris` sin
 - [官方 Streaming ETL 教程](https://nightlies.apache.org/flink/flink-cdc-docs-stable/zh/docs/connectors/flink-sources/tutorials/build-streaming-etl-tutorial/)（Flink CDC 3.7 文档；参考/假设来源）
 - [ETL-PLAN](../ETL-PLAN.md) §6.9（SQL 任务权限模型）、§7.1（P6 预研出口）、§5.2（未验证清单）
 - [ETL-NEXT-PLAN](../ETL-NEXT-PLAN.md) 批次 E / 批次 S
+- [ETL-FLINK-SQL-STREAMING-SPEC](../ETL-FLINK-SQL-STREAMING-SPEC.md)（首期双表 INNER JOIN → Doris 正式规格）
+- Issue [#11](https://github.com/Astronaut224/DataArk/issues/11)（路线 3 首期正式规格，`ready-for-agent`）
 - [ETL-SQL-TABLE-INPUT-SPEC](../ETL-SQL-TABLE-INPUT-SPEC.md)（S 范围外说明）
 - [ETL-FUNCTION-WHITELIST](../ETL-FUNCTION-WHITELIST.md)（S 的函数白名单与边界）

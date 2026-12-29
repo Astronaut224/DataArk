@@ -4098,3 +4098,26 @@ SQL 是平台生成形态的 Flink DDL（两个 `mysql-cdc` 源表 + `doris` sin
 详细证据见 [ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md)「PoC 实测证据」。
 **仍未验证/未开始**：exactly-once、吞吐/长稳/并行度矩阵、LEFT JOIN/聚合/窗口、平台新任务类型
 与 UI/API 接入、生产化实现；全部为合成小数据与临时环境，真实地址/口令未入库。
+
+### 2026-12-29（路线 3 首期正式规格）Flink SQL 流式任务：双表 INNER JOIN → Doris
+
+批次 S 已由提交 `02d23c4` 完成（T01–T09，真机验收通过）。按用户指示，把路线 3 从 ADR-0065 + PoC 推进到
+**首期正式规格**：[ETL-FLINK-SQL-STREAMING-SPEC](ETL-FLINK-SQL-STREAMING-SPEC.md)（状态：正式规格·首期切片），
+并同步 ADR-0065、ETL-NEXT-PLAN 批次 E。
+
+**规格要点（详见文档 D1–D12）**：
+
+- 独立任务类型 `FLINK_SQL_STREAM`、独立三表（`flink_sql_task` / `_version` / `_run`）与 `/api/v1/flink-sql/**` 资源；不改 `sync_task*`、`TaskSpec*`、S 与既有 CDC 任务；
+- 首期只支持同一 MySQL 数据源的两张表 INNER JOIN → 人工预建的 Doris UNIQUE KEY 表；右表 ON 列须包含唯一键、目标 Unique Key 须来自左表主键（拒绝多对多/一对多）；无 `*` 投影，列引用别名限定；输出按名称全覆盖目标表列；
+- 平台生成 Flink 逻辑 DDL + INSERT 外壳，用户只写受控 SELECT；首期类型候选 INT/BIGINT/DECIMAL/VARCHAR（逐项实测入能力清单；PoC 已验 INT/DECIMAL/VARCHAR）；函数白名单初始为空并按能力清单逐项开放；
+- 校验四态（PASSED/FAILED/L4_UNAVAILABLE/UNVERIFIED），静态 + L4 离线编译（不提交、不连库），未通过/不可用禁止保存与启动；保存/启动服务端重验，版本不可变、结构指纹漂移阻止启动；
+- 只走专属集群、并行度固定 1、不排队；运行器沿用 PoC 路径（SQL Client `sql-client.sh embedded -f`）与锁定 jar；停止=取消，不做保存点恢复；
+- 目标表独占；口令只在提交时解密、不入版本/API/UI/审计/日志，临时 SQL 文件 0600 并在提交后删除；新开关 `dataark.flink-sql.enabled` 默认 false。
+
+**新增收敛（开发前确认）**：同源双表、右表唯一键/目标键来自左表主键、无 `*` 且别名限定、首期类型/函数清单口径、
+并行度固定 1、目标表独占、不排队、不做保存点恢复、开关名与独立命名空间/表名 — 见规格「本规格新增的实现收敛」。
+
+**验证状态**：本轮只写文档与核对代码，未改代码、未启动实例、未跑测试；新增功能均**未实现/未验证**。
+ADR-0065 的 PoC 证据仍仅限其声明范围。已发布正式规格 Issue
+[`#11`](https://github.com/Astronaut224/DataArk/issues/11)（open，标签 `ready-for-agent`）；
+本轮未拆分子任务 issue。
