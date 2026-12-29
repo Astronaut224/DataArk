@@ -79,23 +79,40 @@ public class FlinkSqlRunService {
     public FlinkSqlRunView start(String taskId) {
         // 先用任务服务确认任务存在（404），再检查并发与执行能力，最后做昂贵重验。
         taskService.get(taskId);
-        if (runRepository.findActive(taskId).isPresent()) {
-            throw new ApiException(HttpStatus.CONFLICT, ErrorCodes.FLINK_SQL_TASK_ACTIVE_RUN,
-                    "该 Flink SQL 任务已有活跃运行；请先停止后再启动");
+        StartableVersion startable;
+        try {
+            if (runRepository.findActive(taskId).isPresent()) {
+                throw new ApiException(HttpStatus.CONFLICT, ErrorCodes.FLINK_SQL_TASK_ACTIVE_RUN,
+                        "该 Flink SQL 任务已有活跃运行；请先停止后再启动");
+            }
+            if (!dedicatedClusters.enabled()) {
+                throw new ApiException(HttpStatus.CONFLICT, ErrorCodes.FLINK_SQL_DEDICATED_DISABLED,
+                        "Flink SQL 运行只支持专属 Flink 集群，但当前未启用专属集群能力"
+                                + "（dataark.engine.dedicated.enabled=false）；请联系管理员开启，"
+                                + "首期不提供共享集群降级或排队");
+            }
+            runner.requireReady();
+            startable = taskService.prepareStart(taskId);
+            if (startable.evaluation().input() == null || startable.spec().queryModel() == null) {
+                throw new ApiException(HttpStatus.CONFLICT, ErrorCodes.FLINK_SQL_UNVERIFIED,
+                        "已保存版本缺少可执行的查询模型或元数据，不能启动");
+            }
+            Optional<String> capacity = dedicatedClusters.capacityProblem();
+            if (capacity.isPresent()) {
+                throw new ApiException(HttpStatus.CONFLICT, ErrorCodes.FLINK_SQL_DEDICATED_CAPACITY,
+                        capacity.get() + "；首期不排队，未创建集群或提交作业");
+            }
+        } catch (ApiException e) {
+            auditLogRepository.recordFailure("FLINK_SQL_RUN_REJECT", "flink_sql_task", taskId,
+                    "task=" + taskId + ",code=" + e.code() + ",reason=" + safeMessage(e));
+            throw e;
+        } catch (RuntimeException e) {
+            String message = safeMessage(e);
+            auditLogRepository.recordFailure("FLINK_SQL_RUN_REJECT", "flink_sql_task", taskId,
+                    "task=" + taskId + ",code=INTERNAL_ERROR,reason=" + message);
+            throw e;
         }
-        if (!dedicatedClusters.enabled()) {
-            throw new ApiException(HttpStatus.CONFLICT, ErrorCodes.FLINK_SQL_DEDICATED_DISABLED,
-                    "Flink SQL 运行只支持专属 Flink 集群，但当前未启用专属集群能力"
-                            + "（dataark.engine.dedicated.enabled=false）；请联系管理员开启，"
-                            + "首期不提供共享集群降级或排队");
-        }
-        runner.requireReady();
-        StartableVersion startable = taskService.prepareStart(taskId);
         FlinkSqlTaskSpecDocument spec = startable.spec();
-        if (startable.evaluation().input() == null || spec.queryModel() == null) {
-            throw new ApiException(HttpStatus.CONFLICT, ErrorCodes.FLINK_SQL_UNVERIFIED,
-                    "已保存版本缺少可执行的查询模型或元数据，不能启动");
-        }
 
         Instant now = Instant.now();
         String runId = "fsqlrun_" + randomSuffix();
@@ -128,6 +145,11 @@ public class FlinkSqlRunService {
                     "task=" + taskId + ",version=" + run.taskVersion() + ",phase=cluster,reason="
                             + message);
             if (e instanceof ApiException api) {
+                if (isCapacityConflict(api)) {
+                    throw new ApiException(HttpStatus.CONFLICT,
+                            ErrorCodes.FLINK_SQL_DEDICATED_CAPACITY,
+                            api.getMessage() + "；首期不排队，未创建集群或提交作业");
+                }
                 throw api;
             }
             throw new ApiException(HttpStatus.CONFLICT, ErrorCodes.FLINK_SQL_SUBMIT_FAILED,
@@ -202,13 +224,19 @@ public class FlinkSqlRunService {
         if (run.status().terminal()) {
             return FlinkSqlRunView.from(run, taskName);
         }
+        if (run.status() == FlinkSqlRunStatus.STOPPING) {
+            // 幂等：已进入停止中，不再重复取消；仅刷新并推动收敛
+            return FlinkSqlRunView.from(refreshState(run), taskName);
+        }
         if (run.jobId() == null || run.jobId().isBlank()) {
-            throw ApiException.conflict("运行尚未提交成功（没有 jobId），不能停止；当前状态："
-                    + run.status());
+            throw stopRejected(runId, run.jobId(), new ApiException(HttpStatus.CONFLICT,
+                    ErrorCodes.CONFLICT, "运行尚未提交成功（没有 jobId），不能停止；当前状态："
+                            + run.status()));
         }
         ClusterEndpoint endpoint = run.endpoint();
         if (endpoint == null) {
-            throw ApiException.conflict("运行缺少专属集群端点，不能停止");
+            throw stopRejected(runId, run.jobId(), new ApiException(HttpStatus.CONFLICT,
+                    ErrorCodes.CONFLICT, "运行缺少专属集群端点，不能停止"));
         }
         try {
             runner.cancel(run.jobId(), endpoint);
@@ -223,6 +251,8 @@ public class FlinkSqlRunService {
                         "jobId=" + run.jobId() + ",jobGone=true");
                 return FlinkSqlRunView.from(canceled, taskName);
             }
+            auditLogRepository.recordFailure("FLINK_SQL_RUN_STOP", "flink_sql_run", runId,
+                    "jobId=" + run.jobId() + ",mode=cancel,error=" + safeMessage(e));
             throw e;
         }
         FlinkSqlRunRecord stopping = run.copy(null, FlinkSqlRunStatus.STOPPING,
@@ -232,6 +262,21 @@ public class FlinkSqlRunService {
                 "jobId=" + run.jobId() + ",mode=cancel");
         FlinkSqlRunRecord refreshed = refreshState(stopping);
         return FlinkSqlRunView.from(refreshed, taskName);
+    }
+
+    private ApiException stopRejected(String runId, String jobId, ApiException e) {
+        auditLogRepository.recordFailure("FLINK_SQL_RUN_REJECT", "flink_sql_run", runId,
+                "jobId=" + (jobId == null || jobId.isBlank() ? "-" : jobId)
+                        + ",code=" + e.code() + ",reason=" + safeMessage(e));
+        return e;
+    }
+
+    private static boolean isCapacityConflict(ApiException e) {
+        if (!ErrorCodes.CONFLICT.equals(e.code()) || e.getMessage() == null) {
+            return false;
+        }
+        return e.getMessage().contains("专属集群数量已达上限")
+                || e.getMessage().contains("专属集群内存不足");
     }
 
     // ------------------------------------------------------------------ 状态机

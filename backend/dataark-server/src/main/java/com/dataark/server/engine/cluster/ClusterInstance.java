@@ -44,4 +44,11 @@ public record ClusterInstance(
                 rpcPort, jmPid, tmPid, stateDir, jmMemoryMb, tmMemoryMb, slots, error,
                 createdAt, now);
     }
+
+    /** TM 被自动重启后只替换 PID 与最近错误，JM/端口/目录保持不变。 */
+    public ClusterInstance withTaskManager(long newTmPid, String error, Instant now) {
+        return new ClusterInstance(id, taskId, taskVersion, runId, status, restUrl, restPort,
+                rpcPort, jmPid, newTmPid, stateDir, jmMemoryMb, tmMemoryMb, slots, error,
+                createdAt, now);
+    }
 }

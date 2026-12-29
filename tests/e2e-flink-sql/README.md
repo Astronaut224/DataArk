@@ -1,15 +1,20 @@
-# R3-T03 Flink SQL 独立真机 E2E
+# R3-T03/T04 Flink SQL 独立真机 E2E
 
-验证 `两张 MySQL 表直通列 INNER JOIN → Doris` 的完整运行闭环（R3-T03 / Issue #14）：
+验证 `两张 MySQL 表直通列 INNER JOIN → Doris` 的完整运行闭环与 TM 丢失恢复
+（R3-T03 / Issue #14、R3-T04 / Issue #15）：
 
 1. 隔离平台只挂载本轮新构建的 jar；独立 SQLite 卷、管理员与主密钥；显式开启
    `dataark.flink-sql.enabled=true` 与 `dataark.engine.dedicated.enabled=true`，关闭 ETL 开关。
 2. MySQL 源库与 Doris 人工预建的 `UNIQUE KEY` 目标表；任务创建/校验（含真实 L4）/启动后，
    作业只走本运行的专属 Flink 集群（并行度 1、SQL Client 提交）。
 3. 断言快照、增量 INSERT/UPDATE/DELETE、维表更新、JOIN 键变化、维表删除的传播；
-   checkpoint 实际落盘；含口令 SQL 的临时目录在提交后删除；运行/版本/审计不含口令。
+   checkpoint 实际落盘；含口令 SQL 的临时目录在提交后删除；运行/版本/审计不含口令；
+   活跃运行重复启动返回 409 且不新增运行，拒绝事件写审计。
 4. 停止（取消，不生成保存点）后运行收敛为 CANCELED/STOPPED，专属集群实例为 DESTROYED，
    平台容器内无残留 Flink JVM，集群 `lib` 目录已清理。
+5. `kill -9` 当前专属集群 TaskManager 进程：平台仍为 RUNNING 且保留 Flink `RESTARTING`，
+   专属集群巡检用同一 conf/lib 自动拉起新 TM 并更新台账 PID，作业从 checkpoint 恢复为
+   RUNNING，恢复后继续追平新增数据；终态再次停止幂等返回 200。
 
 ## 前置
 
@@ -28,12 +33,14 @@ export E2E_MYSQL_CONTAINER=dataark-loop-mysql-1
 export E2E_DORIS_CONTAINER=dataark-loop-doris-fe-1
 export E2E_MYSQL_APP_PASSWORD="$DATAARK_LOOP_MYSQL_APP_PASSWORD"
 export E2E_DORIS_APP_PASSWORD="$DATAARK_LOOP_DORIS_PASSWORD"
-export E2E_PLATFORM_JAR=backend/dataark-server/target/dataark-server-0.0.1-SNAPSHOT.jar
+export E2E_PLATFORM_JAR=backend/dataark-server/target/dataark-server.jar
 bash tests/e2e-flink-sql/run.sh
 ```
 
 可选变量：`E2E_API_PORT`（默认 `18300`）、`E2E_FLINK_SQL_DB`（默认 `t03_flink_sql`）、
 `E2E_WAIT_SECONDS`（默认 `420`）、`E2E_CHECKPOINT_INTERVAL`（默认 `10s`）、
+`E2E_DEDICATED_SUPERVISOR_INTERVAL_SECONDS`（默认 `3`）、
+`E2E_DEDICATED_SUPERVISOR_INITIAL_DELAY_SECONDS`（默认 `3`）、
 `E2E_KEEP=1`（失败时保留容器/卷/测试库）。
 
 脚本只创建和清理 `t03_flink_sql` 库与自己的隔离平台容器/卷；不改 `ark_demo` 或 `.loop` 数据。
@@ -41,5 +48,6 @@ bash tests/e2e-flink-sql/run.sh
 
 ## 边界
 
-本脚本证明 R3-T03 的首期直通列 JOIN 运行闭环，不覆盖 R3-T04 的 checkpoint 故障恢复/治理、
-R3-T05 的表达式与 WHERE，也不覆盖 TM 主动 kill 后的恢复、长稳、吞吐或并行度 > 1。
+本脚本证明 R3-T03 的首期直通列 JOIN 运行闭环与 R3-T04 的 TM 进程丢失后 checkpoint 自动恢复、
+重复启动 409、终态停止幂等、拒绝审计；不覆盖 R3-T05 的表达式与 WHERE、JobManager 丢失恢复、
+并行度 > 1、长稳/吞吐或 exactly-once。

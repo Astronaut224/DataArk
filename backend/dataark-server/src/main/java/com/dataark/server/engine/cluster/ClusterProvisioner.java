@@ -29,6 +29,13 @@ public interface ClusterProvisioner {
     /** 停止并回收进程；幂等（进程已经不在也算成功）。 */
     void stop(StartedCluster cluster, int graceSeconds);
 
+    /**
+     * 仅重启 TaskManager（JobManager 仍在运行时），并阻塞到新 TM 注册且有可用的 slot。
+     *
+     * <p>失败时必须清理本次拉起的半成品 TM，避免巡检每次重试都泄漏 JVM。
+     */
+    long restartTaskManager(ClusterSpec spec);
+
     /** 探测端点是否可用（REST /overview 能答）。取不到指标不算健康。 */
     boolean healthy(ClusterEndpoint endpoint);
 

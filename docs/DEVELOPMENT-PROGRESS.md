@@ -4258,6 +4258,62 @@ Flink SQL 任务在**运行专属** Flink 集群上提交、查看、停止并�
 - 真机：`tests/e2e-flink-sql` 最终一次完整执行 `EXIT=0`，**101 PASS / 0 FAIL**（120 行，日志 SHA-256
   `0A3A3712F49678776CB599AB86D796380E45CE0612E85B9BBDBCD8A5700B7C8C`）；环境与实际 jar 哈希见证据文件。
 
-**仍未实现/未验证**：R3-T04 的 TM/JobManager 故障后 checkpoint 恢复、运行可靠性治理与冲突/容量错误矩阵；
+**T03 交付时仍未实现/未验证**（其中 R3-T04 已由下一节完成）：R3-T04 的 TM/JobManager 故障后 checkpoint 恢复、运行可靠性治理与冲突/容量错误矩阵；
 R3-T05 的表达式与 WHERE；复合键、并行度 > 1、长稳/吞吐、exactly-once 承诺、保存点恢复（首期不做）与
 R3-T06 的生产门禁/既有全量链路回归。T03 的真机 E2E 不替代这些后续验收。
+
+---
+
+## 2026-12-29（路线 3 子票：R3-T04 运行可靠性与治理）
+
+完成 **R3-T04（[#15](https://github.com/Astronaut224/DataArk/issues/15)）**：为专属 Flink SQL 运行补上
+TM 进程看护与 checkpoint 自动恢复，并加固启动前复核、容量/拒绝错误码、停止幂等和审计。
+
+- **TM 看护与恢复**：新增 `DedicatedClusterSupervisor` 定时巡检（默认每 10 秒，可配
+  `dataark.engine.dedicated.supervisor-interval-seconds`/`initial-delay-seconds`）；`DedicatedClusterService`
+  只处理 `RUNNING` 实例，发现台账 `tmPid` 对应进程不存在时调用
+  `ProcessClusterProvisioner.restartTaskManager`，用该实例原有 `conf`/`lib`/checkpoint 目录仅重启 TM，
+  等待新 TM 注册并更新 PID，失败写可读 `lastError` 供下一轮重试。JM 与 checkpoint 目录不变，
+  作业由专属集群 `restart-strategy`（fixed-delay 10 次/10s）从最近 checkpoint 恢复；
+  JM 进程也已不存活时跳过 TM 重启并记录警告，避免空等超时与资源泄漏。
+  TM 自动重启与实例释放在同一生命周期锁内串行，避免销毁后又被巡检拉起；平台不把 Flink
+  `RESTARTING` 当作终态失败，运行保持平台 `RUNNING` 并保留原始 `flinkState`。
+- **启动前复核与容量错误码**：启动前仍复核活跃运行、专属集群开关、运行器配置、保存版本校验/L4、
+  源/目标结构指纹、目标表独占与 server-id；新增启动前容量复核，数量或内存不足返回
+  `409 FLINK_SQL_DEDICATED_CAPACITY`，不创建运行/集群/作业、不排队。获取集群时并发竞态触发容量拒绝
+  也统一映射到该错误码，并保留运行 FAILED/回收路径。结构漂移继续提示保存新版本。
+- **拒绝与失败审计**：启动前拒绝写 `FLINK_SQL_RUN_REJECT`（对象类型 `flink_sql_task`，含错误码/脱敏原因）；
+  提交失败保留 `FLINK_SQL_RUN_START` 失败审计；运行失败、jobGone、停止超时继续写
+  `FLINK_SQL_RUN_FAILED`；停止请求写 `FLINK_SQL_RUN_STOP`，取消异常与无 jobId/缺端点停止拒绝也分别留痕。
+  所有原因统一脱敏/截断，不含口令、SQL 原文或管理端点。
+- **停止幂等**：终态重复停止返回当前记录；`STOPPING` 中再次停止只刷新并推动收敛，不重复向 Flink
+  发送 cancel；无 jobId（`SUBMITTING`）或缺少专属集群端点返回 409 并写拒绝审计。
+- **UI**：运行弹窗在平台状态为 `RUNNING` 且 `flinkState=RESTARTING` 时显示“Flink 重启中”标签，
+  列表与详情均展示后端脱敏后的最内层 `Caused by` 根因；不新增 CDC 专属入口。
+- **测试**：后端新增 10 个（`FlinkSqlRunApiTest` 6、`DedicatedClusterServiceTest` 4）与引擎
+  `FlinkRestClientTest` 最内层根因 1 个；前端新增运行弹窗 `RESTARTING`/根因测试 1 个。假运行器覆盖
+  重复启动、活跃运行拒绝、容量预检/竞态、专属集群禁用、结构漂移、目标表冲突、提交失败清理、
+  运行失败、jobGone、停止超时、停止中重复停止、无 jobId 停止拒绝及根因脱敏；集群测试覆盖 TM 存活
+  不重启、TM 丢失自动重启和重启失败重试。T01–T03 既有测试保持通过。
+- **真机 E2E**：扩展 `tests/e2e-flink-sql`，在隔离平台实例 + 运行专属 Flink 集群上完成 T03 全链路
+  回归（101 项）及 T04 新增断言：重复启动 409/不新增运行/拒绝审计、`kill -9` TM 后平台
+  `RUNNING` + Flink `RESTARTING`、自动拉起新 TM 并更新 PID、从 checkpoint 恢复 `RUNNING`、
+  恢复后继续追平新增 `order_id=105`、终态再停止幂等、停止后集群 `DESTROYED`/无残留 JVM/`lib` 清理。
+  最终一次完整执行 `EXIT=0`，**116 PASS / 0 FAIL**（135 行，SHA-256
+  `1B6D933F8A3254624ABED34222ECCAA4CD3CCBDCA5C81F326C29C892C964A738`）；证据见
+  [T04 真机证据](evidence/T04-flink-sql-tm-recovery-2026-12-29.md) 与
+  [原始输出](evidence/t04-flink-sql-tm-recovery-2026-12-29.txt)。
+
+**验证证据（2026-12-29，均本机真实执行）**：
+
+- 后端全量 `mvn test`（JDK 21）：`dataark-engine`、`dataark-migrator`、`dataark-server` 全部 SUCCESS；
+  `dataark-server` 聚合 **870** 个测试通过（T03 后新增 10 个：运行 API 6、专属集群巡检 4）；
+  引擎新增 `FlinkRestClient` 最内层根因测试 1 个。迁移指纹保持 **39 个脚本 / V039**（本票无新迁移）。
+- 前端：`pnpm run typecheck`、`pnpm test`（**38 个测试文件 / 350 个测试**）、`pnpm run build`、
+  `tests/ci/check-ui-guardrails.sh`、`tests/ci/check-spring-constructors.sh` 全部通过。
+- OpenAPI YAML 解析与 `OpenApiContractTest`（包含在 `dataark-server` 全量测试中）通过。
+- 真机：`tests/e2e-flink-sql` 最终一次完整执行 `EXIT=0`，**116 PASS / 0 FAIL**；环境与实际 jar 哈希见证据文件。
+
+**仍未实现/未验证**：R3-T05 的表达式与 WHERE（含跨边界删除）；复合键、并行度 > 1、长稳/吞吐、
+exactly-once 承诺、JobManager 丢失恢复与保存点恢复（首期不做）；R3-T06 生产门禁与既有全量链路回归。
+T04 的真机 E2E 不替代这些后续验收。

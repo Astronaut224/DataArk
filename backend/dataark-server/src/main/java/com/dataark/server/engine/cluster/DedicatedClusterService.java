@@ -42,6 +42,8 @@ public class DedicatedClusterService {
     private final ClusterInstanceRepository repository;
     private final ClusterProvisioner provisioner;
     private final AtomicBoolean reconciling = new AtomicBoolean(false);
+    /** 集群释放与 TM 自动重启必须串行，否则可能在销毁后又被巡检拉起一个 TM。 */
+    private final Object lifecycleMonitor = new Object();
 
     public DedicatedClusterService(DedicatedClusterProperties properties, EngineProperties engine,
                                    ClusterInstanceRepository repository,
@@ -98,8 +100,6 @@ public class DedicatedClusterService {
         String clusterId = "cl_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         Path baseDir = Path.of(properties.stateDir()).toAbsolutePath().resolve("clusters")
                 .resolve(clusterId);
-        Path checkpointDir = Path.of(properties.stateDir()).toAbsolutePath().resolve("checkpoints")
-                .resolve(clusterId);
         Instant now = Instant.now();
         ClusterInstance instance = new ClusterInstance(clusterId, taskId, taskVersion, runId,
                 ClusterStatus.PROVISIONING, "http://127.0.0.1:" + ports[0], ports[0], ports[1],
@@ -107,10 +107,7 @@ public class DedicatedClusterService {
                 parallelism, null, now, now);
         repository.insert(instance);
 
-        ClusterSpec spec = new ClusterSpec(clusterId, taskId, taskVersion, runId, parallelism,
-                properties.jmMemoryMb(), properties.tmMemoryMb(), properties.jmMetaspaceMb(),
-                properties.tmMetaspaceMb(), ports[0], ports[1], baseDir,
-                checkpointDir.toUri().toString(), engine.savepointDirectory());
+        ClusterSpec spec = specOf(instance);
         try {
             ClusterProvisioner.StartedCluster started = provisioner.start(spec);
             ClusterInstance running = new ClusterInstance(clusterId, taskId, taskVersion, runId,
@@ -136,23 +133,36 @@ public class DedicatedClusterService {
         }
     }
 
-    /** 容量准入：数量与内存两条硬边界，数字直接写进拒绝文案（便于运维直接调参）。 */
-    void admit(int parallelism) {
+    /**
+     * 容量检查：数量与内存两条硬边界，数字直接写进拒绝文案（便于运维直接调参）。
+     *
+     * <p>服务调用方在创建运行记录前先读取本方法，可把容量拒绝变成稳定错误码且不落运行/集群；
+     * {@link #admit(int)} 仍在获取集群时兜底，防止并发启动之间的竞态。
+     */
+    public Optional<String> capacityProblem() {
         List<ClusterInstance> consuming = repository.findConsuming();
         int max = properties.effectiveMaxClusters();
         if (consuming.size() >= max) {
-            throw ApiException.conflict("专属集群数量已达上限：" + consuming.size() + "/" + max
+            return Optional.of("专属集群数量已达上限：" + consuming.size() + "/" + max
                     + "（上限取 max-clusters 与内存预算折算的较小值）。可先停掉不用的专属任务，"
                     + "或调大 dataark.engine.dedicated.max-clusters / memory-budget-mb");
         }
         int used = consuming.stream().mapToInt(ClusterInstance::memoryMb).sum();
         int budget = properties.memoryBudgetMb();
         if (used + properties.clusterMemoryMb() > budget) {
-            throw ApiException.conflict("专属集群内存不足：已用 " + used + " MiB / 预算 " + budget
+            return Optional.of("专属集群内存不足：已用 " + used + " MiB / 预算 " + budget
                     + " MiB，本次需要 " + properties.clusterMemoryMb() + " MiB（JM "
                     + properties.jmMemoryMb() + " + TM " + properties.tmMemoryMb() + "）。"
                     + "可先释放空闲的专属任务，或调大 dataark.engine.dedicated.memory-budget-mb");
         }
+        return Optional.empty();
+    }
+
+    /** 容量准入：数量与内存两条硬边界，数字直接写进拒绝文案（便于运维直接调参）。 */
+    void admit(int parallelism) {
+        capacityProblem().ifPresent(message -> {
+            throw ApiException.conflict(message);
+        });
         if (parallelism > Math.max(1, properties.effectiveMaxClusters() * 4)) {
             log.debug("专属集群并行度 {} 由单集群 slot 上限决定", parallelism);
         }
@@ -192,6 +202,12 @@ public class DedicatedClusterService {
      * 日志**移到 logs/ 下保留**：销毁前保留诊断信息是硬要求（出事时只剩一个 404 最难查）。
      */
     public void release(String clusterId, String reason) {
+        synchronized (lifecycleMonitor) {
+            releaseLocked(clusterId, reason);
+        }
+    }
+
+    private void releaseLocked(String clusterId, String reason) {
         ClusterInstance instance = repository.findById(clusterId).orElse(null);
         if (instance == null) {
             log.warn("释放专属集群时找不到实例 {}（可能已被清理）", clusterId);
@@ -210,6 +226,78 @@ public class DedicatedClusterService {
                 instance.tmMemoryMb(), instance.slots(), reason, instance.createdAt(),
                 Instant.now()));
         log.info("专属集群已销毁 cluster={} reason={}", clusterId, reason);
+    }
+
+    /**
+     * 巡检所有 RUNNING 实例：TM 进程不存在时用同一实例 conf/lib 重启 TM 并更新 PID。
+     *
+     * <p>只检查进程句柄，不依赖 REST overview：overview 在 TM 全丢时仍可能返回 200。
+     * JM/端口/目录都已失效的实例不在本方法处理范围，留给启动收敛与运行状态机。
+     */
+    public SuperviseReport superviseTaskManagers() {
+        if (!properties.enabled()) {
+            return new SuperviseReport(0, 0, 0, "专属集群未开启，跳过");
+        }
+        synchronized (lifecycleMonitor) {
+            int checked = 0;
+            int restarted = 0;
+            int failed = 0;
+            for (ClusterInstance candidate : repository.findUnfinished()) {
+                if (candidate.status() != ClusterStatus.RUNNING) {
+                    continue;
+                }
+                checked++;
+                if (processAlive(candidate.tmPid())) {
+                    continue;
+                }
+                ClusterInstance current = repository.findById(candidate.id()).orElse(null);
+                if (current == null || current.status() != ClusterStatus.RUNNING
+                        || processAlive(current.tmPid())) {
+                    continue;
+                }
+                if (!processAlive(current.jmPid())) {
+                    log.warn("专属集群 TaskManager 丢失且 JobManager 进程也不在，跳过 TM 重启 "
+                                    + "cluster={} jmPid={} tmPid={}",
+                            current.id(), current.jmPid(), current.tmPid());
+                    continue;
+                }
+                try {
+                    long tmPid = provisioner.restartTaskManager(specOf(current));
+                    repository.update(current.withTaskManager(tmPid,
+                            "TaskManager 进程丢失（pid=" + current.tmPid()
+                                    + "），已自动重启（pid=" + tmPid + "）",
+                            Instant.now()));
+                    restarted++;
+                    log.warn("专属集群 TaskManager 丢失并已重启 cluster={} oldTmPid={} newTmPid={}",
+                            current.id(), current.tmPid(), tmPid);
+                } catch (RuntimeException e) {
+                    failed++;
+                    String message = e.getMessage() == null
+                            ? e.getClass().getSimpleName() : e.getMessage();
+                    repository.update(current.with(ClusterStatus.RUNNING,
+                            "TaskManager 自动重启失败：" + message, Instant.now()));
+                    log.warn("专属集群 TaskManager 自动重启失败 cluster={} tmPid={}: {}",
+                            current.id(), current.tmPid(), message);
+                }
+            }
+            return new SuperviseReport(checked, restarted, failed,
+                    "巡检 " + checked + "、重启 " + restarted + "、失败 " + failed);
+        }
+    }
+
+    private ClusterSpec specOf(ClusterInstance instance) {
+        Path baseDir = Path.of(instance.stateDir()).toAbsolutePath();
+        Path checkpointDir = Path.of(properties.stateDir()).toAbsolutePath().resolve("checkpoints")
+                .resolve(instance.id());
+        return new ClusterSpec(instance.id(), instance.taskId(), instance.taskVersion(),
+                instance.runId(), instance.slots(), instance.jmMemoryMb(), instance.tmMemoryMb(),
+                properties.jmMetaspaceMb(), properties.tmMetaspaceMb(), instance.restPort(),
+                instance.rpcPort(), baseDir, checkpointDir.toUri().toString(),
+                engine.savepointDirectory());
+    }
+
+    static boolean processAlive(long pid) {
+        return pid > 0 && ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false);
     }
 
     private void safeStop(ClusterInstance instance, int graceSeconds) {
@@ -443,5 +531,9 @@ public class DedicatedClusterService {
 
     /** 启动收敛结果（写日志/界面，便于确认"上一次没收拾干净的东西处理掉了"）。 */
     public record ReconcileReport(int adopted, int lost, int orphans, String summary) {
+    }
+
+    /** TM 巡检结果；restarted 是本轮成功重启的 TM 数，failed 会在下一轮继续重试。 */
+    public record SuperviseReport(int checked, int restarted, int failed, String summary) {
     }
 }

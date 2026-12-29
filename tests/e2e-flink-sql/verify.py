@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""R3-T03：直通列双表 INNER JOIN → Doris 的独立真机断言。
+"""R3-T03/T04：直通列双表 INNER JOIN → Doris 的独立真机断言（含 TM 丢失恢复）。
 
 由 run.sh 启动隔离平台后调用；只依赖 Python 标准库。MySQL/Doris 查询通过
 loop 容器内的客户端执行，口令只经环境参数传入，不写入仓库或输出。
@@ -164,7 +164,7 @@ def main():
         print("ALL PASSED", flush=True)
         return 0
 
-    print(f"== R3-T03 Flink SQL 直通列 INNER JOIN：{db}.{orders} + {db}.{customers} → {db}.{sink} ==",
+    print(f"== R3-T03/T04 Flink SQL 直通列 INNER JOIN：{db}.{orders} + {db}.{customers} → {db}.{sink} ==",
           flush=True)
     print(f"   SQL: {sql_text}", flush=True)
 
@@ -262,6 +262,26 @@ def main():
           "SELECT" not in json.dumps(run)
           and args.mysql_db_password not in json.dumps(run)
           and args.doris_db_password not in json.dumps(run))
+
+    # R3-T04 治理：活跃运行存在时重复启动被服务端拒绝，且不新增运行
+    code, body = api("POST", f"/flink-sql/tasks/{task_id}/runs", timeout=60)
+    check("同一任务重复启动返回 409 活跃运行",
+          code == 409 and body.get("code") == "FLINK_SQL_TASK_ACTIVE_RUN",
+          f"{code} {str(body)[:400]}")
+    code, runs_body = api("GET", f"/flink-sql/tasks/{task_id}/runs", timeout=60)
+    runs = runs_body.get("data") or []
+    check("重复启动未新增运行记录",
+          code == 200 and len(runs) == 1 and runs[0].get("id") == state["run_id"],
+          f"{code} {str(runs)[:400]}")
+    code, body = api(
+        "GET", f"/audit-logs?action=FLINK_SQL_RUN_REJECT&objectId={task_id}&size=50")
+    items = (body.get("data") or {}).get("items") or []
+    check("启动拒绝审计存在且不含口令/SQL 原文",
+          code == 200 and len(items) >= 1
+          and args.mysql_db_password not in json.dumps(body)
+          and args.doris_db_password not in json.dumps(body)
+          and "SELECT" not in json.dumps(body), f"{code} {len(items)}")
+
     cluster_id = run.get("clusterId")
     check("运行绑定专属集群实例", bool(cluster_id))
     if not cluster_id or not re.fullmatch(r"[A-Za-z0-9_]+", cluster_id):
@@ -352,6 +372,55 @@ def main():
     check_row(102, 3, "30.00", "carol", "NEW")
     check_row(104, 1, "55.00", "alice-updated", "PAID")
 
+    # R3-T04 故障恢复：TM 进程丢失后由专属集群巡检自动重启 TM，
+    # 平台保持 RUNNING 并保留 Flink RESTARTING，作业从最近 checkpoint 恢复并继续追平。
+    before_tm = poll(lambda: cluster_row(cluster_id),
+                     lambda value: isinstance(value, dict)
+                     and value.get("status") == "RUNNING"
+                     and isinstance(value.get("tmPid"), int) and value.get("tmPid") > 0,
+                     timeout=60, interval=1)
+    tm_pid = before_tm.get("tmPid") if isinstance(before_tm, dict) else None
+    if check("R3-T04 故障前取得 TM 进程号", isinstance(tm_pid, int) and tm_pid > 0,
+             str(before_tm)[:300]):
+        platform_sh(f"kill -9 {tm_pid}")
+        restarting = poll(get_run,
+                          lambda value: isinstance(value, dict)
+                          and value.get("status") == "RUNNING"
+                          and value.get("flinkState") == "RESTARTING",
+                          timeout=120, interval=1)
+        check("TM 丢失后平台仍为 RUNNING 并保留 Flink RESTARTING",
+              isinstance(restarting, dict) and restarting.get("status") == "RUNNING"
+              and restarting.get("flinkState") == "RESTARTING"
+              and "集群侧重启中" in str(restarting.get("message")),
+              str(restarting)[:500])
+        new_tm = poll(lambda: cluster_row(cluster_id),
+                      lambda value: isinstance(value, dict)
+                      and value.get("status") == "RUNNING"
+                      and isinstance(value.get("tmPid"), int)
+                      and value.get("tmPid") != tm_pid and value.get("tmPid") > 0,
+                      timeout=180, interval=1)
+        check("平台自动拉起新 TM 并更新台账 PID",
+              isinstance(new_tm, dict) and new_tm.get("tmPid") not in (None, tm_pid),
+              f"old={tm_pid} new={str(new_tm)[:300]}")
+        recovered = poll(get_run,
+                         lambda value: isinstance(value, dict)
+                         and value.get("status") == "RUNNING"
+                         and value.get("flinkState") == "RUNNING",
+                         timeout=300, interval=1)
+        check("作业从 checkpoint 自动恢复为 RUNNING",
+              isinstance(recovered, dict) and recovered.get("status") == "RUNNING"
+              and recovered.get("flinkState") == "RUNNING", str(recovered)[:500])
+        check("恢复后消息标明作业已恢复运行",
+              isinstance(recovered, dict) and "作业已恢复运行" in str(recovered.get("message")),
+              str((recovered or {}).get("message"))[:300])
+        mysql(f"INSERT INTO {db}.{orders} (id, customer_id, amount, status) "
+              f"VALUES (105, 1, 60.00, 'NEW');")
+        row105 = poll(lambda: target_row(105),
+                      lambda value: value is not None and value[3] == "alice-updated",
+                      timeout=args.wait_seconds, interval=1)
+        check("TM 恢复后继续追平新增数据（105）", row105 is not None, str(row105))
+        check_row(105, 1, "60.00", "alice-updated", "NEW")
+
     code, body = api(
         "GET", f"/audit-logs?action=FLINK_SQL_RUN_START&objectId={state['run_id']}&size=50")
     items = (body.get("data") or {}).get("items") or []
@@ -372,6 +441,12 @@ def main():
     check("停止后运行收敛为已取消/已停止",
           isinstance(terminal, dict) and terminal.get("status") in ("CANCELED", "STOPPED"),
           str(terminal)[:500])
+
+    code, body = api("POST", f"/flink-sql/runs/{state['run_id']}/stop", timeout=60)
+    check("终态再次停止幂等（200，状态不变）",
+          code == 200 and isinstance(terminal, dict)
+          and (body.get("data") or {}).get("status") == terminal.get("status"),
+          f"{code} {str(body)[:300]}")
 
     code, body = api(
         "GET", f"/audit-logs?action=FLINK_SQL_RUN_STOP&objectId={state['run_id']}&size=50")

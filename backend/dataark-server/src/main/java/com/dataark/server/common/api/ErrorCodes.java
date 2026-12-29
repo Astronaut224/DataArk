@@ -45,6 +45,8 @@ public final class ErrorCodes {
     public static final String FLINK_SQL_STRUCTURE_CHANGED = "FLINK_SQL_STRUCTURE_CHANGED";
     /** Flink SQL 运行必须走专属集群，但专属集群能力未启用。 */
     public static final String FLINK_SQL_DEDICATED_DISABLED = "FLINK_SQL_DEDICATED_DISABLED";
+    /** Flink SQL 启动前复核专属集群容量不足（不排队、不创建集群）。 */
+    public static final String FLINK_SQL_DEDICATED_CAPACITY = "FLINK_SQL_DEDICATED_CAPACITY";
     /** SQL Client / Flink home / 连接器 jar 配置缺失，无法提交运行。 */
     public static final String FLINK_SQL_ENGINE_NOT_CONFIGURED = "FLINK_SQL_ENGINE_NOT_CONFIGURED";
     /** SQL Client 提交失败（运行记录保留 FAILED，专属集群与临时文件已清理）。 */

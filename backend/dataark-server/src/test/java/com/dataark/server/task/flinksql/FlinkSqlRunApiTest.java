@@ -21,6 +21,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.dataark.engine.flink.EngineException;
 import com.dataark.engine.flink.JobStatus;
 import com.dataark.engine.flinksql.FlinkSqlCompileResult;
 import com.dataark.engine.flinksql.FlinkSqlOfflineCompiler;
@@ -46,6 +47,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -95,6 +97,8 @@ class FlinkSqlRunApiTest {
     private MockMvc mvc;
     @Autowired
     private JdbcTemplate jdbcTemplate;
+    @Autowired
+    private FlinkSqlRunRepository runRepository;
     @Autowired
     private ObjectMapper objectMapper;
     @Autowired
@@ -287,6 +291,9 @@ class FlinkSqlRunApiTest {
                 .andExpect(jsonPath("$.code").value(ErrorCodes.FLINK_SQL_TASK_ACTIVE_RUN));
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(1) FROM flink_sql_run", Integer.class))
                 .isEqualTo(1);
+        verify(auditLogRepository).recordFailure(eq("FLINK_SQL_RUN_REJECT"), eq("flink_sql_task"),
+                eq(taskId), argThat(detail -> detail.contains("FLINK_SQL_TASK_ACTIVE_RUN")
+                        && !detail.contains(SOURCE_PASSWORD) && !detail.contains(SINK_PASSWORD)));
 
         mvc.perform(get("/api/v1/flink-sql/tasks/{id}/runs", taskId))
                 .andExpect(status().isOk())
@@ -312,6 +319,9 @@ class FlinkSqlRunApiTest {
                 .isZero();
         verify(dedicatedClusters, never()).acquire(anyString(), anyInt(), anyString(), anyInt());
         verify(runner, never()).submit(anyString(), anyString(), any(ClusterEndpoint.class), any(Path.class));
+        verify(auditLogRepository).recordFailure(eq("FLINK_SQL_RUN_REJECT"), eq("flink_sql_task"),
+                eq(taskId), argThat(detail -> detail.contains("FLINK_SQL_DEDICATED_DISABLED")
+                        && !detail.contains(SOURCE_PASSWORD) && !detail.contains(SINK_PASSWORD)));
     }
 
     @Test
@@ -322,13 +332,35 @@ class FlinkSqlRunApiTest {
         String taskId = createTask();
         mvc.perform(post("/api/v1/flink-sql/tasks/{id}/runs", taskId))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("CONFLICT"));
+                .andExpect(jsonPath("$.code").value(ErrorCodes.FLINK_SQL_DEDICATED_CAPACITY))
+                .andExpect(jsonPath("$.message", containsString("首期不排队")));
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT status FROM flink_sql_run WHERE task_id = ?", String.class, taskId))
                 .isEqualTo("FAILED");
         verify(runner, never()).submit(anyString(), anyString(), any(ClusterEndpoint.class), any(Path.class));
         verify(auditLogRepository).recordFailure(eq("FLINK_SQL_RUN_START"), eq("flink_sql_run"),
                 anyString(), argThat(detail -> detail.contains("phase=cluster")
+                        && !detail.contains(SOURCE_PASSWORD) && !detail.contains(SINK_PASSWORD)));
+    }
+
+    @Test
+    @DisplayName("容量预检不足：409 明确错误码，不创建运行/集群，不提交且拒绝审计脱敏")
+    void capacityPrecheckRejectsWithoutRunOrCluster() throws Exception {
+        when(dedicatedClusters.capacityProblem()).thenReturn(Optional.of(
+                "专属集群内存不足：已用 4096 MiB / 预算 4096 MiB"));
+        String taskId = createTask();
+        mvc.perform(post("/api/v1/flink-sql/tasks/{id}/runs", taskId))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(ErrorCodes.FLINK_SQL_DEDICATED_CAPACITY))
+                .andExpect(jsonPath("$.message", containsString("专属集群内存不足")))
+                .andExpect(jsonPath("$.message", containsString("不排队")));
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(1) FROM flink_sql_run", Integer.class))
+                .isZero();
+        verify(dedicatedClusters, never()).acquire(anyString(), anyInt(), anyString(), anyInt());
+        verify(runner, never()).submit(anyString(), anyString(), any(ClusterEndpoint.class), any(Path.class));
+        verify(auditLogRepository).recordFailure(eq("FLINK_SQL_RUN_REJECT"), eq("flink_sql_task"),
+                eq(taskId), argThat(detail -> detail.contains("FLINK_SQL_DEDICATED_CAPACITY")
+                        && detail.contains("内存不足")
                         && !detail.contains(SOURCE_PASSWORD) && !detail.contains(SINK_PASSWORD)));
     }
 
@@ -373,6 +405,9 @@ class FlinkSqlRunApiTest {
                 .andExpect(jsonPath("$.code").value(ErrorCodes.FLINK_SQL_STRUCTURE_CHANGED));
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(1) FROM flink_sql_run", Integer.class))
                 .isZero();
+        verify(auditLogRepository).recordFailure(eq("FLINK_SQL_RUN_REJECT"), eq("flink_sql_task"),
+                eq(taskId), argThat(detail -> detail.contains("FLINK_SQL_STRUCTURE_CHANGED")
+                        && !detail.contains(SOURCE_PASSWORD) && !detail.contains(SINK_PASSWORD)));
     }
 
     @Test
@@ -399,6 +434,9 @@ class FlinkSqlRunApiTest {
                 .andExpect(jsonPath("$.code").value(ErrorCodes.FLINK_SQL_TARGET_CONFLICT));
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(1) FROM flink_sql_run", Integer.class))
                 .isZero();
+        verify(auditLogRepository).recordFailure(eq("FLINK_SQL_RUN_REJECT"), eq("flink_sql_task"),
+                eq(taskId), argThat(detail -> detail.contains("FLINK_SQL_TARGET_CONFLICT")
+                        && !detail.contains(SOURCE_PASSWORD) && !detail.contains(SINK_PASSWORD)));
     }
 
     @Test
@@ -447,5 +485,114 @@ class FlinkSqlRunApiTest {
         mvc.perform(get("/api/v1/flink-sql/runs/{runId}", runId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.message", containsString("作业已恢复运行")));
+    }
+
+    @Test
+    @DisplayName("运行失败：标记 FAILED、取最内层根因并脱敏、释放专属集群、审计失败事件")
+    void runtimeFailureReleasesClusterAndAuditsRootCause() throws Exception {
+        String taskId = createTask();
+        JsonNode started = objectMapper.readTree(start(taskId).getResponse().getContentAsString()).path("data");
+        String runId = started.path("id").asText();
+        when(runner.status(eq(JOB_ID), eq(ENDPOINT))).thenReturn(
+                new JobStatus(JOB_ID, started.path("jobName").asText(), "FAILED",
+                        Instant.now(), Instant.now()));
+        when(runner.rootCause(eq(JOB_ID), eq(ENDPOINT))).thenReturn(Optional.of(
+                "java.sql.SQLException: Access denied for password=" + SOURCE_PASSWORD));
+
+        MvcResult result = mvc.perform(get("/api/v1/flink-sql/runs/{runId}", runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.flinkState").value("FAILED"))
+                .andExpect(jsonPath("$.data.message", containsString("Access denied")))
+                .andReturn();
+        assertThat(result.getResponse().getContentAsString()).doesNotContain(SOURCE_PASSWORD);
+        verify(dedicatedClusters).releaseByRun(eq(runId), anyString());
+        verify(auditLogRepository).recordFailure(eq("FLINK_SQL_RUN_FAILED"), eq("flink_sql_run"),
+                eq(runId), argThat(detail -> detail.contains("flinkState=FAILED")
+                        && !detail.contains(SOURCE_PASSWORD) && !detail.contains(SINK_PASSWORD)));
+    }
+
+    @Test
+    @DisplayName("运行中作业在 Flink 侧 404：收敛 FAILED、释放专属集群并审计 jobGone")
+    void jobGoneMarksFailedAndReleases() throws Exception {
+        String taskId = createTask();
+        JsonNode started = objectMapper.readTree(start(taskId).getResponse().getContentAsString()).path("data");
+        String runId = started.path("id").asText();
+        when(runner.status(eq(JOB_ID), eq(ENDPOINT)))
+                .thenThrow(new EngineException("job not found", 404, null));
+
+        mvc.perform(get("/api/v1/flink-sql/runs/{runId}", runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.message", containsString("已不存在")));
+        verify(dedicatedClusters).releaseByRun(eq(runId), anyString());
+        verify(auditLogRepository).recordFailure(eq("FLINK_SQL_RUN_FAILED"), eq("flink_sql_run"),
+                eq(runId), argThat(detail -> detail.contains("jobGone=true")));
+    }
+
+    @Test
+    @DisplayName("停止超时：STOPPING 超过 10 分钟收敛失败、释放集群并审计原因")
+    void stoppingTimeoutFailsAndReleases() throws Exception {
+        String taskId = createTask();
+        JsonNode started = objectMapper.readTree(start(taskId).getResponse().getContentAsString()).path("data");
+        String runId = started.path("id").asText();
+        when(runner.status(eq(JOB_ID), eq(ENDPOINT))).thenReturn(
+                new JobStatus(JOB_ID, started.path("jobName").asText(), "CANCELLING",
+                        Instant.now(), null));
+        mvc.perform(post("/api/v1/flink-sql/runs/{runId}/stop", runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("STOPPING"));
+        when(auditLogRepository.lastStopRequestedAt(runId))
+                .thenReturn(Instant.now().minus(Duration.ofMinutes(11)));
+
+        mvc.perform(get("/api/v1/flink-sql/runs/{runId}", runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.message", containsString("停止超时")));
+        verify(dedicatedClusters).releaseByRun(eq(runId), anyString());
+        verify(auditLogRepository).recordFailure(eq("FLINK_SQL_RUN_FAILED"), eq("flink_sql_run"),
+                eq(runId), argThat(detail -> detail.contains("reason=stop-timeout")));
+    }
+
+    @Test
+    @DisplayName("停止中再次停止：幂等返回当前状态，不重复向 Flink 发 cancel")
+    void stopWhileStoppingDoesNotCancelTwice() throws Exception {
+        String taskId = createTask();
+        JsonNode started = objectMapper.readTree(start(taskId).getResponse().getContentAsString()).path("data");
+        String runId = started.path("id").asText();
+        when(runner.status(eq(JOB_ID), eq(ENDPOINT))).thenReturn(
+                new JobStatus(JOB_ID, started.path("jobName").asText(), "CANCELLING",
+                        Instant.now(), null));
+
+        mvc.perform(post("/api/v1/flink-sql/runs/{runId}/stop", runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("STOPPING"));
+        mvc.perform(post("/api/v1/flink-sql/runs/{runId}/stop", runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("STOPPING"));
+
+        verify(runner, times(1)).cancel(JOB_ID, ENDPOINT);
+        verify(auditLogRepository, times(1)).record(eq("FLINK_SQL_RUN_STOP"), eq("flink_sql_run"),
+                eq(runId), argThat(detail -> detail.contains("mode=cancel")));
+    }
+
+    @Test
+    @DisplayName("SUBMITTING 无 jobId 时停止被拒：409，不 cancel，写拒绝审计")
+    void stopSubmittingWithoutJobRejectsAndAudits() throws Exception {
+        String taskId = createTask();
+        Instant now = Instant.now();
+        FlinkSqlRunRecord run = new FlinkSqlRunRecord("fsqlrun_manual", taskId, 1, null, "job",
+                FlinkSqlRunStatus.SUBMITTING, "SUBMIT", 1, "已受理", null, null, null, null,
+                null, "tester", now, null, null, now);
+        runRepository.insert(run);
+
+        mvc.perform(post("/api/v1/flink-sql/runs/{runId}/stop", "fsqlrun_manual"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(ErrorCodes.CONFLICT));
+        verify(runner, never()).cancel(anyString(), any(ClusterEndpoint.class));
+        verify(auditLogRepository).recordFailure(eq("FLINK_SQL_RUN_REJECT"), eq("flink_sql_run"),
+                eq("fsqlrun_manual"), argThat(detail -> detail.contains("没有 jobId")
+                        && detail.contains("CONFLICT")
+                        && !detail.contains(SOURCE_PASSWORD) && !detail.contains(SINK_PASSWORD)));
     }
 }

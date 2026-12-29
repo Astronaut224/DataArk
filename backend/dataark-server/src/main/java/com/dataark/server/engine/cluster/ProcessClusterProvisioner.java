@@ -89,6 +89,54 @@ public class ProcessClusterProvisioner implements ClusterProvisioner {
         }
     }
 
+    /**
+     * TM 进程丢失后，用同一实例的 conf/lib 重启 TM；JM 与 checkpoint 目录保持不变，
+     * 作业由 Flink 的重启策略从 checkpoint 自动恢复。
+     */
+    @Override
+    public long restartTaskManager(ClusterSpec spec) {
+        if (engine.flinkHome() == null || engine.flinkHome().isBlank()) {
+            throw new ClusterProvisionException(
+                    "未配置 dataark.engine.flink-home，无法重启专属集群 TaskManager");
+        }
+        Path home = Path.of(engine.flinkHome());
+        Path script = home.resolve("bin").resolve("taskmanager.sh");
+        if (!Files.isExecutable(script)) {
+            throw new ClusterProvisionException(
+                    "flink-home 下找不到可执行的 bin/taskmanager.sh：" + home);
+        }
+        Path baseDir = spec.baseDir();
+        Path conf = baseDir.resolve("conf");
+        Path logs = baseDir.resolve("log");
+        Path pids = baseDir.resolve("pid");
+        Path lib = baseDir.resolve("lib");
+        if (!Files.isDirectory(conf) || !Files.isRegularFile(conf.resolve("flink-conf.yaml"))
+                || !Files.isDirectory(logs) || !Files.isDirectory(pids)
+                || !Files.isDirectory(lib)) {
+            throw new ClusterProvisionException(
+                    "专属集群目录不完整，无法重启 TaskManager：" + baseDir);
+        }
+        long tmPid = -1;
+        try {
+            tmPid = launch(script, conf, logs, pids, lib, "taskmanager.out");
+            awaitTm(spec.endpoint(), logs.resolve("taskmanager.out"), tmPid, spec.slots());
+            log.info("专属集群 TaskManager 已重启 cluster={} task={} v{} tmPid={}",
+                    spec.clusterId(), spec.taskId(), spec.taskVersion(), tmPid);
+            return tmPid;
+        } catch (IOException e) {
+            if (tmPid > 0) {
+                terminate(tmPid, 5);
+            }
+            throw new ClusterProvisionException(
+                    "重启专属集群 TaskManager 失败（文件操作）：" + e.getMessage(), e);
+        } catch (RuntimeException e) {
+            if (tmPid > 0) {
+                terminate(tmPid, 5);
+            }
+            throw e;
+        }
+    }
+
     /** 起一个 Flink 进程（start-foreground，PID 就是 JVM 本身）。 */
     private long launch(Path script, Path conf, Path logs, Path pids, Path lib, String outFile)
             throws IOException {

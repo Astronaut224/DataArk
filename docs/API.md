@@ -245,6 +245,7 @@ PUT  /api/v1/auth/sso/setting     # 保存，立即生效，不需要重启
 | `FLINK_SQL_UNVERIFIED` | 409 | 启动前元数据/校验输入不可用（未验证），不能启动 |
 | `FLINK_SQL_STRUCTURE_CHANGED` | 409 | 启动前发现源/目标表结构指纹与保存版本不一致（结构漂移） |
 | `FLINK_SQL_DEDICATED_DISABLED` | 409 | 运行只支持专属集群，但 `dataark.engine.dedicated.enabled=false` |
+| `FLINK_SQL_DEDICATED_CAPACITY` | 409 | 启动前复核专属集群数量或内存容量不足（不排队、不创建集群） |
 | `FLINK_SQL_ENGINE_NOT_CONFIGURED` | 409 | SQL Client / Flink home / 连接器 jar 配置不完整，无法提交 |
 | `FLINK_SQL_SUBMIT_FAILED` | 409 | 专属集群申请或提交前内部异常；运行记录保留 FAILED 并清理资源。SQL Client 提交失败通常以 `201 + run.status=FAILED` 返回 |
 | `MASTER_KEY_MISSING` | 500 | 未配置 `DATAARK_MASTER_KEY`，无法保存/读取密码 |
@@ -746,7 +747,7 @@ SQL 模式（批次 S）下：
 保存版本的 `spec.previewSql` 使用该版本分配的真实值（口令仍固定 `******`）。目标 Doris 表始终由人工预建，
 平台不会自动创建或修改目标表结构。
 
-### 5.6.4 运行与生命周期（R3-T03）
+### 5.6.4 运行与生命周期（R3-T03–R3-T04）
 
 独立持久化 `flink_sql_run`（迁移 `V039`）绑定任务与不可变版本；状态沿用
 `SUBMITTING/RUNNING/STOPPING/STOPPED/CANCELED/FAILED/FINISHED`，**不使用 `QUEUED`**。
@@ -761,9 +762,11 @@ SQL 模式（批次 S）下：
    `FLINK_SQL_STRUCTURE_CHANGED` / `FLINK_SQL_TARGET_CONFLICT` / `FLINK_SQL_SERVER_ID_CONFLICT`（均 409），
    且不创建运行、不申请集群。
 2. 专属集群未启用返回 `409 FLINK_SQL_DEDICATED_DISABLED`；运行器配置缺失返回
-   `409 FLINK_SQL_ENGINE_NOT_CONFIGURED`。两者均在申请前拒绝。
+   `409 FLINK_SQL_ENGINE_NOT_CONFIGURED`。启动前还会复核专属集群容量（数量与内存上限），
+   不足返回 `409 FLINK_SQL_DEDICATED_CAPACITY`，且不创建运行、不申请集群、不提交；首期不排队。
 3. 创建 `SUBMITTING` 运行记录，按运行申请专属 Flink 集群（并行度固定 1，不排队）。容量/集群申请失败时
-   运行记录收敛为 `FAILED` 并返回 409，不会出现假 `RUNNING`。
+   运行记录收敛为 `FAILED` 并返回 409，不会出现假 `RUNNING`；若与其它启动并发导致申请时容量已满，
+   仍返回稳定错误码 `FLINK_SQL_DEDICATED_CAPACITY`，并回收可能已创建的实例。
 4. 仅在提交路径解密源/目标数据源口令；按保存版本与本次运行生成完整初始化 SQL：
    两条 `mysql-cdc` DDL（保存版本的 server-id）→ Doris UNIQUE KEY sink（`sink.enable-delete=true`）→ INSERT。
    Doris label-prefix 增加运行级后缀，避免跨运行冲突。
@@ -781,16 +784,32 @@ SQL 模式（批次 S）下：
 （默认 30s；显式 `0/off/none` 时不注入）、`EXACTLY_ONCE` 与保留数；目录由专属集群 `flink-conf` 的
 `state.checkpoints.dir` 继承，重启策略沿用专属集群配置。启动时不覆盖为共享集群。
 
+**TM 看护与自动恢复（R3-T04）**：平台定时巡检所有 `RUNNING` 专属集群实例（默认每 10 秒，
+`dataark.engine.dedicated.supervisor-interval-seconds` 可调）；当台账中的 `tmPid` 进程已不存在时，
+用该实例原有 `conf`/`lib`/checkpoint 目录仅重启 TaskManager，等待其注册并更新 `tmPid`。
+重启与实例释放共用生命周期锁，已释放集群不会被重新拉起；重启失败记录可读 `lastError`，下一轮继续重试。
+JobManager 与 checkpoint 目录保持不变，Flink 的 `restart-strategy` 负责让作业从最近 checkpoint 恢复。
+平台仍保持 `RUNNING` 与 `flinkState=RESTARTING`，不把 Flink 重启中误报为终态失败。
+若 JobManager 进程也已不存活则跳过 TM 重启并记录警告，避免空等超时与资源泄漏。
+
 **状态刷新**：列表/详情会刷新活跃运行，使用其专属集群同一 REST/RPC 端点；映射口径为
 `FINISHED→(STOPPING?STOPPED:FINISHED)`、`CANCELED→CANCELED`、`FAILED→FAILED`、`CANCELLING→STOPPING`、
 `CREATED/INITIALIZING/RESTARTING/RUNNING/RECONCILING→(STOPPING?STOPPING:RUNNING)`。
-RESTARTING/FAILED 的根因来自该集群异常接口并脱敏；作业在 Flink 中 404 时收敛为 FAILED（STOPPING 时
-收敛为 CANCELED）并回收。终态更新 `endedAt` 并释放专属集群；STOPPING 超过 10 分钟未收敛判 FAILED 并回收。
+RESTARTING/FAILED 的根因取 Flink 异常接口最内层 `Caused by` 并脱敏，运行消息展示；页面在平台状态旁
+显示“Flink 重启中”标识；作业在 Flink 中 404 时收敛为 FAILED（STOPPING 时收敛为 CANCELED）并回收。
+终态更新 `endedAt` 并释放专属集群；STOPPING 超过 10 分钟未收敛判 FAILED 并回收。
 
 **停止（`POST /runs/{runId}/stop`）**：等于取消，**不生成保存点、不提供恢复**；调用同一专属集群的
 Flink cancel。运行尚无 jobId 时返回 409；终态重复调用返回当前记录（幂等）。取消后状态
-`STOPPING`→`CANCELED/STOPPED` 并释放专属集群，写 `FLINK_SQL_RUN_STOP`。取消时作业已不存在则直接收敛
-`CANCELED`。平台状态为 RUNNING/FAILED 变化时写失败审计。
+`STOPPING`→`CANCELED/STOPPED` 并释放专属集群，写 `FLINK_SQL_RUN_STOP`。已处于 `STOPPING` 时再次停止
+只刷新/推动收敛，不会重复向 Flink 发送 cancel。取消时作业已不存在则直接收敛 `CANCELED`。
+无 jobId、缺少专属集群端点等不可停止状态写拒绝审计（不含凭据）。
+
+**审计（R3-T04 补齐）**：启动受理/提交成功写 `FLINK_SQL_RUN_START`；启动前拒绝（活跃运行、
+专属集群禁用、引擎未配置、校验/L4/结构漂移/目标表或 server-id 冲突、容量不足）写
+`FLINK_SQL_RUN_REJECT`（对象类型 `flink_sql_task`）；停止请求及取消失败写 `FLINK_SQL_RUN_STOP`；
+运行失败、jobGone、停止超时写 `FLINK_SQL_RUN_FAILED`；无 jobId 停止拒绝写
+`FLINK_SQL_RUN_REJECT`（对象类型 `flink_sql_run`）。原因文本统一脱敏并截断，不含口令或 SQL 原文。
 
 **凭据边界**：真实口令只存在于提交路径的内存与 0600 临时 SQL；版本、运行记录、API、UI、审计、日志、
 运行消息、异常文本均不出现口令或 SQL 原文。运行视图只含脱敏摘要、jobId、jobName、时间、专属集群实例 ID、
@@ -798,13 +817,16 @@ Flink cancel。运行尚无 jobId 时返回 409；终态重复调用返回当前
 字面量、JSON password 字段与 password=... 片段）并截断。
 
 **前端**：任务列表“运行”打开独立运行弹窗，提供运行列表、详情（jobId/作业名/版本/时间/集群/失败原因）、
-启动/停止与活跃运行自动刷新；不提供补流、核对、编排、保存点、切换双跑等 CDC 专属入口。功能关闭时入口隐藏。
+启动/停止与活跃运行自动刷新；当 `flinkState=RESTARTING` 时在平台状态旁显示“Flink 重启中”并展示
+脱敏的最内层根因；不提供补流、核对、编排、保存点、切换双跑等 CDC 专属入口。功能关闭时入口隐藏。
 
 **真机 E2E**：新增 [tests/e2e-flink-sql/run.sh](../tests/e2e-flink-sql/run.sh) 与 `verify.py`，在隔离平台实例
 （独立卷/管理员/主密钥、显式 Flink SQL 与专属集群）上验证真实 MySQL→Flink SQL→Doris 的快照、
 增量 INSERT/UPDATE/DELETE、维表更新/删除、JOIN 键变化、checkpoint 实际落盘、临时 SQL 清理、审计脱敏、
-停止后运行终态与专属集群 `DESTROYED`/无残留 Flink JVM。该脚本不是 R3-T04 的故障恢复与治理验收，
-也不是 R3-T05 的表达式/WHERE 验收。
+活跃运行重复启动 409、终态停止幂等、停止后运行终态与专属集群 `DESTROYED`/无残留 Flink JVM；
+并 `kill -9` 专属 TaskManager 进程，验证平台保持 `RUNNING`、保留 Flink `RESTARTING`、自动拉起新 TM、
+从 checkpoint 恢复为 `RUNNING` 且恢复后继续追平新增数据。该脚本不替代 R3-T05 的表达式/WHERE 验收，
+也不证明并行度 > 1、长稳/吞吐或 exactly-once。
 
 ---
 

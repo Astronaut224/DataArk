@@ -19,6 +19,7 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -42,6 +43,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
         "dataark.engine.dedicated.rest-port-end=18560",
         "dataark.engine.dedicated.rpc-port-start=19050",
         "dataark.engine.dedicated.rpc-port-end=19060",
+        "dataark.engine.dedicated.supervisor-interval-seconds=3600",
+        "dataark.engine.dedicated.supervisor-initial-delay-seconds=3600",
         "dataark.engine.dedicated.state-dir=./target/dedicated-cluster-test"})
 @ActiveProfiles("test")
 class DedicatedClusterServiceTest {
@@ -106,6 +109,93 @@ class DedicatedClusterServiceTest {
         assertThat(repository.findAll()).hasSize(1);
         verify(provisioner, times(1)).start(any());
         assertThat(repository.findAll().get(0).runId()).isEqualTo("run_2");
+    }
+
+    @Test
+    @DisplayName("TM 巡检：进程仍存活时不重启、不替换 PID")
+    void supervisionLeavesAliveTaskManager() {
+        Instant now = Instant.now();
+        long livePid = ProcessHandle.current().pid();
+        repository.insert(new ClusterInstance("cl_live", "task_live", 1, "run_live",
+                ClusterStatus.RUNNING, "http://127.0.0.1:18551", 18551, 19051, 101, livePid,
+                "./target/dedicated-cluster-test/clusters/cl_live", 1024, 1024, 1, null,
+                now, now));
+
+        DedicatedClusterService.SuperviseReport report = clusters.superviseTaskManagers();
+
+        assertThat(report.checked()).isEqualTo(1);
+        assertThat(report.restarted()).isZero();
+        assertThat(report.failed()).isZero();
+        verify(provisioner, never()).restartTaskManager(any());
+        assertThat(repository.findById("cl_live").orElseThrow().tmPid()).isEqualTo(livePid);
+    }
+
+    @Test
+    @DisplayName("TM 巡检：进程丢失时用同一集群 conf/checkpoint 目录重启，并更新台账 PID")
+    void supervisionRestartsDeadTaskManager() {
+        Instant now = Instant.now();
+        long liveJmPid = ProcessHandle.current().pid();
+        repository.insert(new ClusterInstance("cl_dead_tm", "task_dead_tm", 2, "run_dead_tm",
+                ClusterStatus.RUNNING, "http://127.0.0.1:18552", 18552, 19052, liveJmPid, -1L,
+                "./target/dedicated-cluster-test/clusters/cl_dead_tm", 1024, 1024, 1, null,
+                now, now));
+        when(provisioner.restartTaskManager(any())).thenReturn(424242L);
+
+        DedicatedClusterService.SuperviseReport report = clusters.superviseTaskManagers();
+
+        assertThat(report.checked()).isEqualTo(1);
+        assertThat(report.restarted()).isEqualTo(1);
+        assertThat(report.failed()).isZero();
+        ClusterInstance updated = repository.findById("cl_dead_tm").orElseThrow();
+        assertThat(updated.status()).isEqualTo(ClusterStatus.RUNNING);
+        assertThat(updated.tmPid()).isEqualTo(424242L);
+        assertThat(updated.lastError()).contains("TaskManager 进程丢失").contains("自动重启");
+        ArgumentCaptor<ClusterSpec> spec = ArgumentCaptor.forClass(ClusterSpec.class);
+        verify(provisioner).restartTaskManager(spec.capture());
+        assertThat(spec.getValue().clusterId()).isEqualTo("cl_dead_tm");
+        assertThat(spec.getValue().slots()).isEqualTo(1);
+        assertThat(spec.getValue().checkpointDir()).contains("/checkpoints/cl_dead_tm");
+        assertThat(spec.getValue().baseDir().getFileName().toString()).isEqualTo("cl_dead_tm");
+    }
+
+    @Test
+    @DisplayName("TM 巡检：重启失败保留 RUNNING 与旧 PID、记录可读原因，下一轮继续重试")
+    void supervisionRecordsRestartFailureForRetry() {
+        Instant now = Instant.now();
+        long liveJmPid = ProcessHandle.current().pid();
+        repository.insert(new ClusterInstance("cl_retry", "task_retry", 1, "run_retry",
+                ClusterStatus.RUNNING, "http://127.0.0.1:18553", 18553, 19053, liveJmPid, -1L,
+                "./target/dedicated-cluster-test/clusters/cl_retry", 1024, 1024, 1, null,
+                now, now));
+        when(provisioner.restartTaskManager(any())).thenThrow(
+                new ClusterProvisioner.ClusterProvisionException("TM 启动超时"));
+
+        DedicatedClusterService.SuperviseReport report = clusters.superviseTaskManagers();
+
+        assertThat(report.restarted()).isZero();
+        assertThat(report.failed()).isEqualTo(1);
+        ClusterInstance unchanged = repository.findById("cl_retry").orElseThrow();
+        assertThat(unchanged.status()).isEqualTo(ClusterStatus.RUNNING);
+        assertThat(unchanged.tmPid()).isEqualTo(-1L);
+        assertThat(unchanged.lastError()).contains("TM 启动超时");
+    }
+
+    @Test
+    @DisplayName("TM 巡检：JobManager 也不存活时跳过 TM 重启，避免空等超时与资源泄漏")
+    void supervisionSkipsWhenJobManagerIsDead() {
+        Instant now = Instant.now();
+        repository.insert(new ClusterInstance("cl_no_jm", "task_no_jm", 1, "run_no_jm",
+                ClusterStatus.RUNNING, "http://127.0.0.1:18554", 18554, 19054, -1L, -1L,
+                "./target/dedicated-cluster-test/clusters/cl_no_jm", 1024, 1024, 1, null,
+                now, now));
+
+        DedicatedClusterService.SuperviseReport report = clusters.superviseTaskManagers();
+
+        assertThat(report.checked()).isEqualTo(1);
+        assertThat(report.restarted()).isZero();
+        assertThat(report.failed()).isZero();
+        verify(provisioner, never()).restartTaskManager(any());
+        assertThat(repository.findById("cl_no_jm").orElseThrow().tmPid()).isEqualTo(-1L);
     }
 
     @Test

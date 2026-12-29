@@ -127,6 +127,36 @@ describe('FlinkSqlRunsDialog', () => {
     expect(current.find('[data-test="flink-sql-run-start"]').attributes('disabled')).toBeDefined()
   })
 
+  it('平台运行中 + Flink RESTARTING：显示重启标识与最内层根因，不误报为失败终态', async () => {
+    listRunsMock.mockResolvedValue([
+      run({
+        status: 'RUNNING',
+        flinkState: 'RESTARTING',
+        message: '集群侧重启中（Flink: RESTARTING）：java.lang.IllegalStateException: '
+          + 'TaskManager was lost and is restarting from checkpoint',
+      }),
+    ])
+    const current = mountDialog()
+    await flushPromises()
+
+    const table = current.find('[data-test="flink-sql-runs-table"]')
+    const statusCell = current.find('[data-test="flink-sql-run-status-fsqlrun_1"]')
+    expect(statusCell.text()).toContain('运行中')
+    expect(statusCell.text()).toContain('Flink 重启中')
+    expect(statusCell.text()).not.toContain('失败')
+    expect(table.text()).toContain('TaskManager was lost')
+    expect(current.find('[data-test="flink-sql-run-restarting-fsqlrun_1"]').exists()).toBe(true)
+
+    await current.find('[data-test="flink-sql-run-detail-button-fsqlrun_1"]').trigger('click')
+    await flushPromises()
+    const detail = current.find('[data-test="flink-sql-run-detail"]')
+    expect(detail.text()).toContain('RESTARTING')
+    expect(detail.text()).toContain('TaskManager was lost')
+    expect(detail.find('[data-test="flink-sql-run-detail-restarting"]').exists()).toBe(true)
+    // 重启中是平台 RUNNING 的过程态，不应展示成终态失败
+    expect(detail.find('.el-tag--danger').exists()).toBe(false)
+  })
+
   it('启动返回 FAILED 时不误报成功，并展示脱敏后的失败消息', async () => {
     const failed = run({
       status: 'FAILED',

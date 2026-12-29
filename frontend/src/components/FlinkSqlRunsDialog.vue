@@ -248,11 +248,20 @@ const startDisabled = computed(
       empty-text="暂无运行记录"
       data-test="flink-sql-runs-table"
     >
-      <el-table-column label="状态" width="112">
+      <el-table-column label="状态" width="160">
         <template #default="{ row }">
-          <span :data-test="`flink-sql-run-status-${row.id}`">
+          <span class="status-cell" :data-test="`flink-sql-run-status-${row.id}`">
             <el-tag :type="statusTag(row.status)" effect="light" size="small">
               {{ statusLabel(row.status) }}
+            </el-tag>
+            <el-tag
+              v-if="row.flinkState === 'RESTARTING'"
+              type="warning"
+              effect="plain"
+              size="small"
+              :data-test="`flink-sql-run-restarting-${row.id}`"
+            >
+              Flink 重启中
             </el-tag>
           </span>
         </template>
@@ -306,6 +315,15 @@ const startDisabled = computed(
         <el-tag :type="statusTag(selectedRun.status)" effect="light" size="small">
           {{ statusLabel(selectedRun.status) }}
         </el-tag>
+        <el-tag
+          v-if="selectedRun.flinkState === 'RESTARTING'"
+          type="warning"
+          effect="plain"
+          size="small"
+          data-test="flink-sql-run-detail-restarting"
+        >
+          Flink 重启中
+        </el-tag>
       </header>
       <el-descriptions :column="2" border size="small">
         <el-descriptions-item label="运行 ID">
@@ -331,7 +349,7 @@ const startDisabled = computed(
       <el-alert
         v-if="selectedRun.message"
         class="run-detail__message"
-        type="info"
+        :type="selectedRun.flinkState === 'RESTARTING' ? 'warning' : 'info'"
         :closable="false"
         :title="selectedRun.message"
         data-test="flink-sql-run-detail-message"
@@ -380,6 +398,13 @@ const startDisabled = computed(
 
 .job-id {
   color: var(--da-text-strong);
+}
+
+.status-cell {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--da-space-1);
 }
 
 .message {

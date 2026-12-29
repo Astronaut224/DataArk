@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# R3-T03：Flink SQL 直通列双表 INNER JOIN → Doris 的独立真机端到端验收。
+# R3-T03/T04：Flink SQL 直通列双表 INNER JOIN → Doris 的独立真机端到端验收（含 TM 丢失恢复）。
 #
 # 复用已启动的 loop 栈（至少 MySQL / Doris FE / 一个平台容器；不需要共享 Flink 作业），
 # 另起隔离平台容器：独立 SQLite 卷、随机管理员与主密钥、显式 Flink SQL=true、
@@ -17,6 +17,8 @@
 #
 # 可选：E2E_API_PORT(18300) / E2E_FLINK_SQL_DB(t03_flink_sql) /
 #       E2E_WAIT_SECONDS(420) / E2E_CHECKPOINT_INTERVAL(10s) /
+#       E2E_DEDICATED_SUPERVISOR_INTERVAL_SECONDS(3) /
+#       E2E_DEDICATED_SUPERVISOR_INITIAL_DELAY_SECONDS(3) /
 #       E2E_KEEP=1（失败时保留隔离平台、卷与测试库）；
 #       E2E_MYSQL_APP_USER/E2E_DORIS_APP_USER(默认 dataark)。
 set -euo pipefail
@@ -205,6 +207,8 @@ docker run -d --name "$PLAT_NAME" --network "$NET" -p "127.0.0.1:${API_PORT}:808
   --env DATAARK_ENGINE_DEDICATED_ENABLED=true \
   --env DATAARK_ENGINE_DEDICATED_MAX_CLUSTERS=1 \
   --env DATAARK_ENGINE_DEDICATED_MEMORY_BUDGET_MB=4096 \
+  --env DATAARK_ENGINE_DEDICATED_SUPERVISOR_INTERVAL_SECONDS="${E2E_DEDICATED_SUPERVISOR_INTERVAL_SECONDS:-3}" \
+  --env DATAARK_ENGINE_DEDICATED_SUPERVISOR_INITIAL_DELAY_SECONDS="${E2E_DEDICATED_SUPERVISOR_INITIAL_DELAY_SECONDS:-3}" \
   -v "$VOL_NAME":/var/lib/dataark \
   "$IMAGE" >/dev/null
 
@@ -233,4 +237,4 @@ PYTHONUTF8=1 PYTHONIOENCODING=utf-8 "$PY" "$VERIFY_PY" \
   --database="$DB" --orders-table="$ORDERS" --customers-table="$CUSTOMERS" --sink-table="$SINK" \
   --wait-seconds="${E2E_WAIT_SECONDS:-420}"
 
-log "R3-T03 真机断言全部通过"
+log "R3-T03/T04 真机断言全部通过"

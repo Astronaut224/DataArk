@@ -197,6 +197,21 @@ class FlinkRestClientTest {
         assertThat(summary.length()).as("消息要能在一行里读完").isLessThanOrEqualTo(320);
     }
 
+    @Test
+    @DisplayName("作业异常根因：多层 Caused by 取最内层，不把整段栈带出")
+    void summarizePicksInnermostCause() {
+        String stack = String.join("\n",
+                "java.lang.RuntimeException: outer failure",
+                "\tat com.example.Outer.call(Outer.java:10)",
+                "Caused by: java.io.IOException: middle failure",
+                "\tat com.example.Middle.call(Middle.java:20)",
+                "Caused by: java.sql.SQLException: Access denied for user 'ark'");
+
+        assertThat(FlinkRestClient.summarize(stack))
+                .as("应只保留最后一条 Caused by，运行详情据此展示最内层根因")
+                .isEqualTo("Caused by: java.sql.SQLException: Access denied for user 'ark'");
+    }
+
 
     @Test
     @DisplayName("checkpoint 状态：解析 counts 与 latest.completed，-1 一律转 null")
