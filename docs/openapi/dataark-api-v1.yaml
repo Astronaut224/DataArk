@@ -3274,6 +3274,244 @@ paths:
                   code: { type: string, example: FLINK_SQL_DISABLED }
                   message: { type: string }
 
+  /v1/flink-sql/tasks:
+    post:
+      tags: [flink-sql]
+      operationId: createFlinkSqlTask
+      summary: 创建 Flink SQL 任务（必须校验 PASSED，服务端重新派生）
+      description: |
+        只接收用户可编辑输入；服务端重新读取元数据、重新解析/校验/派生并分配两个
+        MySQL CDC server-id 区间。保存前必须通过 R3-T01 的全部静态校验与 L4，
+        目标 Doris 表必须未被其它 CDC/ETL/SQL/Flink SQL 任务占用。
+        功能关闭时 403 + FLINK_SQL_DISABLED；本接口不提交任何作业。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlinkSqlTaskSaveRequest'
+      responses:
+        '201':
+          description: 已创建任务与版本 1
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  data:
+                    $ref: '#/components/schemas/FlinkSqlTaskView'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/FlinkSqlDisabled'
+        '409':
+          description: 名称/目标表/server-id 冲突（FLINK_SQL_TARGET_CONFLICT / FLINK_SQL_SERVER_ID_CONFLICT / CONFLICT）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    get:
+      tags: [flink-sql]
+      operationId: listFlinkSqlTasks
+      summary: Flink SQL 任务列表（含当前版本快照）
+      responses:
+        '200':
+          description: 任务列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FlinkSqlTaskView'
+        '403':
+          $ref: '#/components/responses/FlinkSqlDisabled'
+
+  /v1/flink-sql/tasks/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [flink-sql]
+      operationId: getFlinkSqlTask
+      summary: Flink SQL 任务详情（当前版本）
+      responses:
+        '200':
+          description: 任务详情
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  data:
+                    $ref: '#/components/schemas/FlinkSqlTaskView'
+        '403':
+          $ref: '#/components/responses/FlinkSqlDisabled'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [flink-sql]
+      operationId: updateFlinkSqlTask
+      summary: 更新 Flink SQL 任务（产生新版本，历史版本只读）
+      description: |
+        服务端重新校验并派生；校验不通过（含 L4_UNAVAILABLE/UNVERIFIED）拒绝。
+        目标表独占与 server-id 唯一性在保存前再次检查；每次成功更新追加一个新版本。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlinkSqlTaskSaveRequest'
+      responses:
+        '200':
+          description: 已更新并产生新版本
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  data:
+                    $ref: '#/components/schemas/FlinkSqlTaskView'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/FlinkSqlDisabled'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [flink-sql]
+      operationId: deleteFlinkSqlTask
+      summary: 删除 Flink SQL 任务（无活跃运行时才允许）
+      description: |
+        本票（R3-T02）没有运行表，活跃运行检查由 FlinkSqlRunGuard 提供；
+        存在活跃运行时 409 + FLINK_SQL_TASK_ACTIVE_RUN。删除任务会级联删除其不可变版本。
+      responses:
+        '200':
+          description: 已删除
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  data: { nullable: true }
+        '403':
+          $ref: '#/components/responses/FlinkSqlDisabled'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 存在活跃运行（FLINK_SQL_TASK_ACTIVE_RUN）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /v1/flink-sql/tasks/{id}/versions:
+    get:
+      tags: [flink-sql]
+      operationId: listFlinkSqlTaskVersions
+      summary: Flink SQL 任务版本列表（只增不改）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 版本列表（倒序）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FlinkSqlTaskVersionView'
+        '403':
+          $ref: '#/components/responses/FlinkSqlDisabled'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/flink-sql/tasks/{id}/versions/{version}:
+    get:
+      tags: [flink-sql]
+      operationId: getFlinkSqlTaskVersion
+      summary: Flink SQL 不可变版本详情
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: version
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: 版本详情（含 SQL 原文、查询模型、脱敏预览、源/目标表与结构指纹）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  data:
+                    $ref: '#/components/schemas/FlinkSqlTaskVersionView'
+        '403':
+          $ref: '#/components/responses/FlinkSqlDisabled'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/flink-sql/tasks/{id}/validate:
+    post:
+      tags: [flink-sql]
+      operationId: validateStoredFlinkSqlTask
+      summary: 以已保存的当前版本复验（启动前同口径，不改变版本）
+      description: |
+        重新读取元数据、重新解析/校验/L4，并比对保存时的源/目标结构指纹。
+        结构漂移追加问题码 F180 并使状态为 FAILED；结果只读，不改写历史版本。
+        校验写入审计 FLINK_SQL_VALIDATE（不含 SQL 原文/凭据）。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 复验结论（四态）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  data:
+                    $ref: '#/components/schemas/FlinkSqlValidateResponse'
+        '403':
+          $ref: '#/components/responses/FlinkSqlDisabled'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -3376,6 +3614,12 @@ components:
             $ref: '#/components/schemas/ErrorEnvelope'
     Conflict:
       description: 状态冲突（重复提交、引擎未配置、server-id 冲突、运行已结束等）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    FlinkSqlDisabled:
+      description: Flink SQL 功能开关关闭（403 + FLINK_SQL_DISABLED）
       content:
         application/json:
           schema:
@@ -6483,3 +6727,103 @@ components:
           description: 仅静态校验通过时返回；口令为固定掩码
         l4:
           $ref: '#/components/schemas/FlinkSqlL4'
+
+    FlinkSqlTaskSaveRequest:
+      type: object
+      required: [name, sourceDatasourceId, leftTable, rightTable, sinkDatasourceId, sinkTable]
+      properties:
+        name: { type: string, description: 任务名称，全局唯一 }
+        description: { type: string, nullable: true }
+        sourceDatasourceId: { type: string, description: 源 MySQL 数据源 ID }
+        leftTable: { type: string, description: FROM 表（数据源配置库下的表名） }
+        rightTable: { type: string, description: INNER JOIN 表（数据源配置库下的表名） }
+        sinkDatasourceId: { type: string, description: 目标 Doris 数据源 ID }
+        sinkTable: { type: string, description: 人工预建的 Doris UNIQUE KEY 表 }
+        sqlText:
+          type: string
+          description: 受控 SELECT 原文；保存前服务端重新解析/校验/派生
+
+    FlinkSqlQueryTableRef:
+      type: object
+      properties:
+        database: { type: string }
+        table: { type: string }
+        alias: { type: string }
+
+    FlinkSqlJoinCondition:
+      type: object
+      properties:
+        leftColumn: { type: string }
+        rightColumn: { type: string }
+
+    FlinkSqlProjection:
+      type: object
+      properties:
+        sourceAlias: { type: string }
+        sourceColumn: { type: string }
+        targetColumn: { type: string }
+
+    FlinkSqlQuery:
+      type: object
+      description: 服务端派生并校验通过的规范化查询模型（执行真源）
+      properties:
+        left: { $ref: '#/components/schemas/FlinkSqlQueryTableRef' }
+        right: { $ref: '#/components/schemas/FlinkSqlQueryTableRef' }
+        joinConditions:
+          type: array
+          items: { $ref: '#/components/schemas/FlinkSqlJoinCondition' }
+        projections:
+          type: array
+          items: { $ref: '#/components/schemas/FlinkSqlProjection' }
+
+    FlinkSqlTaskSpec:
+      type: object
+      description: 版本快照（不含凭据；SQL 预览中的口令固定为掩码）
+      properties:
+        rulesVersion: { type: integer, example: 1 }
+        sourceDatasourceId: { type: string }
+        sinkDatasourceId: { type: string }
+        sourceDatabase: { type: string }
+        sinkDatabase: { type: string }
+        leftTable: { type: string }
+        rightTable: { type: string }
+        sinkTable: { type: string }
+        leftServerId: { type: string, description: 左表 MySQL CDC server-id 区间 }
+        rightServerId: { type: string, description: 右表 MySQL CDC server-id 区间 }
+        labelPrefix: { type: string, description: Doris sink label 前缀（不含凭据） }
+        sqlText: { type: string, description: 用户 SQL 原文 }
+        queryModel: { $ref: '#/components/schemas/FlinkSqlQuery' }
+        previewSql: { type: string, description: 脱敏 SQL 预览（口令固定 ******） }
+        leftFingerprint: { type: string, description: 左表结构指纹（SHA-256） }
+        rightFingerprint: { type: string, description: 右表结构指纹（SHA-256） }
+        targetFingerprint: { type: string, description: 目标表结构指纹（SHA-256） }
+
+    FlinkSqlTaskView:
+      type: object
+      properties:
+        id: { type: string, example: fsql_0123456789abcdef }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        sourceDatasourceId: { type: string }
+        sinkDatasourceId: { type: string }
+        currentVersion: { type: integer }
+        leftServerId: { type: string }
+        rightServerId: { type: string }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        latestChecksum: { type: string, description: 当前版本 spec_json 的 SHA-256 }
+        currentVersionCreatedAt: { type: string, format: date-time }
+        currentVersionCreatedBy: { type: string }
+        spec: { $ref: '#/components/schemas/FlinkSqlTaskSpec' }
+
+    FlinkSqlTaskVersionView:
+      type: object
+      description: 不可变版本视图（只增不改）
+      properties:
+        version: { type: integer }
+        checksum: { type: string }
+        createdAt: { type: string, format: date-time }
+        createdBy: { type: string }
+        sqlPreviewMasked: { type: string, nullable: true }
+        spec: { $ref: '#/components/schemas/FlinkSqlTaskSpec' }

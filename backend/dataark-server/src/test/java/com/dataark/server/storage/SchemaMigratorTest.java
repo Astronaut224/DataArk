@@ -96,10 +96,13 @@ class SchemaMigratorTest {
             assertThat(tableExists(connection, "sync_task_etl_state")).isTrue();
             // S1 方案 A（V037）：每作业专属集群实例台账（重启后识别/回收的唯一权威）
             assertThat(tableExists(connection, "engine_cluster_instance")).isTrue();
+            // R3-T02（V038）：Flink SQL 独立任务/不可变版本
+            assertThat(tableExists(connection, "flink_sql_task")).isTrue();
+            assertThat(tableExists(connection, "flink_sql_task_version")).isTrue();
             // 新增迁移时必须同步更新这两行：数字与版本号就是"迁移集合"的指纹，
             // 忘记改会立刻在这里失败，避免"迁移没被打进包"这类静默问题。
-            assertThat(count(connection, "SELECT COUNT(1) FROM sync_schema_history")).isEqualTo(37);
-            assertThat(queryVersion(connection)).isEqualTo("037");
+            assertThat(count(connection, "SELECT COUNT(1) FROM sync_schema_history")).isEqualTo(38);
+            assertThat(queryVersion(connection)).isEqualTo("038");
         }
     }
 

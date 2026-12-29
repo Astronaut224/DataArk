@@ -9,7 +9,6 @@ import com.dataark.engine.flinksql.FlinkSqlDraftInput;
 import com.dataark.engine.flinksql.FlinkSqlOfflineCompiler;
 import com.dataark.engine.flinksql.FlinkSqlProblem;
 import com.dataark.engine.flinksql.FlinkSqlProblemCodes;
-import com.dataark.engine.flinksql.FlinkSqlQuery;
 import com.dataark.engine.flinksql.FlinkSqlSourceTable;
 import com.dataark.engine.flinksql.FlinkSqlStatus;
 import com.dataark.engine.flinksql.FlinkSqlTargetTable;
@@ -36,17 +35,20 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
- * Flink SQL 草稿校验编排：只读元数据 → 引擎校验（静态 + L4）→ 四态响应 + 审计。
+ * Flink SQL 校验编排：只读元数据 → 引擎校验（静态 + L4）→ 四态响应 + 审计。
  *
  * <p>本服务**不保存任务、不提交作业、不读取真实口令**：元数据服务内部只读解密，
  * 引擎输入只接收数据源展示信息；预览与 L4 都固定使用掩码口令。
+ *
+ * <p>R3-T02 起把一次校验的元数据、引擎结果与结构指纹封装为 {@link Evaluation}，
+ * 供任务保存与已保存版本复验复用——保存时服务端必须重新解析、校验、派生，不信任客户端。
  */
 @Service
 public class FlinkSqlValidateService {
 
     private static final Logger log = LoggerFactory.getLogger(FlinkSqlValidateService.class);
 
-    /** T01 只做预览校验，server-id 使用固定占位区间；T02 保存时分配真实区间。 */
+    /** 草稿预览使用固定占位区间；保存时由任务服务传入真实分配区间。 */
     private static final String PREVIEW_LEFT_SERVER_ID = "5401-5402";
     private static final String PREVIEW_RIGHT_SERVER_ID = "5403-5404";
     private static final String PREVIEW_LABEL_PREFIX = "dataark-flink-sql-preview";
@@ -71,13 +73,35 @@ public class FlinkSqlValidateService {
     }
 
     public FlinkSqlValidateResponse validate(FlinkSqlValidateRequest request) {
+        Evaluation evaluation = evaluate(request, PREVIEW_LEFT_SERVER_ID, PREVIEW_RIGHT_SERVER_ID,
+                PREVIEW_LABEL_PREFIX);
+        FlinkSqlValidateResponse response = response(evaluation);
+        audit(request, response);
+        return response;
+    }
+
+    /**
+     * 用指定 server-id / label-prefix 执行一次校验，不写审计。
+     *
+     * <p>草稿校验、任务保存前重验与已保存版本复验都走这条路径；调用方决定 server-id。
+     *
+     * @return 包含数据源、三张表结构、引擎结果与结构指纹的完整评估
+     */
+    public Evaluation evaluate(FlinkSqlValidateRequest request, String leftServerId,
+                               String rightServerId, String labelPrefix) {
         FlinkSqlCapabilities capabilities = capabilities();
         List<FlinkSqlProblem> problems = new ArrayList<>();
         FlinkSqlValidationResult result;
         boolean metadataComplete = false;
-
         Optional<DataSourceRecord> source = dataSourceRepository.findById(request.sourceDatasourceId());
         Optional<DataSourceRecord> sink = dataSourceRepository.findById(request.sinkDatasourceId());
+        TableSchema leftSchema = null;
+        TableSchema rightSchema = null;
+        TableSchema sinkSchema = null;
+        String leftTable = bareTable(request.leftTable());
+        String rightTable = bareTable(request.rightTable());
+        String sinkTable = bareTable(request.sinkTable());
+
         if (source.isEmpty() || sink.isEmpty()) {
             add(problems, FlinkSqlProblemCodes.METADATA_UNAVAILABLE,
                     source.isEmpty() ? "sourceDatasourceId" : "sinkDatasourceId",
@@ -96,20 +120,20 @@ public class FlinkSqlValidateService {
             result = new FlinkSqlValidationResult(FlinkSqlStatus.FAILED,
                     List.copyOf(problems), null, null, null);
         } else {
-            String leftTable = bareTable(request.leftTable());
-            String rightTable = bareTable(request.rightTable());
-            String sinkTable = bareTable(request.sinkTable());
-            TableSchema leftSchema = readSchema(request.sourceDatasourceId(), leftTable,
+            leftSchema = readSchema(request.sourceDatasourceId(), leftTable,
                     "leftTable", problems);
-            TableSchema rightSchema = readSchema(request.sourceDatasourceId(), rightTable,
+            rightSchema = readSchema(request.sourceDatasourceId(), rightTable,
                     "rightTable", problems);
-            TableSchema sinkSchema = readSchema(request.sinkDatasourceId(), sinkTable,
+            sinkSchema = readSchema(request.sinkDatasourceId(), sinkTable,
                     "sinkTable", problems);
             if (leftSchema == null || rightSchema == null || sinkSchema == null) {
                 result = new FlinkSqlValidationResult(FlinkSqlStatus.UNVERIFIED,
                         List.copyOf(problems), null, null, null);
             } else {
                 metadataComplete = true;
+                leftTable = effectiveTable(leftSchema, leftTable);
+                rightTable = effectiveTable(rightSchema, rightTable);
+                sinkTable = effectiveTable(sinkSchema, sinkTable);
                 FlinkSqlDraftInput input = new FlinkSqlDraftInput(
                         request.sqlText(),
                         sourceTable(leftSchema, leftTable, source.get()),
@@ -121,14 +145,28 @@ public class FlinkSqlValidateService {
                         new FlinkSqlDatasource(sink.get().host(), sink.get().port(),
                                 sink.get().httpPort(), sink.get().database(),
                                 sink.get().username()),
-                        PREVIEW_LEFT_SERVER_ID, PREVIEW_RIGHT_SERVER_ID, PREVIEW_LABEL_PREFIX);
+                        leftServerId, rightServerId, labelPrefix);
                 result = new FlinkSqlDraftCompiler(offlineCompiler, capabilities).validate(input);
             }
         }
 
-        FlinkSqlValidateResponse response = toResponse(result, capabilities, metadataComplete);
-        audit(request, response);
-        return response;
+        String leftFingerprint = leftSchema == null ? null
+                : FlinkSqlStructureFingerprint.source(leftSchema,
+                source.map(DataSourceRecord::database).orElse(""));
+        String rightFingerprint = rightSchema == null ? null
+                : FlinkSqlStructureFingerprint.source(rightSchema,
+                source.map(DataSourceRecord::database).orElse(""));
+        String targetFingerprint = sinkSchema == null ? null
+                : FlinkSqlStructureFingerprint.target(sinkSchema,
+                sink.map(DataSourceRecord::database).orElse(""));
+        return new Evaluation(request, source.orElse(null), sink.orElse(null),
+                leftSchema, rightSchema, sinkSchema, leftTable, rightTable, sinkTable,
+                result, metadataComplete, leftFingerprint, rightFingerprint, targetFingerprint);
+    }
+
+    /** 把一次评估转换为与 T01 完全一致的四态响应。 */
+    public FlinkSqlValidateResponse response(Evaluation evaluation) {
+        return toResponse(evaluation.result(), capabilities(), evaluation.metadataComplete());
     }
 
     private TableSchema readSchema(String datasourceId, String table, String field,
@@ -296,11 +334,55 @@ public class FlinkSqlValidateService {
         return dot >= 0 && dot < text.length() - 1 ? text.substring(dot + 1) : text;
     }
 
+    private static String effectiveTable(TableSchema schema, String fallback) {
+        return schema.table() == null || schema.table().isBlank() ? fallback : schema.table();
+    }
+
     private static String sanitize(String detail) {
         if (detail == null || detail.isBlank()) {
             return "";
         }
         String text = detail.replace('\n', ' ').replace('\r', ' ').trim();
         return text.length() > 500 ? text.substring(0, 500) + "…" : text;
+    }
+
+    /**
+     * 一次完整评估的中间结果（不直接序列化给客户端）。
+     *
+     * @param request         校验输入（保存时来自服务端请求 / 已保存快照）
+     * @param source          源数据源非敏感记录（不存在为 null）
+     * @param sink            目标数据源非敏感记录
+     * @param leftSchema      左表结构（未读到为 null）
+     * @param rightSchema     右表结构
+     * @param sinkSchema      目标表结构
+     * @param leftTable       生效左表名
+     * @param rightTable      生效右表名
+     * @param sinkTable       生效目标表名
+     * @param result          引擎四态结果
+     * @param metadataComplete 三张表元数据是否齐全
+     * @param leftFingerprint 左表结构指纹（无元数据为 null）
+     * @param rightFingerprint 右表结构指纹
+     * @param targetFingerprint 目标表结构指纹
+     */
+    public record Evaluation(
+            FlinkSqlValidateRequest request,
+            DataSourceRecord source,
+            DataSourceRecord sink,
+            TableSchema leftSchema,
+            TableSchema rightSchema,
+            TableSchema sinkSchema,
+            String leftTable,
+            String rightTable,
+            String sinkTable,
+            FlinkSqlValidationResult result,
+            boolean metadataComplete,
+            String leftFingerprint,
+            String rightFingerprint,
+            String targetFingerprint) {
+
+        public boolean passed() {
+            return result != null && result.status() == FlinkSqlStatus.PASSED
+                    && metadataComplete;
+        }
     }
 }

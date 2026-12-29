@@ -60,3 +60,88 @@ export interface FlinkSqlValidatePayload {
   sinkTable: string
   sqlText: string
 }
+
+export interface FlinkSqlQueryTableRef {
+  database: string
+  table: string
+  alias: string
+}
+
+export interface FlinkSqlJoinCondition {
+  leftColumn: string
+  rightColumn: string
+}
+
+export interface FlinkSqlProjection {
+  sourceAlias: string
+  sourceColumn: string
+  targetColumn: string
+}
+
+/** 服务端派生并校验通过的规范化查询模型（执行真源）。 */
+export interface FlinkSqlQueryModel {
+  left: FlinkSqlQueryTableRef
+  right: FlinkSqlQueryTableRef
+  joinConditions: FlinkSqlJoinCondition[]
+  projections: FlinkSqlProjection[]
+}
+
+/** 不可变版本快照（不含凭据；previewSql 口令固定掩码）。 */
+export interface FlinkSqlTaskSpec {
+  rulesVersion: number
+  sourceDatasourceId: string
+  sinkDatasourceId: string
+  sourceDatabase: string
+  sinkDatabase: string
+  leftTable: string
+  rightTable: string
+  sinkTable: string
+  leftServerId: string
+  rightServerId: string
+  labelPrefix: string
+  sqlText: string
+  queryModel: FlinkSqlQueryModel
+  previewSql: string
+  leftFingerprint: string
+  rightFingerprint: string
+  targetFingerprint: string
+}
+
+export interface FlinkSqlTask {
+  id: string
+  name: string
+  description?: string | null
+  sourceDatasourceId: string
+  sinkDatasourceId: string
+  currentVersion: number
+  leftServerId: string
+  rightServerId: string
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+  latestChecksum: string
+  currentVersionCreatedAt: string
+  currentVersionCreatedBy: string
+  spec: FlinkSqlTaskSpec
+}
+
+export interface FlinkSqlTaskVersion {
+  version: number
+  checksum: string
+  createdAt: string
+  createdBy: string
+  sqlPreviewMasked?: string | null
+  spec: FlinkSqlTaskSpec
+}
+
+/** 只提交用户可编辑原始输入；派生字段/校验结论/server-id 由服务端生成。 */
+export interface FlinkSqlSaveTaskPayload {
+  name: string
+  description?: string | null
+  sourceDatasourceId: string
+  leftTable: string
+  rightTable: string
+  sinkDatasourceId: string
+  sinkTable: string
+  sqlText: string
+}

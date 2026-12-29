@@ -38,6 +38,8 @@ public final class FlinkSqlProblemCodes {
     public static final String L4_UNAVAILABLE = "F170";
     public static final String L4_COMPILE_FAILED = "F171";
     public static final String RENDER_FAILED = "F172";
+    /** 已保存版本的结构指纹与当前元数据不一致（结构漂移）。 */
+    public static final String STRUCTURE_CHANGED = "F180";
 
     private FlinkSqlProblemCodes() {
     }

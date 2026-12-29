@@ -3,6 +3,9 @@ import { unwrap } from './envelope'
 import type { ApiEnvelope } from '@/types/api'
 import type {
   FlinkSqlCapabilities,
+  FlinkSqlSaveTaskPayload,
+  FlinkSqlTask,
+  FlinkSqlTaskVersion,
   FlinkSqlValidatePayload,
   FlinkSqlValidateResult,
 } from '@/types/flinkSql'
@@ -36,5 +39,57 @@ export function isFlinkSqlDisabled(error: unknown): boolean {
   return (
     candidate?.response?.status === 403 &&
     candidate?.response?.data?.code === 'FLINK_SQL_DISABLED'
+  )
+}
+
+const TASKS = `${BASE}/tasks`
+
+/** 创建 Flink SQL 任务与不可变版本 1（服务端重新校验/派生；不提交作业）。 */
+export function createFlinkSqlTask(payload: FlinkSqlSaveTaskPayload): Promise<FlinkSqlTask> {
+  return unwrap(http.post<ApiEnvelope<FlinkSqlTask>>(TASKS, payload, { timeout: 45000 }))
+}
+
+export function listFlinkSqlTasks(): Promise<FlinkSqlTask[]> {
+  return unwrap(http.get<ApiEnvelope<FlinkSqlTask[]>>(TASKS))
+}
+
+export function getFlinkSqlTask(id: string): Promise<FlinkSqlTask> {
+  return unwrap(http.get<ApiEnvelope<FlinkSqlTask>>(`${TASKS}/${encodeURIComponent(id)}`))
+}
+
+/** 更新任务：服务端重新校验并追加新版本，历史版本不可变。 */
+export function updateFlinkSqlTask(
+  id: string,
+  payload: FlinkSqlSaveTaskPayload,
+): Promise<FlinkSqlTask> {
+  return unwrap(
+    http.put<ApiEnvelope<FlinkSqlTask>>(`${TASKS}/${encodeURIComponent(id)}`, payload, { timeout: 45000 }),
+  )
+}
+
+export function deleteFlinkSqlTask(id: string): Promise<void> {
+  return unwrap(http.delete<ApiEnvelope<void>>(`${TASKS}/${encodeURIComponent(id)}`)).then(() => undefined)
+}
+
+export function listFlinkSqlTaskVersions(id: string): Promise<FlinkSqlTaskVersion[]> {
+  return unwrap(
+    http.get<ApiEnvelope<FlinkSqlTaskVersion[]>>(`${TASKS}/${encodeURIComponent(id)}/versions`),
+  )
+}
+
+export function getFlinkSqlTaskVersion(id: string, version: number): Promise<FlinkSqlTaskVersion> {
+  return unwrap(
+    http.get<ApiEnvelope<FlinkSqlTaskVersion>>(
+      `${TASKS}/${encodeURIComponent(id)}/versions/${version}`,
+    ),
+  )
+}
+
+/** 以已保存当前版本复验；结构漂移返回 FAILED + F180，不修改历史版本。 */
+export function validateStoredFlinkSqlTask(id: string): Promise<FlinkSqlValidateResult> {
+  return unwrap(
+    http.post<ApiEnvelope<FlinkSqlValidateResult>>(`${TASKS}/${encodeURIComponent(id)}/validate`, null, {
+      timeout: 45000,
+    }),
   )
 }

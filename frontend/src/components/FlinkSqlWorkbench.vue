@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { getFlinkSqlCapabilities, isFlinkSqlDisabled, validateFlinkSql } from '@/api/flinkSql'
+import {
+  createFlinkSqlTask,
+  getFlinkSqlCapabilities,
+  isFlinkSqlDisabled,
+  updateFlinkSqlTask,
+  validateFlinkSql,
+} from '@/api/flinkSql'
 import { listTables, readTableSchema } from '@/api/metadata'
 import SqlEditor from '@/components/SqlEditor.vue'
 import { errorMessage, notifyError, notifySuccess } from '@/utils/feedback'
@@ -8,14 +14,26 @@ import type { DataSource } from '@/types/datasource'
 import type { TableInfo } from '@/types/metadata'
 import type {
   FlinkSqlCapabilities,
+  FlinkSqlSaveTaskPayload,
   FlinkSqlStage,
   FlinkSqlStatus,
+  FlinkSqlTask,
   FlinkSqlValidateResult,
 } from '@/types/flinkSql'
 
 const props = defineProps<{
   /** 全部数据源；组件内部按 MYSQL / DORIS 过滤。 */
   datasources: DataSource[]
+  /** 传入时为编辑当前任务（PUT 生成新版本）；不传为新建。 */
+  task?: FlinkSqlTask | null
+  /** 从历史版本重开时，仅用于提示来源版本；保存仍生成新版本。 */
+  sourceVersion?: number | null
+  /** 嵌入弹窗时隐藏页面级标题，避免在对话框中重复页面头。 */
+  embedded?: boolean
+}>()
+
+const emit = defineEmits<{
+  saved: [task: FlinkSqlTask]
 }>()
 
 const SQL_SKELETON = `SELECT l.<源列> AS <目标列>, r.<源列> AS <目标列>
@@ -29,12 +47,15 @@ const capabilities = ref<FlinkSqlCapabilities | null>(null)
 const loadingCapabilities = ref(false)
 const capabilitiesError = ref('')
 
-const sourceDatasourceId = ref('')
-const leftTable = ref('')
-const rightTable = ref('')
-const sinkDatasourceId = ref('')
-const sinkTable = ref('')
-const sqlText = ref('')
+const initialSpec = props.task?.spec
+const name = ref(props.task?.name ?? '')
+const description = ref(props.task?.description ?? '')
+const sourceDatasourceId = ref(initialSpec?.sourceDatasourceId ?? '')
+const leftTable = ref(initialSpec?.leftTable ?? '')
+const rightTable = ref(initialSpec?.rightTable ?? '')
+const sinkDatasourceId = ref(initialSpec?.sinkDatasourceId ?? '')
+const sinkTable = ref(initialSpec?.sinkTable ?? '')
+const sqlText = ref(initialSpec?.sqlText ?? '')
 
 const sourceTables = ref<TableInfo[]>([])
 const sinkTables = ref<TableInfo[]>([])
@@ -46,6 +67,8 @@ const columnsByTable = ref<Record<string, string[]>>({})
 const validating = ref(false)
 const result = ref<FlinkSqlValidateResult | null>(null)
 const error = ref('')
+const saving = ref(false)
+const saveError = ref('')
 
 const mysqlSources = computed(() => props.datasources.filter((source) => source.type === 'MYSQL'))
 const dorisSources = computed(() => props.datasources.filter((source) => source.type === 'DORIS'))
@@ -76,6 +99,13 @@ const verificationWarning = computed(() => {
   }
   return ''
 })
+const canSave = computed(
+  () =>
+    result.value?.status === 'PASSED' &&
+    name.value.trim() !== '' &&
+    !saving.value &&
+    !validating.value,
+)
 
 async function loadCapabilities() {
   loadingCapabilities.value = true
@@ -108,13 +138,7 @@ async function loadSourceColumns(table: string) {
   }
 }
 
-watch(sourceDatasourceId, async (id) => {
-  leftTable.value = ''
-  rightTable.value = ''
-  sourceTables.value = []
-  columnsByTable.value = {}
-  tableError.value = ''
-  if (!id) return
+async function loadSourceTables(id: string) {
   loadingSourceTables.value = true
   try {
     const tables = await listTables(id)
@@ -127,13 +151,9 @@ watch(sourceDatasourceId, async (id) => {
   } finally {
     if (sourceDatasourceId.value === id) loadingSourceTables.value = false
   }
-})
+}
 
-watch(sinkDatasourceId, async (id) => {
-  sinkTable.value = ''
-  sinkTables.value = []
-  tableError.value = ''
-  if (!id) return
+async function loadSinkTables(id: string) {
   loadingSinkTables.value = true
   try {
     const tables = await listTables(id)
@@ -146,6 +166,25 @@ watch(sinkDatasourceId, async (id) => {
   } finally {
     if (sinkDatasourceId.value === id) loadingSinkTables.value = false
   }
+}
+
+watch(sourceDatasourceId, async (id) => {
+  // 仅用户切换数据源时清空表选择；初始化回填由 setup 值 + onMounted 加载负责，不清空。
+  leftTable.value = ''
+  rightTable.value = ''
+  sourceTables.value = []
+  columnsByTable.value = {}
+  tableError.value = ''
+  if (!id) return
+  await loadSourceTables(id)
+})
+
+watch(sinkDatasourceId, async (id) => {
+  sinkTable.value = ''
+  sinkTables.value = []
+  tableError.value = ''
+  if (!id) return
+  await loadSinkTables(id)
 })
 
 watch(leftTable, (table) => void loadSourceColumns(table))
@@ -156,6 +195,7 @@ watch(
   () => {
     result.value = null
     error.value = ''
+    saveError.value = ''
   },
 )
 
@@ -163,6 +203,7 @@ async function handleValidate() {
   if (!canValidate.value) return
   validating.value = true
   error.value = ''
+  saveError.value = ''
   try {
     result.value = await validateFlinkSql({
       sourceDatasourceId: sourceDatasourceId.value,
@@ -182,6 +223,36 @@ async function handleValidate() {
     }
   } finally {
     validating.value = false
+  }
+}
+
+async function handleSave() {
+  if (!canSave.value) return
+  saving.value = true
+  saveError.value = ''
+  const payload: FlinkSqlSaveTaskPayload = {
+    name: name.value.trim(),
+    description: description.value.trim() || null,
+    sourceDatasourceId: sourceDatasourceId.value,
+    leftTable: leftTable.value,
+    rightTable: rightTable.value,
+    sinkDatasourceId: sinkDatasourceId.value,
+    sinkTable: sinkTable.value,
+    sqlText: sqlText.value,
+  }
+  try {
+    const saved = props.task
+      ? await updateFlinkSqlTask(props.task.id, payload)
+      : await createFlinkSqlTask(payload)
+    notifySuccess(props.task ? `已保存新版本 v${saved.currentVersion}` : '已创建 Flink SQL 任务')
+    emit('saved', saved)
+  } catch (e) {
+    saveError.value = isFlinkSqlDisabled(e)
+      ? 'Flink SQL 流式任务功能未启用（dataark.flink-sql.enabled=false）。'
+      : `保存失败：${errorMessage(e)}`
+    notifyError(saveError.value)
+  } finally {
+    saving.value = false
   }
 }
 
@@ -239,12 +310,21 @@ function stageTagType(stage: FlinkSqlStage): 'success' | 'danger' | 'info' {
 
 onMounted(() => {
   void loadCapabilities()
+  // 初始化回填（编辑/重开历史版本）时补加载表选项与列补全，不触发切换清空。
+  if (sourceDatasourceId.value) {
+    void loadSourceTables(sourceDatasourceId.value)
+    if (leftTable.value) void loadSourceColumns(leftTable.value)
+    if (rightTable.value) void loadSourceColumns(rightTable.value)
+  }
+  if (sinkDatasourceId.value) {
+    void loadSinkTables(sinkDatasourceId.value)
+  }
 })
 </script>
 
 <template>
   <section v-loading="loadingCapabilities" class="flink-sql" data-test="flink-sql-workbench">
-    <header class="da-page-head">
+    <header v-if="!props.embedded" class="da-page-head">
       <div class="head-text">
         <p class="da-eyebrow">Flink SQL 流式 · Streaming SQL</p>
         <div class="title-row">
@@ -252,8 +332,8 @@ onMounted(() => {
           <span v-if="capabilities" class="da-count">{{ capabilities.phase }}</span>
         </div>
         <p class="da-page-sub">
-          同源 MySQL 两表 INNER JOIN → 人工预建的 Doris UNIQUE KEY 表。当前切片只做校验工作台：
-          不保存任务、不提交作业；生成 SQL 由平台按元数据渲染，用户只写受控 SELECT。
+          同源 MySQL 两表 INNER JOIN → 人工预建的 Doris UNIQUE KEY 表。校验通过后才能保存任务或新版本；
+          保存不会提交作业，运行能力在 R3-T03 接入。生成 SQL 由平台按元数据渲染，用户只写受控 SELECT。
         </p>
       </div>
     </header>
@@ -267,11 +347,20 @@ onMounted(() => {
       data-test="flink-sql-capabilities-error"
     />
 
+    <el-alert
+      v-if="props.task && props.sourceVersion !== null && props.sourceVersion !== undefined"
+      type="info"
+      :closable="false"
+      show-icon
+      :title="`正在以历史版本 v${props.sourceVersion} 重新编辑；保存会生成新版本，不会修改历史版本。`"
+      data-test="flink-sql-reopen-notice"
+    />
+
     <div class="flink-sql-grid">
       <el-card class="panel" shadow="never">
         <template #header>
           <div class="panel-head">
-            <span>表与数据源</span>
+            <span>任务与表配置</span>
             <span class="panel-sub">左表 = FROM，右表 = INNER JOIN</span>
           </div>
         </template>
@@ -287,6 +376,26 @@ onMounted(() => {
         />
 
         <el-form label-position="top" size="default" @submit.prevent>
+          <el-form-item label="任务名称（必填）">
+            <el-input
+              v-model="name"
+              maxlength="100"
+              show-word-limit
+              placeholder="例如：订单宽表"
+              data-test="flink-sql-name"
+            />
+          </el-form-item>
+          <el-form-item label="任务描述（可选）">
+            <el-input
+              v-model="description"
+              type="textarea"
+              :rows="2"
+              maxlength="500"
+              placeholder="说明用途、口径或变更原因"
+              data-test="flink-sql-description"
+            />
+          </el-form-item>
+
           <el-form-item label="源 MySQL 数据源（两张表同源）">
             <el-select
               v-model="sourceDatasourceId"
@@ -433,15 +542,25 @@ onMounted(() => {
           <template #header>
             <div class="panel-head">
               <span>受控 SELECT</span>
-              <el-button
-                type="primary"
-                :loading="validating"
-                :disabled="!canValidate"
-                data-test="flink-sql-validate"
-                @click="handleValidate"
-              >
-                校验
-              </el-button>
+              <div class="panel-actions">
+                <el-button
+                  :loading="validating"
+                  :disabled="!canValidate"
+                  data-test="flink-sql-validate"
+                  @click="handleValidate"
+                >
+                  校验
+                </el-button>
+                <el-button
+                  type="primary"
+                  :loading="saving"
+                  :disabled="!canSave"
+                  data-test="flink-sql-save"
+                  @click="handleSave"
+                >
+                  {{ props.task ? '保存新版本' : '保存任务' }}
+                </el-button>
+              </div>
             </div>
           </template>
 
@@ -465,6 +584,15 @@ onMounted(() => {
             :title="error"
             class="result-alert"
             data-test="flink-sql-error"
+          />
+          <el-alert
+            v-if="saveError"
+            type="error"
+            :closable="false"
+            show-icon
+            :title="saveError"
+            class="result-alert"
+            data-test="flink-sql-save-error"
           />
           <details class="skeleton-box">
             <summary>首期语法骨架</summary>
@@ -531,8 +659,8 @@ onMounted(() => {
             </div>
             <pre class="da-mono preview-sql">{{ result.previewSql }}</pre>
             <p class="hint">
-              预览中的 server-id 与 sink.label-prefix 为占位值，保存时由后续版本分配；
-              真实口令只在运行时注入，不进入 API/版本/审计/日志。
+              预览中的 server-id 与 sink.label-prefix 为本次校验使用的值；保存时服务端会按版本重新派生并复核唯一性。
+              真实口令只在提交作业时注入，不进入 API/版本/审计/日志。
             </p>
           </div>
         </el-card>
@@ -572,6 +700,13 @@ onMounted(() => {
   justify-content: space-between;
   gap: var(--da-space-2);
   font-weight: 600;
+}
+
+.panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--da-space-1);
 }
 
 .panel-sub {

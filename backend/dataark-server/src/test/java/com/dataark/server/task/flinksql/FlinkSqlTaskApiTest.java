@@ -1,0 +1,417 @@
+package com.dataark.server.task.flinksql;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.containsString;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.dataark.engine.flinksql.FlinkSqlCompileResult;
+import com.dataark.engine.flinksql.FlinkSqlOfflineCompiler;
+import com.dataark.server.common.audit.AuditLogRepository;
+import com.dataark.server.datasource.DataSourceRecord;
+import com.dataark.server.datasource.DataSourceRepository;
+import com.dataark.server.datasource.DataSourceStatus;
+import com.dataark.server.datasource.DataSourceType;
+import com.dataark.server.metadata.ColumnInfo;
+import com.dataark.server.metadata.DorisKeyModel;
+import com.dataark.server.metadata.IndexInfo;
+import com.dataark.server.metadata.MetadataService;
+import com.dataark.server.metadata.TableSchema;
+import com.dataark.server.task.TaskRecord;
+import com.dataark.server.task.TaskRepository;
+import com.dataark.server.task.TaskStatus;
+import com.dataark.server.task.TaskVersionRecord;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+/**
+ * Flink SQL 任务与不可变版本 API（R3-T02）。
+ *
+ * <p>元数据、数据源与 L4 编译器用 Mockito 隔离（本票不连接真实数据库、不跑 L4 类路径）；
+ * 任务/版本表、不可变触发器、目标表独占与 server-id 检查都落在真实测试库上验证。
+ * 审计仓库被 mock，用于断言动作/对象/明细不含 SQL 原文与凭据。
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@TestPropertySource(properties = "dataark.flink-sql.enabled=true")
+class FlinkSqlTaskApiTest {
+
+    private static final String VALID_SQL = """
+            SELECT c.name AS customer_name, o.id AS order_id, o.customer_id, o.amount, o.status
+            FROM orders o INNER JOIN customers c ON o.customer_id = c.id
+            """;
+
+    @Autowired
+    private MockMvc mvc;
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+    @Autowired
+    private TaskRepository cdcTaskRepository;
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @MockitoBean
+    private MetadataService metadataService;
+    @MockitoBean
+    private DataSourceRepository dataSourceRepository;
+    @MockitoBean
+    private FlinkSqlOfflineCompiler offlineCompiler;
+    @MockitoBean
+    private AuditLogRepository auditLogRepository;
+    @MockitoBean
+    private FlinkSqlRunGuard runGuard;
+
+    private static ColumnInfo column(String name, String type, boolean nullable, String key, int position) {
+        return new ColumnInfo(name, type, nullable, null, key, null, position);
+    }
+
+    private static TableSchema mysqlSchema(String table, List<ColumnInfo> columns, List<String> pk) {
+        return new TableSchema("demo", table, "BASE TABLE", null, "InnoDB", columns,
+                List.of(new IndexInfo("PRIMARY", true, pk)), null, null, false);
+    }
+
+    private static TableSchema dorisSchema() {
+        return new TableSchema("demo", "order_wide", "BASE TABLE", null, "Doris", List.of(
+                column("order_id", "int", false, null, 1),
+                column("customer_id", "int", false, null, 2),
+                column("amount", "decimal(12,2)", false, null, 3),
+                column("customer_name", "varchar(64)", false, null, 4),
+                column("status", "varchar(16)", true, null, 5)),
+                List.of(), new DorisKeyModel("UNIQUE", List.of("order_id"), List.of("order_id"),
+                1, 1, true, false), null, false);
+    }
+
+    private static DataSourceRecord record(String id, DataSourceType type, int port, Integer httpPort) {
+        return new DataSourceRecord(id, id, type,
+                type == DataSourceType.MYSQL ? "mysql.local" : "doris.local",
+                port, httpPort, "demo", "ark", DataSourceStatus.UP, Instant.now(), 1, null,
+                Instant.now(), Instant.now(), null, null);
+    }
+
+    private TableSchema ordersSchema() {
+        return mysqlSchema("orders", List.of(
+                column("id", "int", false, "PRI", 1),
+                column("customer_id", "int", false, null, 2),
+                column("amount", "decimal(10,2)", false, null, 3),
+                column("status", "varchar(16)", true, null, 4)), List.of("id"));
+    }
+
+    @BeforeEach
+    void setUp() {
+        clearInvocations(auditLogRepository);
+        jdbcTemplate.update("DELETE FROM flink_sql_task_version");
+        jdbcTemplate.update("DELETE FROM flink_sql_task");
+        jdbcTemplate.update("DELETE FROM sync_task_version");
+        jdbcTemplate.update("DELETE FROM sync_task");
+        jdbcTemplate.update("DELETE FROM sync_datasource WHERE id IN ('src', 'sink')");
+        // 数据源查找被 mock，但数据库外键仍要求真实行存在
+        insertDatasource("src", "test-src", "MYSQL", "mysql.local", 3306, null);
+        insertDatasource("sink", "test-sink", "DORIS", "doris.local", 9030, 8030);
+
+        when(dataSourceRepository.findById("src"))
+                .thenReturn(Optional.of(record("src", DataSourceType.MYSQL, 3306, null)));
+        when(dataSourceRepository.findById("sink"))
+                .thenReturn(Optional.of(record("sink", DataSourceType.DORIS, 9030, 8030)));
+        when(metadataService.readTable(eq("src"), eq("orders"))).thenReturn(ordersSchema());
+        when(metadataService.readTable(eq("src"), eq("customers"))).thenReturn(
+                mysqlSchema("customers", List.of(
+                        column("id", "int", false, "PRI", 1),
+                        column("name", "varchar(64)", false, null, 2),
+                        column("tier", "varchar(8)", true, null, 3)), List.of("id")));
+        when(metadataService.readTable(eq("sink"), eq("order_wide"))).thenReturn(dorisSchema());
+        when(offlineCompiler.compile(anyList())).thenReturn(FlinkSqlCompileResult.passed());
+        when(runGuard.hasActiveRun(org.mockito.ArgumentMatchers.anyString())).thenReturn(false);
+    }
+
+    private void insertDatasource(String id, String name, String type, String host, int port,
+                                  Integer httpPort) {
+        String now = Instant.now().toString();
+        jdbcTemplate.update("""
+                INSERT INTO sync_datasource (id, name, type, host, port, http_port, database_name,
+                                              username, status, config_version, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'demo', 'ark', 'UP', 1, ?, ?)
+                """, id, name, type, host, port, httpPort, now, now);
+    }
+
+    private String body(String name, String sql) throws Exception {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("name", name);
+        body.put("description", "R3-T02 测试");
+        body.put("sourceDatasourceId", "src");
+        body.put("leftTable", "orders");
+        body.put("rightTable", "customers");
+        body.put("sinkDatasourceId", "sink");
+        body.put("sinkTable", "order_wide");
+        body.put("sqlText", sql);
+        return objectMapper.writeValueAsString(body);
+    }
+
+    private static String countSql(String table) {
+        return "SELECT COUNT(1) FROM " + table;
+    }
+
+    private String createTask(String name, String sql) throws Exception {
+        MvcResult result = mvc.perform(post("/api/v1/flink-sql/tasks")
+                        .contentType(MediaType.APPLICATION_JSON).content(body(name, sql)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return objectMapper.readTree(result.getResponse().getContentAsString())
+                .path("data").path("id").asText();
+    }
+
+    private void insertLegacyCdc(String id, String name, String serverId, boolean withCurrentVersion)
+            throws Exception {
+        Instant now = Instant.now();
+        cdcTaskRepository.insert(new TaskRecord(id, name, null, "src", "sink",
+                TaskStatus.DISABLED, 1, 1, "lenient", serverId, now, now));
+        if (!withCurrentVersion) {
+            return;
+        }
+        String specJson = """
+                {"sourceDatasourceId":"src","sinkDatasourceId":"sink",
+                 "sourceTables":["demo.orders"],
+                 "routes":[{"sourceTable":"demo.orders","sinkTable":"demo.order_wide","columns":[]}],
+                 "parallelism":1,"schemaChangeBehavior":"lenient","serverId":"%s"}
+                """.formatted(serverId);
+        cdcTaskRepository.insertVersion(new TaskVersionRecord(
+                "taskv_" + id, id, 1, specJson, TaskRepository.checksumOf(specJson), null,
+                now, "tester"));
+    }
+
+    @Test
+    @DisplayName("创建/更新/版本历史：服务端派生查询模型与指纹，版本只增不改")
+    void createUpdateAndImmutableVersions() throws Exception {
+        MvcResult created = mvc.perform(post("/api/v1/flink-sql/tasks")
+                        .contentType(MediaType.APPLICATION_JSON).content(body("订单宽表", VALID_SQL)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.currentVersion").value(1))
+                .andExpect(jsonPath("$.data.currentVersionCreatedBy").isNotEmpty())
+                .andExpect(jsonPath("$.data.spec.queryModel.projections").isArray())
+                .andExpect(jsonPath("$.data.spec.previewSql", containsString("******")))
+                .andReturn();
+        JsonNode data = objectMapper.readTree(created.getResponse().getContentAsString()).path("data");
+        String id = data.path("id").asText();
+        assertThat(data.path("leftServerId").asText()).matches("\\d+-\\d+");
+        assertThat(data.path("rightServerId").asText()).matches("\\d+-\\d+");
+        assertThat(data.path("spec").path("leftFingerprint").asText()).hasSize(64);
+        assertThat(data.path("spec").path("rightFingerprint").asText()).hasSize(64);
+        assertThat(data.path("spec").path("targetFingerprint").asText()).hasSize(64);
+        assertThat(data.path("latestChecksum").asText()).hasSize(64);
+        assertThat(data.path("spec").path("previewSql").asText()).doesNotContain("secret");
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task"), Integer.class)).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task_version"), Integer.class))
+                .isEqualTo(1);
+        verify(auditLogRepository).record(eq("FLINK_SQL_TASK_CREATE"), eq("flink_sql_task"), eq(id),
+                argThat(detail -> detail.contains("version=1")
+                        && detail.contains("target=demo.order_wide")
+                        && !detail.contains("SELECT") && !detail.contains("password")));
+
+        // 更新（同名/同目标表；排除自身后允许），必须产生新版本
+        String nextSql = VALID_SQL + "\n";
+        mvc.perform(put("/api/v1/flink-sql/tasks/{id}", id)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body("订单宽表-更新", nextSql)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.currentVersion").value(2))
+                .andExpect(jsonPath("$.data.name").value("订单宽表-更新"))
+                .andExpect(jsonPath("$.data.spec.sqlText", containsString("INNER JOIN")));
+
+        mvc.perform(get("/api/v1/flink-sql/tasks/{id}/versions", id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[0].version").value(2))
+                .andExpect(jsonPath("$.data[1].version").value(1));
+        mvc.perform(get("/api/v1/flink-sql/tasks/{id}/versions/{version}", id, 1))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value(1))
+                .andExpect(jsonPath("$.data.spec.sqlText").value(VALID_SQL))
+                .andExpect(jsonPath("$.data.spec.leftServerId").value(data.path("leftServerId").asText()));
+        verify(auditLogRepository).record(eq("FLINK_SQL_TASK_UPDATE"), eq("flink_sql_task"), eq(id),
+                argThat(detail -> detail.contains("version=2")
+                        && !detail.contains("SELECT") && !detail.contains("password")));
+
+        // 版本行不可修改：数据库触发器兜底
+        assertThatThrownBy(() -> jdbcTemplate.update(
+                "UPDATE flink_sql_task_version SET checksum = 'tampered' WHERE task_id = ? AND version = 1",
+                id))
+                .hasMessageContaining("不可修改");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT checksum FROM flink_sql_task_version WHERE task_id = ? AND version = 1",
+                String.class, id)).isNotEqualTo("tampered");
+
+        // 历史版本仍可读取，删除任务后级联清理版本
+        mvc.perform(delete("/api/v1/flink-sql/tasks/{id}", id)).andExpect(status().isOk());
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task"), Integer.class)).isZero();
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task_version"), Integer.class))
+                .isZero();
+        verify(auditLogRepository).record(eq("FLINK_SQL_TASK_DELETE"), eq("flink_sql_task"), eq(id),
+                argThat(detail -> detail.contains("version=2") && !detail.contains("SELECT")));
+    }
+
+    @Test
+    @DisplayName("保存必须 PASSED：未通过的 SQL 不落库，不信任客户端派生字段")
+    void saveRejectsInvalidSqlAndDoesNotPersist() throws Exception {
+        String invalid = VALID_SQL + " WHERE o.status = 'PAID'";
+        MvcResult result = mvc.perform(post("/api/v1/flink-sql/tasks")
+                        .contentType(MediaType.APPLICATION_JSON).content(body("非法 SQL", invalid)))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+        String message = objectMapper.readTree(result.getResponse().getContentAsString())
+                .path("message").asText();
+        assertThat(message).contains("F114").contains("未通过");
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task"), Integer.class)).isZero();
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task_version"), Integer.class))
+                .isZero();
+        verify(auditLogRepository, org.mockito.Mockito.never())
+                .record(eq("FLINK_SQL_TASK_CREATE"), org.mockito.ArgumentMatchers.anyString(),
+                        org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    @DisplayName("L4 不可用（未验证）拒绝保存")
+    void saveRejectsL4Unavailable() throws Exception {
+        when(offlineCompiler.compile(anyList()))
+                .thenReturn(FlinkSqlCompileResult.unavailable("测试环境缺少 Flink"));
+        mvc.perform(post("/api/v1/flink-sql/tasks")
+                        .contentType(MediaType.APPLICATION_JSON).content(body("未验证", VALID_SQL)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", containsString("L4_UNAVAILABLE")));
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task"), Integer.class)).isZero();
+    }
+
+    @Test
+    @DisplayName("元数据读取失败拒绝保存（UNVERIFIED），不产生任务/版本")
+    void saveRejectsMetadataFailure() throws Exception {
+        when(metadataService.readTable(eq("src"), eq("orders")))
+                .thenThrow(new RuntimeException("connection refused"));
+        mvc.perform(post("/api/v1/flink-sql/tasks")
+                        .contentType(MediaType.APPLICATION_JSON).content(body("元数据失败", VALID_SQL)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", containsString("UNVERIFIED")));
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task"), Integer.class)).isZero();
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task_version"), Integer.class))
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("目标表独占：拒绝与现有 CDC 任务写同一 Doris 表，并指出冲突任务")
+    void rejectsTargetConflictWithCdcTask() throws Exception {
+        insertLegacyCdc("task_cdc", "存量 CDC 订单任务", "15400-15404", true);
+        mvc.perform(post("/api/v1/flink-sql/tasks")
+                        .contentType(MediaType.APPLICATION_JSON).content(body("Flink 冲突", VALID_SQL)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_TARGET_CONFLICT"))
+                .andExpect(jsonPath("$.message", containsString("存量 CDC 订单任务")));
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task"), Integer.class)).isZero();
+    }
+
+    @Test
+    @DisplayName("目标表独占：两个 Flink SQL 任务不能写同一张目标表")
+    void rejectsTargetConflictBetweenFlinkTasks() throws Exception {
+        String firstId = createTask("第一个任务", VALID_SQL);
+        mvc.perform(post("/api/v1/flink-sql/tasks")
+                        .contentType(MediaType.APPLICATION_JSON).content(body("第二个任务", VALID_SQL)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_TARGET_CONFLICT"))
+                .andExpect(jsonPath("$.message", containsString("第一个任务")));
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task"), Integer.class)).isEqualTo(1);
+        mvc.perform(get("/api/v1/flink-sql/tasks/{id}", firstId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.currentVersion").value(1));
+    }
+
+    @Test
+    @DisplayName("server-id：分配两个独立区间，并跳过现有 CDC 任务占用的区间")
+    void allocatesServerIdsAvoidingCdcTask() throws Exception {
+        insertLegacyCdc("task_cdc", "占用 15400 的 CDC 任务", "15400-15404", false);
+        mvc.perform(post("/api/v1/flink-sql/tasks")
+                        .contentType(MediaType.APPLICATION_JSON).content(body("分配测试", VALID_SQL)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.leftServerId").value("15410-15414"))
+                .andExpect(jsonPath("$.data.rightServerId").value("15415-15419"));
+    }
+
+    @Test
+    @DisplayName("server-id：更新前复核，与后来出现的 CDC 区间重叠时 409 且不产生新版本")
+    void updateRejectsServerIdConflict() throws Exception {
+        String id = createTask("更新冲突", VALID_SQL);
+        insertLegacyCdc("task_cdc", "后来占用 15400 的 CDC 任务", "15400-15404", false);
+        mvc.perform(put("/api/v1/flink-sql/tasks/{id}", id)
+                        .contentType(MediaType.APPLICATION_JSON).content(body("更新冲突", VALID_SQL)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_SERVER_ID_CONFLICT"))
+                .andExpect(jsonPath("$.message", containsString("后来占用 15400 的 CDC 任务")));
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task_version"), Integer.class))
+                .isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("删除护栏：存在活跃运行时拒绝删除（R3-T03 可扩展）")
+    void deleteRejectedWhenActiveRun() throws Exception {
+        String id = createTask("活跃运行", VALID_SQL);
+        when(runGuard.hasActiveRun(id)).thenReturn(true);
+        mvc.perform(delete("/api/v1/flink-sql/tasks/{id}", id))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_TASK_ACTIVE_RUN"));
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task"), Integer.class)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("已保存版本复验：通过时 PASSED；结构漂移返回 FAILED + F180，不改写历史版本")
+    void storedValidationDetectsStructureDrift() throws Exception {
+        String id = createTask("复验任务", VALID_SQL);
+
+        mvc.perform(post("/api/v1/flink-sql/tasks/{id}/validate", id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PASSED"));
+        verify(auditLogRepository).record(eq("FLINK_SQL_VALIDATE"), eq("flink_sql_task"), eq(id),
+                argThat(detail -> detail.contains("version=1")
+                        && !detail.contains("SELECT") && !detail.contains("password")));
+
+        // 源表新增一列：不影响当前 SQL 的静态校验，但结构指纹已变化
+        when(metadataService.readTable(eq("src"), eq("orders"))).thenReturn(
+                mysqlSchema("orders", List.of(
+                        column("id", "int", false, "PRI", 1),
+                        column("customer_id", "int", false, null, 2),
+                        column("amount", "decimal(10,2)", false, null, 3),
+                        column("status", "varchar(16)", true, null, 4),
+                        column("extra", "varchar(8)", true, null, 5)), List.of("id")));
+        mvc.perform(post("/api/v1/flink-sql/tasks/{id}/validate", id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.problems[?(@.code == 'F180')].field")
+                        .value(org.hamcrest.Matchers.contains("leftTable")));
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task_version"), Integer.class))
+                .isEqualTo(1);
+    }
+}

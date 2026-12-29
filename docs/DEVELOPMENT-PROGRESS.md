@@ -4156,6 +4156,49 @@ ADR-0065 的 PoC 证据仍仅限其声明范围。已发布正式规格 Issue
   UI 门禁（`tests/ci/check-ui-guardrails.sh`）与 Spring 构造器门禁（`tests/ci/check-spring-constructors.sh`）通过。
 - `docs/openapi/dataark-api-v1.yaml` YAML 解析通过，`OpenApiContractTest` 通过（新增两个 path 与控制器一致）。
 
-**仍未实现/未验证**：R3-T02 保存/版本、R3-T03 运行器与专属集群提交、R3-T04 恢复/治理、R3-T05 表达式/WHERE、
+**T01 交付时仍未实现/未验证**（其中 R3-T02 已由下一节完成）：R3-T02 保存/版本、R3-T03 运行器与专属集群提交、R3-T04 恢复/治理、R3-T05 表达式/WHERE、
 R3-T06 全量真机验收；真实 MySQL→Flink SQL→Doris 数据结果、TM 丢失 checkpoint 恢复、维表删除、WHERE 跨出删除、
 复合键与 exactly-once/吞吐/长稳均未验证。T01 的测试不替代真机语义证明。
+
+---
+
+## 2026-12-29（路线 3 子票：R3-T02 可保存的 Flink SQL 任务与不可变版本）
+
+按依赖完成 **R3-T02（[#13](https://github.com/Astronaut224/DataArk/issues/13)）**：把 T01 校验工作台升级为可保存的独立
+Flink SQL 任务类型，仍不提交任何运行作业。
+
+- **独立持久化**：迁移 `V038__flink_sql_task.sql` 新增 `flink_sql_task` 与 `flink_sql_task_version`
+  （名称/左右 server-id 唯一索引、版本 `(task_id, version)` 唯一、BEFORE UPDATE 触发器拒绝修改历史版本）；
+  未改 `sync_task*`、`TaskSpec*`、批次 S 或既有运行表。迁移指纹测试同步为 38 个脚本 / `038`。
+- **任务服务与 API**：新增 `/api/v1/flink-sql/tasks` 的创建/列表/详情/更新/删除、版本列表/详情、已保存版本复验；
+  所有入口过 `FlinkSqlGate`，开关关闭 403 + `FLINK_SQL_DISABLED`。
+- **服务端重验/派生**：保存和更新都重新读取元数据、重新解析/静态校验/L4/派生查询模型与脱敏预览；
+  客户端只能提交用户原始输入，查询模型、预览、校验结论、指纹、server-id 不可由客户端提供；仅 `PASSED` 落库。
+- **不可变版本与快照**：`PUT` 每次追加新版本；快照含 SQL 原文、规范化查询模型、脱敏预览、源/目标库表、
+  server-id 区间、label-prefix、三张表结构指纹（列/类型/可空/键角色/主键/唯一键/Doris Key 模型）与规则版本；
+  版本 checksum 为 `spec_json` 的 SHA-256，不含任何凭据。
+- **目标表独占与 server-id**：保存/更新前检查其它 CDC/ETL/SQL 任务当前版本及其它 Flink SQL 任务写同一 Doris 表，
+  冲突返回 `409 FLINK_SQL_TARGET_CONFLICT` 并列出冲突任务；每个任务分配左右两个互不重叠的 server-id 区间
+  （分配空间 `15400–24399`，避开 CDC 自动分配空间），按数值区间检测与 CDC/ETL/SQL/Flink SQL 任务重叠，
+  冲突返回 `409 FLINK_SQL_SERVER_ID_CONFLICT`。
+- **结构漂移与审计**：`POST /tasks/{id}/validate` 以已保存版本重验并比对结构指纹，漂移追加 `F180` 并返回 `FAILED`
+  （不改写历史版本）；创建/更新/删除/复验写 `FLINK_SQL_TASK_CREATE/UPDATE/DELETE`、`FLINK_SQL_VALIDATE`，
+  明细不含 SQL 原文与凭据。删除护栏 `FlinkSqlRunGuard` 独立可扩展，本票尚无运行表、当前无活跃运行。
+- **OpenAPI/文档**：`docs/openapi/dataark-api-v1.yaml` 与 `docs/API.md` 新增 5 个任务相关 path / 8 个操作、请求/版本/schema
+  与 3 个稳定错误码；`OpenApiContractTest` 通过。
+- **前端**：`/tasks` 的 Flink SQL 页签改为任务列表，提供新建/编辑/详情/版本历史/删除与“重开历史版本重新编辑”；
+  保存按钮仅在当前表单校验 `PASSED` 时可点击；回填不受 watcher 误清空；脱敏预览、能力边界、指纹与冲突原因可见；
+  功能关闭时入口隐藏（不新增第六个顶部导航）。仍不提供运行/启停/保存点等操作。
+
+**验证证据（2026-12-29，均本机真实执行）**：
+
+- 后端全量 `mvn test`（JDK 21）：`dataark-engine` / `dataark-migrator` / `dataark-server` 全部 SUCCESS；
+  `dataark-server` 聚合 **844** 个测试通过（T01 后新增 11 个：`FlinkSqlTaskApiTest` 10 个与开关关闭接口矩阵 1 个；
+  含 T02 的 CRUD/不可变触发器/服务端重验/目标表独占/server-id 冲突/审计/删除护栏/结构漂移/403 测试）。
+- 前端：`pnpm run typecheck`、`pnpm test`（37 个文件 / **343** 个测试）、`pnpm run build`、
+  `tests/ci/check-ui-guardrails.sh`、`tests/ci/check-spring-constructors.sh` 全部通过。
+- OpenAPI YAML 解析与 `OpenApiContractTest` 通过；文档链接/敏感信息扫描与 `git diff --check` 通过。
+
+**仍未实现/未验证**：R3-T03 运行器（专属集群申请/提交/生命周期/停止）、R3-T04 恢复与治理、R3-T05 表达式与 WHERE、
+R3-T06 生产门禁与真机全量验收；真实 MySQL→Flink SQL→Doris 数据结果、目标表真实数据语义、运行期凭据注入与
+checkpoint 恢复均未验证。T02 的测试不替代真机语义证明，也未启动/提交任何作业。

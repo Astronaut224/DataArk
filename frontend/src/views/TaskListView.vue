@@ -14,7 +14,7 @@ import BackfillDialog from '@/components/BackfillDialog.vue'
 import ReconcileDialog from '@/components/ReconcileDialog.vue'
 import EtlPublishDialog from '@/components/EtlPublishDialog.vue'
 import TaskBrowseDialog from '@/components/TaskBrowseDialog.vue'
-import FlinkSqlWorkbench from '@/components/FlinkSqlWorkbench.vue'
+import FlinkSqlTasksPanel from '@/components/FlinkSqlTasksPanel.vue'
 import LiveBadge from '@/components/LiveBadge.vue'
 import { useAutoRefresh, type RefreshSource } from '@/composables/useAutoRefresh'
 import type { MigrationDraft, TableRouteSpec, TaskPrefill } from '@/types/task'
@@ -844,7 +844,7 @@ onMounted(async () => {
     />
     <TaskBrowseDialog v-model="browseVisible" :task="browseTask" :datasources="datasources" />
     </template>
-    <FlinkSqlWorkbench v-else :datasources="datasources" />
+    <FlinkSqlTasksPanel v-else :datasources="datasources" />
   </section>
 </template>
 

@@ -1,7 +1,9 @@
 package com.dataark.server.task.flinksql;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -41,6 +43,40 @@ class FlinkSqlDisabledApiTest {
                         .content("{\"sourceDatasourceId\":\"s\",\"leftTable\":\"a\","
                                 + "\"rightTable\":\"b\",\"sinkDatasourceId\":\"t\","
                                 + "\"sinkTable\":\"c\",\"sqlText\":\"SELECT a.id FROM a a\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
+    }
+
+    @Test
+    @DisplayName("R3-T02 任务/版本/复验接口：功能关闭全部 403")
+    void taskEndpointsForbiddenByDefault() throws Exception {
+        String body = "{\"name\":\"任务\",\"sourceDatasourceId\":\"s\",\"leftTable\":\"a\","
+                + "\"rightTable\":\"b\",\"sinkDatasourceId\":\"t\",\"sinkTable\":\"c\","
+                + "\"sqlText\":\"SELECT a.id FROM a a\"}";
+        String base = "/api/v1/flink-sql/tasks";
+
+        mvc.perform(get(base))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
+        mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
+        mvc.perform(get(base + "/fsql_x"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
+        mvc.perform(put(base + "/fsql_x").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
+        mvc.perform(delete(base + "/fsql_x"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
+        mvc.perform(get(base + "/fsql_x/versions"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
+        mvc.perform(get(base + "/fsql_x/versions/1"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
+        mvc.perform(post(base + "/fsql_x/validate"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
     }

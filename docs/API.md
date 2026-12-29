@@ -237,6 +237,9 @@ PUT  /api/v1/auth/sso/setting     # 保存，立即生效，不需要重启
 | `FORBIDDEN` | 403 | 主机不在白名单内 |
 | `ETL_DISABLED` | 403 | 实时 ETL 能力未启用（`dataark.etl.enabled=false`） |
 | `FLINK_SQL_DISABLED` | 403 | Flink SQL 流式任务未启用（`dataark.flink-sql.enabled=false`） |
+| `FLINK_SQL_TARGET_CONFLICT` | 409 | Flink SQL 任务保存/更新时，目标 Doris 表已被其它任务占用（消息列出冲突任务） |
+| `FLINK_SQL_SERVER_ID_CONFLICT` | 409 | Flink SQL 任务保存/更新时，两侧 server-id 区间与其它任务重叠（消息列出占用任务/区间） |
+| `FLINK_SQL_TASK_ACTIVE_RUN` | 409 | 删除 Flink SQL 任务时存在活跃运行（R3-T03 起可触发） |
 | `MASTER_KEY_MISSING` | 500 | 未配置 `DATAARK_MASTER_KEY`，无法保存/读取密码 |
 | `SECRET_DECRYPT_FAILED` | 500 | 密文被篡改、AAD 不匹配或密钥版本变化 |
 | `METADATA_READ_FAILED` | 502 | 远端读取元数据失败（连接/权限/表不存在于远端），原因已脱敏 |
@@ -613,7 +616,7 @@ SQL 模式（批次 S）下：
 
 ---
 
-## 5.6 Flink SQL 流式任务校验（路线 3 / R3-T01）
+## 5.6 Flink SQL 流式任务（路线 3 / R3-T01–R3-T02）
 
 独立任务类型与命名空间（`/api/v1/flink-sql/**`），不改现有 CDC 任务、批次 S/ETL 的接口与模型。
 首期规格见 [ETL-FLINK-SQL-STREAMING-SPEC](ETL-FLINK-SQL-STREAMING-SPEC.md)（Issue #11）。
@@ -621,12 +624,20 @@ SQL 模式（批次 S）下：
 **开关**：`dataark.flink-sql.enabled` 默认 `false`；关闭时前端入口隐藏，下列接口返回
 `403 FLINK_SQL_DISABLED`（语义是“本环境未启用该能力”，不是参数错误）。与 `dataark.etl.enabled` 独立。
 
-当前切片（R3-T01）只提供两个接口，**不保存任务、不提交作业**：
+当前切片（R3-T01 + R3-T02）提供能力/校验与独立任务/不可变版本接口；**不提交作业**：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/v1/flink-sql/capabilities` | 能力清单：类型/函数/运算符/投影形态/禁止项/限制/引擎版本 |
 | POST | `/api/v1/flink-sql/validate` | 草稿校验：只读元数据 → 静态校验 → L4 离线编译 → 四态结论/问题/脱敏 SQL 预览 |
+| POST | `/api/v1/flink-sql/tasks` | 创建独立 Flink SQL 任务与不可变版本 1；必须校验 `PASSED` |
+| GET | `/api/v1/flink-sql/tasks` | 任务列表（含当前版本快照） |
+| GET | `/api/v1/flink-sql/tasks/{id}` | 任务详情（当前版本） |
+| PUT | `/api/v1/flink-sql/tasks/{id}` | 更新任务：服务端重验，追加新版本，历史版本只读 |
+| DELETE | `/api/v1/flink-sql/tasks/{id}` | 删除任务（存在活跃运行时拒绝；本票无运行表，护栏预留） |
+| GET | `/api/v1/flink-sql/tasks/{id}/versions` | 不可变版本列表（倒序） |
+| GET | `/api/v1/flink-sql/tasks/{id}/versions/{version}` | 指定版本快照 |
+| POST | `/api/v1/flink-sql/tasks/{id}/validate` | 以已保存当前版本复验；结构漂移追加 `F180` 并返回 `FAILED` |
 
 ### 5.6.1 能力清单
 
@@ -685,8 +696,44 @@ SQL 模式（批次 S）下：
 **凭据与审计**：校验只读取元数据（服务端内部只读解密），请求/响应/预览/审计不含口令；预览口令固定掩码。
 校验动作写审计 `FLINK_SQL_VALIDATE`（操作者、两张源表与目标表、结论与问题码；不记录 SQL 原文）。
 
-**当前边界**：T01 不保存任务、不建版本、不提交运行；`previewSql` 中的两个 `server-id` 为占位区间、
-`sink.label-prefix` 为固定预览值，保存时由后续版本分配真实值。目标 Doris 表不会被自动创建或修改。
+### 5.6.3 任务与不可变版本（R3-T02）
+
+独立持久化模型为 `flink_sql_task` / `flink_sql_task_version`（迁移 `V038`；不改 `sync_task*` 与既有版本/运行表），
+版本表只允许 INSERT/SELECT，数据库 BEFORE UPDATE 触发器拒绝修改。任务列表/详情/版本接口返回完整版本快照，
+但**永远不返回凭据**。
+
+**保存/更新请求**（`FlinkSqlSaveTaskRequest`）只接受用户可编辑输入：
+`name`（必填、全局唯一）、`description`、`sourceDatasourceId`、`leftTable`、`rightTable`、
+`sinkDatasourceId`、`sinkTable`、`sqlText`。客户端不能提交查询模型、校验结论、预览、指纹或 server-id；
+服务端在每次创建/更新时重新读取元数据、重新解析/静态校验/L4 并派生快照：
+
+- 仅 `PASSED` 才保存；`FAILED` / `L4_UNAVAILABLE` / `UNVERIFIED` 返回 400，且不落任务/版本行；
+- 版本快照 `spec` 含：用户 SQL 原文、规范化查询模型（左右表/别名/连接条件/投影）、脱敏 SQL 预览、
+  源/目标库表、规则版本、真实 server-id 区间、`sink.label-prefix`、左/右/目标三张表的结构指纹（SHA-256）；
+- 版本 `checksum` 为 `spec_json` 的 SHA-256；`PUT` 每次追加下一版本并更新当前版本指针，历史版本不可变；
+- 目标表独占：任何其它 CDC/ETL/SQL 任务的当前版本或其它 Flink SQL 任务写同一 Doris 表时，
+  保存/更新返回 `409 FLINK_SQL_TARGET_CONFLICT`，消息列出冲突任务；同一任务更新时排除自身；
+- server-id：每个任务分配左右两个互不重叠的区间（当前分配空间 `15400–24399`，CDC 自动分配空间之后），
+  按数值区间而非字符串比较，检查与 CDC/ETL/SQL 任务及其它 Flink SQL 任务的重叠；
+  保存/更新前复核，冲突返回 `409 FLINK_SQL_SERVER_ID_CONFLICT`；
+- 结构漂移：`POST /tasks/{id}/validate` 使用已保存版本参数重新校验并比对保存时指纹；
+  左右表或目标表指纹不一致时追加问题码 `F180`，状态置为 `FAILED`，不改写历史版本。
+
+**审计**：创建/更新/删除分别写 `FLINK_SQL_TASK_CREATE` / `FLINK_SQL_TASK_UPDATE` / `FLINK_SQL_TASK_DELETE`，
+对象类型 `flink_sql_task`；已保存版本复验写 `FLINK_SQL_VALIDATE`，对象类型 `flink_sql_task` 并带任务/版本。
+审计明细只记录名称、版本、目标表/结论/问题码等，不写 SQL 原文与凭据。
+
+**删除护栏**：`FlinkSqlRunGuard` 独立可扩展；R3-T02 尚无 `flink_sql_run` 表，当前返回“无活跃运行”，
+R3-T03 引入运行表后在同一组件查询活跃态，任务服务无需改动。
+
+**前端**：`/tasks` 的 Flink SQL 页签内提供任务列表、新建、编辑、详情、版本历史与“重开历史版本重新编辑”；
+保存按钮仅在当前表单校验 `PASSED` 时可用；编辑/重开回填不会被表单 watcher 误清空；
+复验或保存冲突的错误原因直接展示（含冲突任务名）。功能关闭时页签与入口隐藏。
+
+**当前边界**：R3-T02 只保存与复验，**不启动/不提交任何作业**，也没有运行/启停/恢复接口。
+`POST /api/v1/flink-sql/validate` 草稿的 `previewSql` 仍使用占位 server-id/label-prefix；
+保存版本的 `spec.previewSql` 使用该版本分配的真实值（口令仍固定 `******`）。
+目标 Doris 表不会被自动创建或修改。真实 MySQL→Flink SQL→Doris 数据结果与运行期行为尚未验证。
 
 ---
 

@@ -8,12 +8,15 @@ import FlinkSqlWorkbench from '@/components/FlinkSqlWorkbench.vue'
 import type { DataSource } from '@/types/datasource'
 import type {
   FlinkSqlCapabilities,
+  FlinkSqlTask,
   FlinkSqlValidateResult,
 } from '@/types/flinkSql'
 
 vi.mock('@/api/flinkSql', () => ({
   getFlinkSqlCapabilities: vi.fn(),
   validateFlinkSql: vi.fn(),
+  createFlinkSqlTask: vi.fn(),
+  updateFlinkSqlTask: vi.fn(),
   isFlinkSqlDisabled: vi.fn(() => false),
 }))
 
@@ -79,6 +82,8 @@ const sources: DataSource[] = [
 
 const getCapabilitiesMock = vi.mocked(flinkSqlApi.getFlinkSqlCapabilities)
 const validateMock = vi.mocked(flinkSqlApi.validateFlinkSql)
+const createMock = vi.mocked(flinkSqlApi.createFlinkSqlTask)
+const updateMock = vi.mocked(flinkSqlApi.updateFlinkSqlTask)
 const listTablesMock = vi.mocked(metadataApi.listTables)
 const readSchemaMock = vi.mocked(metadataApi.readTableSchema)
 
@@ -100,9 +105,58 @@ function result(overrides: Partial<FlinkSqlValidateResult> = {}): FlinkSqlValida
   }
 }
 
-function mountWorkbench(): VueWrapper {
+function task(overrides: Partial<FlinkSqlTask> = {}): FlinkSqlTask {
+  const base: FlinkSqlTask = {
+    id: 'fsql_1',
+    name: '订单宽表',
+    description: '已保存任务',
+    sourceDatasourceId: 'src',
+    sinkDatasourceId: 'sink',
+    currentVersion: 1,
+    leftServerId: '15400-15404',
+    rightServerId: '15405-15409',
+    createdBy: 'tester',
+    createdAt: '2026-12-29T00:00:00Z',
+    updatedAt: '2026-12-29T00:00:00Z',
+    latestChecksum: 'a'.repeat(64),
+    currentVersionCreatedAt: '2026-12-29T00:00:00Z',
+    currentVersionCreatedBy: 'tester',
+    spec: {
+      rulesVersion: 1,
+      sourceDatasourceId: 'src',
+      sinkDatasourceId: 'sink',
+      sourceDatabase: 'demo',
+      sinkDatabase: 'demo',
+      leftTable: 'orders',
+      rightTable: 'customers',
+      sinkTable: 'order_wide',
+      leftServerId: '15400-15404',
+      rightServerId: '15405-15409',
+      labelPrefix: 'dataark-fsql-1-v1',
+      sqlText: SQL,
+      queryModel: {
+        left: { database: 'demo', table: 'orders', alias: 'o' },
+        right: { database: 'demo', table: 'customers', alias: 'c' },
+        joinConditions: [{ leftColumn: 'customer_id', rightColumn: 'id' }],
+        projections: [
+          { sourceAlias: 'o', sourceColumn: 'id', targetColumn: 'order_id' },
+        ],
+      },
+      previewSql: result().previewSql ?? '',
+      leftFingerprint: 'b'.repeat(64),
+      rightFingerprint: 'c'.repeat(64),
+      targetFingerprint: 'd'.repeat(64),
+    },
+  }
+  return { ...base, ...overrides }
+}
+
+function mountWorkbench(
+  savedTask: FlinkSqlTask | null = null,
+  sourceVersion: number | null = null,
+): VueWrapper {
   return mount(FlinkSqlWorkbench, {
-    props: { datasources: sources },
+    props: { datasources: sources, task: savedTask, sourceVersion },
     global: { plugins: [ElementPlus] },
     attachTo: document.body,
   })
@@ -113,6 +167,21 @@ async function choose(wrapper: VueWrapper, dataTest: string, value: string) {
   expect(select.exists(), `select ${dataTest} should exist`).toBe(true)
   ;(select as VueWrapper).vm.$emit('update:modelValue', value)
   await flushPromises()
+}
+
+async function setText(wrapper: VueWrapper, dataTest: string, value: string) {
+  // Element Plus 的 ElInput 把 $attrs 透传到内部 input/textarea，data-test 不在组件根节点上。
+  const field = wrapper.find(`input[data-test="${dataTest}"], textarea[data-test="${dataTest}"]`)
+  expect(field.exists(), `field ${dataTest} should exist`).toBe(true)
+  await field.setValue(value)
+  await flushPromises()
+}
+
+function propValue(wrapper: VueWrapper, dataTest: string): unknown {
+  const component = wrapper.findComponent(`[data-test="${dataTest}"]`) as unknown as {
+    props: (key: string) => unknown
+  }
+  return component.props('modelValue')
 }
 
 async function fillForm(wrapper: VueWrapper) {
@@ -263,6 +332,113 @@ describe('FlinkSqlWorkbench', () => {
 
     expect(wrapper.find('[data-test="flink-sql-status"]').text()).toBe(label)
     expect(wrapper.find('[data-test="flink-sql-unverified"]').text()).toContain(warning)
+    wrapper.unmount()
+  })
+
+  it('保存按钮仅在 PASSED 后可点击；只提交用户输入，不提交派生字段/校验结论', async () => {
+    createMock.mockResolvedValue(task({ currentVersion: 1 }))
+    const wrapper = mountWorkbench()
+    await flushPromises()
+
+    const save = wrapper.find('[data-test="flink-sql-save"]')
+    expect(save.attributes('disabled')).toBeDefined()
+    await fillForm(wrapper)
+    await setText(wrapper, 'flink-sql-name', '新建订单宽表')
+    await setText(wrapper, 'flink-sql-description', 'R3-T02 测试')
+    expect(save.attributes('disabled')).toBeDefined()
+
+    await wrapper.find('[data-test="flink-sql-validate"]').trigger('click')
+    await flushPromises()
+    expect(save.attributes('disabled')).toBeUndefined()
+
+    await save.trigger('click')
+    await flushPromises()
+    expect(createMock).toHaveBeenCalledTimes(1)
+    const payload = createMock.mock.calls[0][0]
+    expect(payload).toEqual({
+      name: '新建订单宽表',
+      description: 'R3-T02 测试',
+      sourceDatasourceId: 'src',
+      leftTable: 'orders',
+      rightTable: 'customers',
+      sinkDatasourceId: 'sink',
+      sinkTable: 'order_wide',
+      sqlText: SQL,
+    })
+    expect(payload).not.toHaveProperty('spec')
+    expect(payload).not.toHaveProperty('status')
+    expect(payload).not.toHaveProperty('leftServerId')
+    expect(wrapper.emitted('saved')?.[0][0]).toEqual(task({ currentVersion: 1 }))
+    wrapper.unmount()
+  })
+
+  it('编辑已有任务：预填不被 watcher 清空，保存走 PUT 生成新版本', async () => {
+    const existing = task({ name: '已有订单宽表' })
+    const updated = task({ name: '已有订单宽表', currentVersion: 2 })
+    updateMock.mockResolvedValue(updated)
+    const wrapper = mountWorkbench(existing)
+    await flushPromises()
+
+    expect(wrapper.findComponent(SqlEditor).props('modelValue')).toBe(SQL)
+    expect(propValue(wrapper, 'flink-sql-left-table')).toBe('orders')
+    expect(propValue(wrapper, 'flink-sql-right-table')).toBe('customers')
+    expect(propValue(wrapper, 'flink-sql-sink-table')).toBe('order_wide')
+
+    await wrapper.find('[data-test="flink-sql-validate"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-test="flink-sql-save"]').trigger('click')
+    await flushPromises()
+
+    expect(createMock).not.toHaveBeenCalled()
+    expect(updateMock).toHaveBeenCalledTimes(1)
+    expect(updateMock.mock.calls[0][0]).toBe('fsql_1')
+    expect(updateMock.mock.calls[0][1]).toMatchObject({
+      name: '已有订单宽表',
+      leftTable: 'orders',
+      rightTable: 'customers',
+      sinkTable: 'order_wide',
+      sqlText: SQL,
+    })
+    expect(wrapper.emitted('saved')?.[0][0]).toEqual(updated)
+    wrapper.unmount()
+  })
+
+  it('从历史版本重开：显示来源提示，保存仍走当前任务的 PUT', async () => {
+    const historicalSql = `${SQL}\n-- v1`
+    const reopens = task({ currentVersion: 3 })
+    reopens.spec.sqlText = historicalSql
+    const updated = task({ name: '订单宽表', currentVersion: 4 })
+    updateMock.mockResolvedValue(updated)
+    const wrapper = mountWorkbench(reopens, 1)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="flink-sql-reopen-notice"]').text()).toContain('v1')
+    expect(wrapper.findComponent(SqlEditor).props('modelValue')).toBe(historicalSql)
+    await wrapper.find('[data-test="flink-sql-validate"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-test="flink-sql-save"]').trigger('click')
+    await flushPromises()
+    expect(updateMock).toHaveBeenCalledWith(
+      'fsql_1',
+      expect.objectContaining({ sqlText: historicalSql }),
+    )
+    expect(createMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('保存冲突时展示后端原因（含冲突任务）且不发出 saved 事件', async () => {
+    updateMock.mockRejectedValue(
+      new Error('目标表 demo.order_wide 已被其它任务占用：存量 CDC 任务(task_cdc)；首期目标表独占'),
+    )
+    const wrapper = mountWorkbench(task())
+    await flushPromises()
+    await wrapper.find('[data-test="flink-sql-validate"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-test="flink-sql-save"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="flink-sql-save-error"]').text()).toContain('存量 CDC 任务')
+    expect(wrapper.emitted('saved')).toBeUndefined()
     wrapper.unmount()
   })
 })

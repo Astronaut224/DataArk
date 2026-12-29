@@ -93,6 +93,14 @@ vi.mock('@/api/metadata', () => ({
 vi.mock('@/api/flinkSql', () => ({
   getFlinkSqlCapabilities: vi.fn(),
   validateFlinkSql: vi.fn(),
+  createFlinkSqlTask: vi.fn(),
+  listFlinkSqlTasks: vi.fn(),
+  getFlinkSqlTask: vi.fn(),
+  updateFlinkSqlTask: vi.fn(),
+  deleteFlinkSqlTask: vi.fn(),
+  listFlinkSqlTaskVersions: vi.fn(),
+  getFlinkSqlTaskVersion: vi.fn(),
+  validateStoredFlinkSqlTask: vi.fn(),
   isFlinkSqlDisabled: vi.fn(() => false),
 }))
 
@@ -145,6 +153,7 @@ const notifyErrorMock = vi.mocked(notifyError)
 const notifyInfoMock = vi.mocked(notifyInfo)
 const notifySuccessMock = vi.mocked(notifySuccess)
 const getFlinkSqlCapabilitiesMock = vi.mocked(flinkSqlApi.getFlinkSqlCapabilities)
+const listFlinkSqlTasksMock = vi.mocked(flinkSqlApi.listFlinkSqlTasks)
 
 function flinkCapabilities(): FlinkSqlCapabilities {
   return {
@@ -252,6 +261,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   // 默认功能关闭：既有 CDC 任务页测试不应看到 Flink SQL 页签
   getFlinkSqlCapabilitiesMock.mockRejectedValue(new Error('FLINK_SQL_DISABLED'))
+  listFlinkSqlTasksMock.mockResolvedValue([])
   listDsMock.mockResolvedValue([ds(), ds({ id: 'ds_doris', name: '分析库', type: 'DORIS', port: 9030, httpPort: 8030, database: 'ods' })])
   listTasksMock.mockResolvedValue([task()])
   listTablesMock.mockResolvedValue([{ name: 'orders', type: 'BASE TABLE' }])
@@ -1753,7 +1763,7 @@ describe('任务 → 数据浏览入口', () => {
     expect(wrapper.find('[data-test="task-kind-tab-flink-sql"]').exists()).toBe(false)
   })
 
-  it('Flink SQL 功能开启时可切换页签进入校验工作台（不新增顶部导航）', async () => {
+  it('Flink SQL 功能开启时可切换页签进入任务页（不新增顶部导航）', async () => {
     getFlinkSqlCapabilitiesMock.mockResolvedValue(flinkCapabilities())
     const wrapper = render()
     await flushPromises()
@@ -1763,7 +1773,8 @@ describe('任务 → 数据浏览入口', () => {
     await tab.trigger('click')
     await flushPromises()
 
-    expect(wrapper.find('[data-test="flink-sql-workbench"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="flink-sql-tasks-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="flink-sql-workbench"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="task-table"]').exists()).toBe(false)
   })
 })

@@ -29,6 +29,12 @@ public final class ErrorCodes {
     public static final String ETL_DISABLED = "ETL_DISABLED";
     /** Flink SQL 流式任务未启用（dataark.flink-sql.enabled=false）；不是用户配置错误。 */
     public static final String FLINK_SQL_DISABLED = "FLINK_SQL_DISABLED";
+    /** Flink SQL 任务保存/更新时，目标 Doris 表已被其它任务占用。 */
+    public static final String FLINK_SQL_TARGET_CONFLICT = "FLINK_SQL_TARGET_CONFLICT";
+    /** Flink SQL 任务保存/更新时，两侧 server-id 区间与其它任务重叠。 */
+    public static final String FLINK_SQL_SERVER_ID_CONFLICT = "FLINK_SQL_SERVER_ID_CONFLICT";
+    /** 删除 Flink SQL 任务时存在活跃运行（R3-T03 起可触发）。 */
+    public static final String FLINK_SQL_TASK_ACTIVE_RUN = "FLINK_SQL_TASK_ACTIVE_RUN";
     public static final String INTERNAL_ERROR = "INTERNAL_ERROR";
 
     /* ---------- 统一登录（SSO，docs/SSO-INTEGRATION-PLAN.md） ---------- */
