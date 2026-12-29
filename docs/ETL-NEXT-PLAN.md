@@ -1,7 +1,7 @@
 # 载数方舟 ETL 后续开发计划（V1.2 起）
 
 - 日期：2026-12-29
-- 状态：**计划稿**（未开工；每批开工前需确认排期与预算，`dataark.etl.enabled` 生产仍为 `false`）
+- 状态：**执行中（批次 S 已启动，T09 真机验收通过）**；每批开工前需确认排期与预算，`dataark.etl.enabled` 生产仍为 `false`
 - 依据：[ETL-PLAN](ETL-PLAN.md)（P0–P5 已验收）、[ETL-V1.1-FINAL-ACCEPTANCE](ETL-V1.1-FINAL-ACCEPTANCE.md)、
   [ETL-RELEASE-READINESS](ETL-RELEASE-READINESS.md)、[ETL-FUNCTION-WHITELIST](ETL-FUNCTION-WHITELIST.md)、
   [ADR-0061](ADR/ADR-0061-etl-constrained-expressions.md)（受限表达式）、
@@ -80,8 +80,17 @@ V1.1 的 ETL 是**受限表达式引擎**，不是"SQL 转换"：目前只开放
 | **B 表达式进阶** | 字符串进阶 + IN/BETWEEN + 过滤引用计算列 | 10–14 | A | 同上；F2/F6 用例重测 |
 | **C 时间类型与函数** | DATE/DATETIME/TIMESTAMP 入类型系统 + 日期函数 | 12–18 | A、B 的矩阵框架 | 先出时区/格式串 ADR，再按子集开放 |
 | **D 类型扩展** | 更多数值/字符/布尔类型 | 4–6 | C（复用类型框架） | 双侧溢出/比较矩阵 |
-| **E 多表与高级能力** | JOIN/维表、SQL 任务、聚合/窗口、UDF、软删除重建 | 评估后再立项 | 独立 ADR + 授权 | 每项单独评估，不打包承诺 |
+| **E 多表与高级能力** | JOIN/维表、SQL 任务、聚合/窗口、UDF、软删除重建；其中**路线 3（原 P6，Flink SQL 流式任务）已独立立项（[ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md)）** | 评估后再立项（路线 3 先 ADR + 最小 PoC，4–6 人日；**PoC 已完成**） | 独立 ADR + 授权 | 每项单独评估，不打包承诺；路线 3 的 ADR-0065 + 最小真实 PoC（双表 INNER JOIN）**已验证**（2026-12-29），生产化未立项 |
 | **F 产品化与运维** | 自动建表（受控）、模板、坏值可见性、修复自动化、权限 | 8–12 | R | 有审批/回滚设计 |
+
+> **新增候选批次 S（受限 SQL 表输入）**：给现有单表 ETL 增加受限 SQL 文本输入前端（单表 SELECT 的投影/别名/表达式 + WHERE），编译成现有 AST 后仍走 Flink CDC pipeline、MySQL 补数与核对；不新增执行通道，不支持 JOIN/聚合/多表/子查询/变量/定时。正式规格见 [ETL-SQL-TABLE-INPUT-SPEC](ETL-SQL-TABLE-INPUT-SPEC.md)；先 ADR-0064 + 离线 PoC，开发排在 R 之后，本表其余顺序不变。JOIN/聚合/多表不在 S，归 E 批单独立项；**路线 3（原 P6，Flink SQL 流式任务）已按 [ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md) 独立立项（最小 PoC 已验证，生产化未开始），S 的验收不夹带 JOIN/聚合/多表/窗口/子查询**。近期多表需求仍可用“源端先加工成物化宽表/汇总表再单表同步”顶上。
+
+> **2026-12-29 实施状态**：按规格与 issue #2–#10 的依赖顺序启动批次 S。`ADR-0064`、离线 PoC（真实
+> Flink CDC 3.7 L4 编译通过）已完成；SQL 模式最小闭环/表达式/WHERE/样本试算全输出预览与既有治理
+> 主链已落地，**T07 构建器↔SQL 互转已补齐**。**T09 真机端到端验收已通过（2026-12-29）**：真实
+> MySQL 8.0.46 + Flink 1.20.1 / Flink CDC 3.7.0-1.20 + Doris 3.1.4，97 项断言 PASS、0 FAIL，见
+> [T09 证据](evidence/T09-sql-e2e-2026-12-29.md) 与 [ADR-0064](ADR/ADR-0064-restricted-sql-table-input.md)
+> 验证状态表；R 批次与生产开关决策未变。
 
 > 顺序建议：**R 与 A 并行**（R 是发布前必须，A 是用户最痛）→ B → C → D；E 只在明确需要时立项。
 
@@ -138,8 +147,14 @@ V1.1 的 ETL 是**受限表达式引擎**，不是"SQL 转换"：目前只开放
 
 ### 批次 E：多表与高级能力（需单独立项授权，不在本计划承诺范围内）
 
-- 双表 JOIN / 维表关联（原 P6 预研边界）—— 涉及执行架构，不是表达式扩展。
-- SQL 任务类型（原 P6 预研：`mysql-cdc → doris` Flink SQL、R2 兼容性）。
+- **路线 3（原 P6，Flink SQL 流式任务）——已独立立项**：[ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md)。
+  首期建成的是独立执行通道（新任务类型/运行器/版本模型），不与 S 共用解析器；首期只做
+  **双表 INNER JOIN → Doris** 的最小真实 PoC；平台生成 Flink 逻辑 DDL、用户受控 SELECT；
+  物理 Doris 表人工预建（不自动建表/改列/TRUNCATE）；只在专属集群运行；
+  聚合/窗口与批式回填/核对不在本期 PoC，后续切片另定。**不产出生产功能**。
+  首期最小 PoC（双表 INNER JOIN → Doris：快照、增量增删改、维表更新传播、一次 checkpoint 恢复）
+  已于 2026-12-29 在专属栈上用合成数据验证；exactly-once/吞吐/长稳与平台化实现未开始。
+- 双表 JOIN / 维表关联（原 P6 预研边界）—— 涉及执行架构，不是表达式扩展（首期 JOIN 范围见 ADR-0065）。
 - 聚合 / 窗口（实时 CDC 场景语义需评估；可能只适合补数侧）。
 - UDF（ADR-0061 之外的新信任边界，**不建议开放**）。
 - 软删除历史重建（原 P7，独立立项）。
@@ -198,4 +213,6 @@ E 视业务需要单独立项（不在本排期）
 - 验收现状：[ETL-RELEASE-READINESS](ETL-RELEASE-READINESS.md)、[ETL-V1.1-FINAL-ACCEPTANCE](ETL-V1.1-FINAL-ACCEPTANCE.md)
 - 门禁台账：[ETL-G-GATE](ETL-G-GATE.md)
 - 交接与未完成：[ETL-HANDOFF](ETL-HANDOFF.md)
+- 受限 SQL 表输入（批次 S）规格：[ETL-SQL-TABLE-INPUT-SPEC](ETL-SQL-TABLE-INPUT-SPEC.md)
+- Flink SQL 流式任务（路线 3，独立立项）：[ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md)
 - 进度台账：[DEVELOPMENT-PROGRESS](DEVELOPMENT-PROGRESS.md)

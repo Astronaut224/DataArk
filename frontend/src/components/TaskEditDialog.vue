@@ -16,8 +16,8 @@ import type {
 import { SCHEMA_CHANGE_OPTIONS } from '@/types/task'
 import { errorMessage, notifyError, notifySuccess, notifyWarning } from '@/utils/feedback'
 import EtlConfigPanel from './EtlConfigPanel.vue'
-import { getEtlCapabilities, isEtlDisabled } from '@/api/etl'
-import type { EtlCapabilities, EtlTableConfig } from '@/types/etl'
+import { convertEtl, getEtlCapabilities, isEtlDisabled } from '@/api/etl'
+import type { EtlCapabilities, EtlConvertResult, EtlTableConfig } from '@/types/etl'
 import { etlPayloadOf } from '@/utils/etlPayload'
 
 const props = defineProps<{
@@ -116,8 +116,46 @@ function etlOf(table: EditableRoute): EtlTableConfig {
 
 /** 面板更新：空配置就清掉，避免把"空 ETL"写进快照产生无意义 diff。 */
 function patchEtl(table: EditableRoute, next: EtlTableConfig) {
-  const empty = (!next.computedColumns || next.computedColumns.length === 0) && !next.filter
+  const empty = next.inputMode !== 'SQL'
+    && (!next.computedColumns || next.computedColumns.length === 0)
+    && !next.filter
   table.etl = empty ? undefined : next
+}
+
+function isSqlRoute(table: EditableRoute): boolean {
+  return table.etl?.inputMode === 'SQL'
+}
+
+/** T07：把当前表的映射与 ETL 配置交给服务端生成候选，不在前端拼规范 SQL。 */
+function convertTableMode(table: EditableRoute, target: 'BUILDER' | 'SQL'): Promise<EtlConvertResult> {
+  return convertEtl({
+    sourceDatasourceId: form.sourceDatasourceId,
+    sinkDatasourceId: form.sinkDatasourceId,
+    sourceTable: table.sourceTable,
+    sinkTable: qualifiedSink(table),
+    targetMode: target,
+    columns: table.columns
+      .filter((column) => column.enabled !== false)
+      .map((column) => ({ sourceColumn: column.sourceColumn, sinkColumn: column.sinkColumn })),
+    etl: table.etl ?? { computedColumns: [] },
+  })
+}
+
+function converterFor(table: EditableRoute) {
+  return (target: 'BUILDER' | 'SQL') => convertTableMode(table, target)
+}
+
+/** 用户确认转换后才更新本地路由；SQL→构建器同时用服务端派生映射重建勾选行。 */
+function applyConvertedMode(table: EditableRoute, result: EtlConvertResult): void {
+  if (!result.route?.etl) return
+  if (result.route.etl.inputMode === 'BUILDER') {
+    table.columns = result.route.columns.map((column) => ({
+      sourceColumn: column.sourceColumn,
+      sinkColumn: column.sinkColumn,
+      enabled: true,
+    }))
+  }
+  table.etl = result.route.etl
 }
 
 /** 上一版本里该表的过滤条件文本（同一 AST 的 toString，用于变化检测提示）。 */
@@ -141,13 +179,15 @@ function selectedCount(table: EditableRoute): number {
  * 所以界面上直接禁止保存，让人明确二选一：要么勾几列，要么用整体「全列直通」配置。
  */
 const fullyUnselectedTables = computed(() =>
-  form.tables.filter((table) => table.columns.length > 0 && selectedCount(table) === 0),
+  form.tables.filter((table) =>
+    !isSqlRoute(table) && table.columns.length > 0 && selectedCount(table) === 0),
 )
 
 const hasEmptySelection = computed(() => fullyUnselectedTables.value.length > 0)
 
 /** 是否存在"只同步部分列"的表（0 < 已选 < 总列数）。 */
 const hasSubset = computed(() => form.tables.some((table) => {
+  if (isSqlRoute(table)) return false
   const total = table.columns.length
   const chosen = selectedCount(table)
   return total > 0 && chosen > 0 && chosen < total
@@ -157,6 +197,7 @@ const hasSubset = computed(() => form.tables.some((table) => {
 const blockedSinkModels = computed(() =>
   form.tables
     .filter((table) => {
+      if (isSqlRoute(table)) return false
       const total = table.columns.length
       const chosen = selectedCount(table)
       return total > 0 && chosen > 0 && chosen < total
@@ -565,9 +606,11 @@ function buildPayload(): TaskPayload {
       sinkTable: qualifiedSink(table),
       // 只提交勾选的列。一列都没勾的情况已被 guardEmptySelection 挡住，
       // 所以这里不会再产生"空列数组 = 全列直通"的歧义。
-      columns: table.columns
-        .filter((column) => column.enabled !== false)
-        .map((column) => ({ sourceColumn: column.sourceColumn, sinkColumn: column.sinkColumn })),
+      columns: isSqlRoute(table)
+        ? []
+        : table.columns
+            .filter((column) => column.enabled !== false)
+            .map((column) => ({ sourceColumn: column.sourceColumn, sinkColumn: column.sinkColumn })),
       // 只有启用 ETL 且该表确实配了内容才提交，保证"没开 ETL 的任务"快照不变
       ...etlPayloadOf(form.etlEnabled, table.etl),
     })),
@@ -849,7 +892,7 @@ const columnCount = computed(() =>
                 <span class="mapping-table" :title="table.sourceTable">{{ table.sourceTable }}</span>
                 <span class="mapping-arrow">→</span>
                 <span class="mapping-table" :title="qualifiedSink(table)">{{ qualifiedSink(table) }}</span>
-                <span class="mapping-count">{{ table.columns.length }} 列</span>
+                <span class="mapping-count">{{ isSqlRoute(table) ? 'SQL 模式' : `${table.columns.length} 列` }}</span>
                 <span v-if="loadingSchema === table.sourceTable" class="mapping-loading">读取结构中…</span>
               </template>
 
@@ -906,7 +949,7 @@ const columnCount = computed(() =>
                 （平台不会自动建表）
               </div>
 
-              <div class="mapping-toolbar">
+              <div v-if="!isSqlRoute(table)" class="mapping-toolbar">
                 <span class="mapping-selected" data-test="mapping-selected">
                   已选 {{ selectedCount(table) }} / {{ table.columns.length }} 列
                   <template v-if="selectedCount(table) === 0">
@@ -934,7 +977,7 @@ const columnCount = computed(() =>
                 与"同类/改名/跳过"被分到两个屏宽的角落；现在一行就是一句话：A → B。
                 行高 30px 与表格行一致，密度不降。
               -->
-              <div class="col-list">
+              <div v-if="!isSqlRoute(table)" class="col-list">
                 <div
                   v-for="row in table.columns"
                   :key="row.sourceColumn"
@@ -977,7 +1020,9 @@ const columnCount = computed(() =>
                   :capabilities="etlCapabilities"
                   :has-previous-filter="Boolean(previousEtlFilter(table.sourceTable))"
                   :task-id="task?.id"
+                  :convert="converterFor(table)"
                   @update:model-value="patchEtl(table, $event)"
+                  @converted="applyConvertedMode(table, $event)"
                 />
               </div>
             </el-collapse-item>

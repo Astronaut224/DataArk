@@ -997,6 +997,11 @@ public class TaskRunService {
             if (route.columns().isEmpty()) {
                 continue; // 全列直通，不存在部分列问题
             }
+            // SQL 模式由 SQL 编译门面强制覆盖全部目标写入列（不开放 partial columns）；
+            // 计算列可以替代源列，不能再用“源列数 > 映射列数”误判成部分列写入。
+            if (route.etl() != null && route.etl().sqlMode()) {
+                continue;
+            }
             TableSchema sourceSchema;
             try {
                 sourceSchema = metadataService.readTableFor(source, sourcePassword,

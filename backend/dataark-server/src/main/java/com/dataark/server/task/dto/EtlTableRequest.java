@@ -14,5 +14,13 @@ import java.util.List;
 public record EtlTableRequest(
         @Valid List<ComputedColumnRequest> computedColumns,
         FilterRequest filter,
-        Integer expressionAstVersion) {
+        Integer expressionAstVersion,
+        String inputMode,
+        String sqlText) {
+
+    /** 兼容构造：旧客户端只发构建器字段。 */
+    public EtlTableRequest(List<ComputedColumnRequest> computedColumns, FilterRequest filter,
+                           Integer expressionAstVersion) {
+        this(computedColumns, filter, expressionAstVersion, null, null);
+    }
 }

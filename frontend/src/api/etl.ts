@@ -3,6 +3,8 @@ import { unwrap } from './envelope'
 import type { ApiEnvelope } from '@/types/api'
 import type {
   EtlCapabilities,
+  EtlConvertPayload,
+  EtlConvertResult,
   EtlImpactResult,
   EtlPublishState,
   EtlPublishStrategy,
@@ -35,6 +37,15 @@ export function getEtlCapabilities(): Promise<EtlCapabilities> {
  */
 export function validateEtl(payload: EtlValidatePayload): Promise<EtlValidateResult> {
   return unwrap(http.post<ApiEnvelope<EtlValidateResult>>(`${BASE}/validate`, payload, { timeout: 20000 }))
+}
+
+/**
+ * T07 编辑方式转换（构建器 ↔ SQL）。
+ *
+ * 只读生成候选路由，不保存、不执行；返回 problems 时调用方不得应用 route。
+ */
+export function convertEtl(payload: EtlConvertPayload): Promise<EtlConvertResult> {
+  return unwrap(http.post<ApiEnvelope<EtlConvertResult>>(`${BASE}/convert`, payload, { timeout: 20000 }))
 }
 
 /**

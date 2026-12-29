@@ -119,6 +119,19 @@ paths:
                           properties:
                             code: { type: string }
                             text: { type: string }
+                      sql:
+                        type: object
+                        description: 批次 S 受限 SQL 表输入的能力边界（与构建器共用同一份白名单）
+                        properties:
+                          enabled: { type: boolean }
+                          syntax: { type: string }
+                          forbidden:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                code: { type: string }
+                                text: { type: string }
         '403':
           description: ETL 未启用（ETL_DISABLED）
 
@@ -346,6 +359,15 @@ paths:
                 expressionAstVersion: { type: integer }
                 sampleTrial: { type: boolean, description: '是否执行样本试算（会只读查询源库）' }
                 sampleLimit: { type: integer, description: '样本行数，服务端有硬上限' }
+                inputMode:
+                  type: string
+                  enum: [BUILDER, SQL]
+                  default: BUILDER
+                  description: '输入模式；SQL 模式由服务端重新解析 sqlText 派生列映射与 AST'
+                sqlText:
+                  type: string
+                  maxLength: 8000
+                  description: 'SQL 模式原文（只用于回显、审计与保存/校验时重新编译，执行不读）'
       responses:
         '200':
           description: 校验结论
@@ -377,6 +399,7 @@ paths:
                           properties:
                             code: { type: string }
                             field: { type: string, nullable: true }
+                            position: { type: integer, nullable: true, description: 'SQL 模式下可得时的 1-based 位置' }
                             message: { type: string }
                             suggestion: { type: string }
                       columns:
@@ -423,6 +446,142 @@ paths:
                           warnings:
                             type: array
                             items: { type: string }
+                      sql:
+                        type: object
+                        nullable: true
+                        description: 仅 SQL 模式返回的派生预览
+                        properties:
+                          normalizedSql: { type: string, nullable: true }
+                          outputs:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                sinkColumn: { type: string }
+                                sourceColumn: { type: string, nullable: true }
+                                cdcText: { type: string }
+                                mysqlText: { type: string }
+                                type: { type: string, nullable: true }
+                                nullable: { type: boolean }
+                                computed: { type: boolean }
+                          filter:
+                            type: object
+                            nullable: true
+                            properties:
+                              cdcText: { type: string }
+                              mysqlText: { type: string }
+        '403':
+          description: ETL 未启用（ETL_DISABLED）
+
+  /v1/etl/convert:
+    post:
+      tags: [etl]
+      operationId: etlConvert
+      summary: 表级编辑方式转换（构建器 ↔ SQL，只读、不落库）
+      description: |
+        T07：把当前路由在 `BUILDER` / `SQL` 之间转换，不保存、不提交作业、不改变任务版本。
+
+        - 构建器 → SQL：用现有 `CdcRenderer` 生成规范 SQL，再经 SQL 编译门面重新编译校验；
+        - SQL → 构建器：只接受 SQL 编译门面成功派生的列映射、计算列 AST 与过滤 AST；
+        - `problems` 非空表示转换被阻止，调用方**不得**应用 `route`，只能展示问题并保留原配置；
+        - 目标模式为 SQL 时转换结果只作为编辑候选，保存与治理仍走既有任务校验/保存流程。
+
+        受服务端开关 `dataark.etl.enabled` 控制：关闭时 403 + ETL_DISABLED。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sourceDatasourceId, sinkDatasourceId, sourceTable, sinkTable, targetMode, columns, etl]
+              properties:
+                sourceDatasourceId: { type: string }
+                sinkDatasourceId: { type: string }
+                sourceTable: { type: string, description: 'db.table' }
+                sinkTable: { type: string, description: 'db.table' }
+                targetMode:
+                  type: string
+                  enum: [BUILDER, SQL]
+                  description: 目标编辑方式
+                columns:
+                  type: array
+                  description: 当前路由的列映射（构建器输入时使用）
+                  items:
+                    $ref: '#/components/schemas/ColumnMapping'
+                etl:
+                  type: object
+                  description: 当前 ETL 配置；构建器输入时带 computedColumns/filter，SQL 输入时带 sqlText
+                  properties:
+                    computedColumns:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          sinkColumn: { type: string }
+                          expression: { type: object, description: 'AST JSON' }
+                          comment: { type: string }
+                    filter:
+                      type: object
+                      properties:
+                        expression: { type: object, description: 'AST JSON；仅可引用源表字段' }
+                    expressionAstVersion: { type: integer }
+                    inputMode:
+                      type: string
+                      enum: [BUILDER, SQL]
+                    sqlText: { type: string, maxLength: 8000 }
+      responses:
+        '200':
+          description: 转换候选或阻止转换的问题
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      route:
+                        type: object
+                        nullable: true
+                        properties:
+                          sourceTable: { type: string }
+                          sinkTable: { type: string }
+                          columns:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/ColumnMapping'
+                          etl:
+                            type: object
+                            properties:
+                              computedColumns:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    sinkColumn: { type: string }
+                                    expression: { type: object }
+                              filter:
+                                type: object
+                                nullable: true
+                                properties:
+                                  expression: { type: object }
+                              expressionAstVersion: { type: integer }
+                              inputMode:
+                                type: string
+                                enum: [BUILDER, SQL]
+                              sqlText: { type: string, nullable: true }
+                      normalizedSql: { type: string, nullable: true }
+                      problems:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            code: { type: string }
+                            field: { type: string, nullable: true }
+                            position: { type: integer, nullable: true }
+                            message: { type: string }
+                            suggestion: { type: string }
         '403':
           description: ETL 未启用（ETL_DISABLED）
 
@@ -4025,6 +4184,35 @@ components:
           description: 字段映射；为空表示全列直通
           items:
             $ref: '#/components/schemas/ColumnMapping'
+        etl:
+          type: object
+          description: 单表 ETL 配置；旧任务缺省或 inputMode 缺省均按 BUILDER 处理
+          properties:
+            inputMode:
+              type: string
+              enum: [BUILDER, SQL]
+              default: BUILDER
+            sqlText:
+              type: string
+              nullable: true
+              maxLength: 8000
+            expressionAstVersion:
+              type: integer
+            computedColumns:
+              type: array
+              items:
+                type: object
+                properties:
+                  sinkColumn: { type: string }
+                  expression: { type: object }
+                  expressionText: { type: string }
+                  comment: { type: string }
+            filter:
+              type: object
+              nullable: true
+              properties:
+                expression: { type: object }
+                expressionText: { type: string }
     SaveTaskRequest:
       type: object
       required: [name, sourceDatasourceId, sinkDatasourceId, tables]

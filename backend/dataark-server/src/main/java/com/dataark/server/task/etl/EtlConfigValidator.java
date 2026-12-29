@@ -14,6 +14,7 @@ import com.dataark.server.metadata.TableSchema;
 import com.dataark.server.task.spec.ComputedColumnSpec;
 import com.dataark.server.task.spec.EtlTableConfig;
 import com.dataark.server.task.spec.FilterSpec;
+import com.dataark.server.task.spec.ColumnMapping;
 import com.dataark.server.task.spec.TableRouteSpec;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.ArrayList;
@@ -73,7 +74,13 @@ public class EtlConfigValidator {
      * @param message    面向用户的原因
      * @param suggestion 可执行的修正建议
      */
-    public record Problem(String code, String field, String message, String suggestion) {
+    public record Problem(String code, String field, String message, String suggestion,
+                          Integer position) {
+
+        /** 兼容构造：没有 SQL 位置的既有问题。 */
+        public Problem(String code, String field, String message, String suggestion) {
+            this(code, field, message, suggestion, null);
+        }
 
         /** 保存路径只关心文案，用这个转成字符串。 */
         public String toMessage() {
@@ -116,6 +123,14 @@ public class EtlConfigValidator {
             case TARGET_MISMATCH -> "先在 Doris 建好目标列并放宽精度，或在表达式里显式 CAST";
             case COMPUTED_ON_KEY -> "改用普通列承载计算结果，不要改写主键/键列";
             case DUPLICATE_TARGET -> "同一目标列只能有一种来源：要么字段映射，要么计算列";
+            case "E400" -> "缩短 SQL（上限 8000 字符），只保留当前路由需要的投影与 WHERE";
+            case "E401" -> "检查 SELECT/FROM/WHERE 结构、引号与括号是否完整";
+            case "E402" -> "只写单条 SELECT ... FROM 当前源表 [WHERE ...]；不支持 JOIN、子查询、聚合、排序、限制、注释与多语句";
+            case "E403" -> "把 FROM 改为当前路由配置的源表（可写库限定名或表别名）";
+            case "E404" -> "给表达式加目标列名，例如 UPPER(name) AS name_upper";
+            case "E405" -> "在 SELECT 中覆盖所有目标写入列，或用 * 展开源表全部列后再确认";
+            case "E406" -> "删除该列或先在 Doris 目标表建好对应列；平台不会自动建列/改列";
+            case "E407" -> "语句只支持单条 SELECT FROM 当前源表 [WHERE ...]";
             case "E300" -> "该配置由更高版本平台保存，请升级平台后再打开";
             default -> "按提示调整后再试；如需该能力，请先在测试环境做真机验证";
         };
@@ -238,7 +253,7 @@ public class EtlConfigValidator {
         if (hasHardIssue(issues)) {
             return null;
         }
-        validateTarget(sinkDatasourceId, route.sinkTable(), rendered, label, issues);
+        validateTarget(sinkDatasourceId, route.sinkTable(), rendered, route, sourceSchema, label, issues);
         if (hasHardIssue(issues)) {
             return null;
         }
@@ -364,8 +379,10 @@ public class EtlConfigValidator {
     }
 
     private void validateTarget(String sinkDatasourceId, String sinkTable, List<RenderedColumn> columns,
+                                TableRouteSpec route, ReadColumns sourceSchema,
                                 String label, List<Problem> issues) {
-        if (columns.isEmpty()) {
+        boolean sqlMode = route.etl() != null && route.etl().sqlMode();
+        if (columns.isEmpty() && !sqlMode) {
             return;
         }
         ReadColumns targetSchema = readColumns(sinkDatasourceId, sinkTable, "目标表", issues);
@@ -400,6 +417,41 @@ public class EtlConfigValidator {
                         label + " 的计算列 " + column.sinkColumn() + " 推断类型 " + column.type().sqlName()
                                 + " 放不进目标列类型 " + target.type().sqlName(),
                         suggestionFor(TARGET_MISMATCH)));
+            }
+        }
+
+        // 批次 S：SQL 的裸列映射同样要校验目标列存在与容量（不能只校验计算列）
+        if (sqlMode) {
+            Map<String, EtlColumn> sourceByName = new LinkedHashMap<>();
+            sourceSchema.usable().forEach(column -> sourceByName.put(column.name(), column));
+            for (ColumnMapping mapping : route.columns()) {
+                EtlColumn source = sourceByName.get(mapping.sourceColumn());
+                EtlColumn target = byName.get(mapping.sinkColumn());
+                if (target == null) {
+                    String unsupported = targetSchema.unsupported().get(mapping.sinkColumn());
+                    if (unsupported != null) {
+                        issues.add(new Problem(TARGET_MISMATCH, mapping.sinkColumn(),
+                                label + " 的 SQL 映射目标列 " + mapping.sinkColumn() + " 在目标表 " + sinkTable
+                                        + " 里存在，但类型不能用于表达式：" + unsupported,
+                                "把该目标列改成 INT/BIGINT/DECIMAL/VARCHAR，或改用其它目标列"));
+                    } else {
+                        issues.add(new Problem(TARGET_MISMATCH, mapping.sinkColumn(),
+                                label + " 的 SQL 映射目标列 " + mapping.sinkColumn() + " 在目标表 " + sinkTable
+                                        + " 里不存在（平台不会自动建列/改列）",
+                                suggestionFor(TARGET_MISMATCH)));
+                    }
+                    continue;
+                }
+                if (source == null) {
+                    continue; // 源列问题由 SQL 编译门面报告
+                }
+                if (!SqlType.canHold(target.type(), source.type())) {
+                    issues.add(new Problem(TARGET_MISMATCH, mapping.sinkColumn(),
+                            label + " 的 SQL 映射列 " + mapping.sourceColumn() + "→" + mapping.sinkColumn()
+                                    + " 源类型 " + source.type().sqlName() + " 放不进目标列类型 "
+                                    + target.type().sqlName(),
+                            suggestionFor(TARGET_MISMATCH)));
+                }
             }
         }
     }

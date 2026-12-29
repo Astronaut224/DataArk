@@ -44,4 +44,16 @@ class EtlDisabledApiTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("ETL_DISABLED"));
     }
+
+    @Test
+    @DisplayName("T07 编辑方式转换：开关关闭同样 403 + ETL_DISABLED")
+    void convertForbidden() throws Exception {
+        mvc.perform(post("/api/v1/etl/convert").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sourceDatasourceId\":\"a\",\"sinkDatasourceId\":\"b\","
+                                + "\"sourceTable\":\"db.t\",\"sinkTable\":\"db.t\","
+                                + "\"targetMode\":\"SQL\",\"columns\":[],"
+                                + "\"etl\":{\"computedColumns\":[]}}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ETL_DISABLED"));
+    }
 }

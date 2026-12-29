@@ -40,13 +40,16 @@ public class EtlImpactService {
     private final DataSourceRepository datasourceRepository;
     private final SecretCipher secretCipher;
     private final com.dataark.server.backfill.EtlBackfillRenderer renderer;
+    private final EtlSqlCompiler sqlCompiler;
 
     public EtlImpactService(DataSourceRepository datasourceRepository,
                             SecretCipher secretCipher,
-                            com.dataark.server.backfill.EtlBackfillRenderer renderer) {
+                            com.dataark.server.backfill.EtlBackfillRenderer renderer,
+                            EtlSqlCompiler sqlCompiler) {
         this.datasourceRepository = datasourceRepository;
         this.secretCipher = secretCipher;
         this.renderer = renderer;
+        this.sqlCompiler = sqlCompiler;
     }
 
     /**
@@ -87,6 +90,23 @@ public class EtlImpactService {
 
         String sourcePassword = decrypt(source);
         String sinkPassword = decrypt(sink);
+
+        // 批次 S：草稿里的 SQL 原文必须重新派生为 AST 后再估算，不能拿旧派生字段冒充新 SQL 的影响
+        if (etl != null && etl.sqlMode()) {
+            if (sqlCompiler == null) {
+                return new ImpactView(-1, -1, -1, -1, -1, "UNKNOWN",
+                        "SQL 编译器未装配，未估算影响", false, null);
+            }
+            EtlSqlCompiler.Derivation derivation = sqlCompiler.derive(
+                    document.sourceDatasourceId(), document.sinkDatasourceId(),
+                    route.sourceTable(), route.sinkTable(), etl);
+            if (!derivation.problems().isEmpty()) {
+                return new ImpactView(-1, -1, -1, -1, -1, "UNKNOWN",
+                        "SQL 草稿尚未通过编译，未估算影响：" + derivation.problems().get(0).toMessage(),
+                        false, null);
+            }
+            etl = derivation.route().etl();
+        }
 
         String filterText = null;
         if (etl != null && !etl.isEmpty()) {

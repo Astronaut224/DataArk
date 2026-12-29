@@ -27,5 +27,18 @@ public record EtlValidateRequest(
         FilterRequest filter,
         Integer expressionAstVersion,
         Boolean sampleTrial,
-        Integer sampleLimit) {
+        Integer sampleLimit,
+        String inputMode,
+        String sqlText) {
+
+    /** 兼容构造：旧客户端不带 SQL 输入字段。 */
+    public EtlValidateRequest(String sourceDatasourceId, String sinkDatasourceId,
+                              String sourceTable, String sinkTable,
+                              List<ComputedColumnRequest> computedColumns,
+                              FilterRequest filter, Integer expressionAstVersion,
+                              Boolean sampleTrial, Integer sampleLimit) {
+        this(sourceDatasourceId, sinkDatasourceId, sourceTable, sinkTable,
+                computedColumns, filter, expressionAstVersion, sampleTrial, sampleLimit,
+                null, null);
+    }
 }

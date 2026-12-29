@@ -55,6 +55,16 @@ export interface EtlTableConfig {
   computedColumns: ComputedColumnConfig[]
   filter?: { expression: ExpressionNode; expressionText?: string }
   expressionAstVersion?: number
+  /** 输入模式：BUILDER（默认，旧任务缺省）/ SQL（批次 S 受限 SQL 输入）。 */
+  inputMode?: 'BUILDER' | 'SQL'
+  /** SQL 模式原文（回显/审计；执行仍只读服务端派生的 AST）。 */
+  sqlText?: string
+}
+
+export interface EtlSqlCapability {
+  enabled: boolean
+  syntax: string
+  forbidden: { code: string; text: string }[]
 }
 
 /** 能力清单：函数白名单与限制**以服务端为准**，前端不重复维护。 */
@@ -64,6 +74,7 @@ export interface EtlCapabilities {
   types: string[]
   limits: { decimalPrecision: number; roundScale: number; astVersion: number; sampleRows: number }
   forbidden: { code: string; text: string }[]
+  sql?: EtlSqlCapability
 }
 
 /** 校验阶段。 */
@@ -80,6 +91,8 @@ export interface EtlProblem {
   field: string | null
   message: string
   suggestion: string
+  /** SQL 模式下的 1-based 位置（可得时）。 */
+  position?: number | null
 }
 
 /** 试算行。 */
@@ -104,7 +117,6 @@ export interface EtlTrial {
  */
 export type EtlValidateStatus = 'PASSED' | 'FAILED' | 'L4_UNAVAILABLE' | 'UNVERIFIED'
 
-/** 校验响应。 */
 /**
  * 影响预览结果（P5）。
  *
@@ -144,6 +156,19 @@ export interface EtlValidateResult {
   filter: { cdcText: string; mysqlText: string } | null
   l4: { available: boolean; compiled: boolean; detail: string }
   trial: EtlTrial | null
+  sql?: {
+    normalizedSql: string | null
+    outputs: {
+      sinkColumn: string
+      sourceColumn: string | null
+      cdcText: string
+      mysqlText: string
+      type: string | null
+      nullable: boolean
+      computed: boolean
+    }[]
+    filter: { cdcText: string; mysqlText: string } | null
+  } | null
 }
 
 /** 试算请求。 */
@@ -152,11 +177,36 @@ export interface EtlValidatePayload {
   sinkDatasourceId: string
   sourceTable: string
   sinkTable: string
-  computedColumns: { sinkColumn: string; expression: ExpressionNode; comment?: string }[]
+  computedColumns?: { sinkColumn: string; expression: ExpressionNode; comment?: string }[]
   filter?: { expression: ExpressionNode }
   expressionAstVersion?: number
   sampleTrial?: boolean
   sampleLimit?: number
+  inputMode?: 'BUILDER' | 'SQL'
+  sqlText?: string
+}
+
+/** T07 表级编辑方式转换请求（只读，不落库）。 */
+export interface EtlConvertPayload {
+  sourceDatasourceId: string
+  sinkDatasourceId: string
+  sourceTable: string
+  sinkTable: string
+  targetMode: 'BUILDER' | 'SQL'
+  columns: { sourceColumn: string; sinkColumn: string }[]
+  etl: EtlTableConfig
+}
+
+/** T07 转换结果：problems 非空时不得应用 route。 */
+export interface EtlConvertResult {
+  route: {
+    sourceTable: string
+    sinkTable: string
+    columns: { sourceColumn: string; sinkColumn: string }[]
+    etl: EtlTableConfig | null
+  } | null
+  normalizedSql: string | null
+  problems: EtlProblem[]
 }
 
 /** 状态文案：**未验证不许说成通过**。 */

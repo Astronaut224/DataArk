@@ -168,11 +168,12 @@ public final class EtlChangeClassifier {
         }
 
         // ③ 字段映射变化（列增减 → 结构变更，保存点不可直接恢复）
-        List<String> beforeColumns = sinkColumns(then);
-        List<String> afterColumns = sinkColumns(now);
+        List<String> beforeColumns = mappingSignatures(then);
+        List<String> afterColumns = mappingSignatures(now);
         if (!beforeColumns.equals(afterColumns)) {
             changes.add(new Change(scope, COLUMNS_CHANGED, Severity.NORMAL,
-                    "字段映射变化：" + beforeColumns.size() + " 列 → " + afterColumns.size() + " 列"));
+                    "字段映射变化：" + String.join(", ", beforeColumns)
+                            + " → " + String.join(", ", afterColumns)));
         }
     }
 
@@ -192,9 +193,11 @@ public final class EtlChangeClassifier {
         return map;
     }
 
-    private static List<String> sinkColumns(TableRouteSpec route) {
+    private static List<String> mappingSignatures(TableRouteSpec route) {
         List<ColumnMapping> columns = route.columns();
-        return columns == null ? List.of() : columns.stream().map(ColumnMapping::sinkColumn).toList();
+        return columns == null ? List.of() : columns.stream()
+                .map(column -> column.sourceColumn() + "→" + column.sinkColumn())
+                .toList();
     }
 
     /** 过滤条件的指纹（AST 的稳定文本）；无过滤返回 null。 */

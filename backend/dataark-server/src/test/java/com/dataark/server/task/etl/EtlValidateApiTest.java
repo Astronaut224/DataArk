@@ -107,7 +107,20 @@ class EtlValidateApiTest {
                 .andExpect(jsonPath("$.data.functions[0].name").value("ROUND"))
                 .andExpect(jsonPath("$.data.functions[1].name").value("UPPER"))
                 .andExpect(jsonPath("$.data.forbidden.length()").value(6))
+                .andExpect(jsonPath("$.data.sql.enabled").value(true))
+                .andExpect(jsonPath("$.data.sql.syntax").value(
+                        org.hamcrest.Matchers.containsString("单条 SELECT")))
+                .andExpect(jsonPath("$.data.sql.forbidden.length()").value(6))
                 .andExpect(jsonPath("$.data.limits.astVersion").value(1));
+    }
+
+    private static String sqlRequest(String sql, String extra) {
+        return """
+                {"sourceDatasourceId":"src","sinkDatasourceId":"sink",
+                 "sourceTable":"db.orders","sinkTable":"db.orders",
+                 "inputMode":"SQL","sqlText":%s%s}
+                """.formatted(org.springframework.http.converter.json.Jackson2ObjectMapperBuilder
+                        .json().build().valueToTree(sql).toString(), extra);
     }
 
     @Test
@@ -215,5 +228,90 @@ class EtlValidateApiTest {
                 .andExpect(jsonPath("$.data.trial.rows[1].filterPassed").value(false))
                 .andExpect(jsonPath("$.data.trial.rows[0].source.amount").value("10.5000"))
                 .andExpect(jsonPath("$.data.trial.rows[0].computed.c_out").value("5.250000"));
+    }
+
+    @Test
+    @DisplayName("SQL 模式校验：返回全部输出列、过滤与规范化 SQL")
+    void sqlModeReturnsDerivedResultAndRenderedColumns() throws Exception {
+        String request = sqlRequest("""
+                SELECT id, qty, ROUND(amount / 2, 2) AS c_out
+                FROM db.orders
+                WHERE qty > 0
+                """, "");
+
+        mvc.perform(post("/api/v1/etl/validate").contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PASSED"))
+                .andExpect(jsonPath("$.data.columns.length()").value(3))
+                .andExpect(jsonPath("$.data.columns[0].sinkColumn").value("id"))
+                .andExpect(jsonPath("$.data.columns[2].sinkColumn").value("c_out"))
+                .andExpect(jsonPath("$.data.columns[2].cdcText").value(
+                        "ROUND((amount / CAST(2 AS DECIMAL(12,4))), 2)"))
+                .andExpect(jsonPath("$.data.filter.cdcText").value(
+                        "(CAST(qty AS BIGINT) > CAST(0 AS BIGINT))"))
+                .andExpect(jsonPath("$.data.sql.normalizedSql").value(
+                        org.hamcrest.Matchers.containsString("FROM db.orders WHERE")))
+                .andExpect(jsonPath("$.data.sql.outputs.length()").value(3))
+                .andExpect(jsonPath("$.data.sql.outputs[0].computed").value(false))
+                .andExpect(jsonPath("$.data.sql.outputs[2].computed").value(true));
+    }
+
+    @Test
+    @DisplayName("SQL 模式：不采信客户端计算列/过滤，只以服务端重新编译结果为准")
+    void sqlModeIgnoresClientDerivedFields() throws Exception {
+        String request = sqlRequest(
+                "SELECT id, qty, ROUND(amount / 2, 2) AS c_out FROM db.orders",
+                ",\"computedColumns\":[{\"sinkColumn\":\"c_out\","
+                        + "\"expression\":{\"type\":\"column\",\"name\":\"amount\"}}],"
+                        + "\"filter\":{\"expression\":{\"type\":\"column\",\"name\":\"qty\"}}");
+
+        mvc.perform(post("/api/v1/etl/validate").contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PASSED"))
+                .andExpect(jsonPath("$.data.columns[2].cdcText").value(
+                        "ROUND((amount / CAST(2 AS DECIMAL(12,4))), 2)"))
+                .andExpect(jsonPath("$.data.filter").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("SQL 模式：目标写入列未覆盖时 FAILED，带 E405 与可执行建议")
+    void sqlModeMissingTargetCoverage() throws Exception {
+        String request = sqlRequest("SELECT id, qty FROM db.orders", "");
+        mvc.perform(post("/api/v1/etl/validate").contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.problems[0].code").value("E405"))
+                .andExpect(jsonPath("$.data.problems[0].suggestion").value(
+                        org.hamcrest.Matchers.containsString("覆盖所有目标写入列")));
+    }
+
+    @Test
+    @DisplayName("SQL 模式试算：展示全部输出列（映射 + 计算）与每行过滤标记")
+    void sqlModeSampleTrialShowsAllOutputs() throws Exception {
+        when(queryExecutionService.preview(anyString(), anyString(), anyString(), any()))
+                .thenReturn(new QueryResult(
+                        List.of(new QueryColumn("amount", "DECIMAL"),
+                                new QueryColumn("qty", "INT"),
+                                new QueryColumn("id", "BIGINT"),
+                                new QueryColumn("qty", "INT"),
+                                new QueryColumn("c_out", "DECIMAL"),
+                                new QueryColumn("__etl_filter_passed", "BIGINT")),
+                        List.of(List.of("10.5000", 10, 100L, 10, "5.250000", 1L)),
+                        1, false, 1L, List.of()));
+        String request = sqlRequest("""
+                SELECT id, qty, ROUND(amount / 2, 2) AS c_out
+                FROM db.orders
+                WHERE qty > 0
+                """, ",\"sampleTrial\":true,\"sampleLimit\":999");
+
+        mvc.perform(post("/api/v1/etl/validate").contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PASSED"))
+                .andExpect(jsonPath("$.data.trial.computedColumns.length()").value(3))
+                .andExpect(jsonPath("$.data.trial.computedColumns[0]").value("id"))
+                .andExpect(jsonPath("$.data.trial.computedColumns[2]").value("c_out"))
+                .andExpect(jsonPath("$.data.trial.rows[0].computed.id").value(100))
+                .andExpect(jsonPath("$.data.trial.rows[0].computed.c_out").value("5.250000"))
+                .andExpect(jsonPath("$.data.trial.rows[0].filterPassed").value(true));
     }
 }

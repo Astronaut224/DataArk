@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as etlApi from '@/api/etl'
 import * as metadataApi from '@/api/metadata'
 import * as taskApi from '@/api/task'
+import EtlConfigPanel from '@/components/EtlConfigPanel.vue'
 import TaskEditDialog from '@/components/TaskEditDialog.vue'
 import type { DataSource } from '@/types/datasource'
 import type { SyncTask } from '@/types/task'
@@ -39,6 +40,7 @@ vi.mock('@/api/metadata', () => ({
 vi.mock('@/api/etl', () => ({
   getEtlCapabilities: vi.fn(),
   validateEtl: vi.fn(),
+  convertEtl: vi.fn(),
   isEtlDisabled: vi.fn(() => false),
 }))
 
@@ -104,7 +106,7 @@ function task(): SyncTask {
 function mountDialog(visible = true, taskValue: SyncTask | null = task()) {
   return mount(TaskEditDialog, {
     props: { modelValue: visible, task: taskValue, datasources: [source, sink] },
-    global: { plugins: [ElementPlus] },
+    global: { plugins: [ElementPlus], stubs: { SqlEditor: true } },
     attachTo: document.body,
   })
 }
@@ -148,6 +150,19 @@ describe('任务保存时的 ETL 字段', () => {
     expect(JSON.stringify(etlPayloadOf(false, undefined))).toBe('{}')
   })
 
+  it('SQL 模式只提交原文与模式，不把结构化派生字段当作第二个输入来源', () => {
+    const payload = etlPayloadOf(true, {
+      computedColumns: [{ sinkColumn: 'c', expression: { type: 'column', name: 'amount' } }],
+      inputMode: 'SQL',
+      sqlText: 'SELECT id, amount FROM shop.orders',
+    })
+    expect(payload.etlEnabled).toBe(true)
+    expect(payload.etl?.inputMode).toBe('SQL')
+    expect(payload.etl?.sqlText).toBe('SELECT id, amount FROM shop.orders')
+    expect(payload.etl?.computedColumns).toEqual([])
+    expect(payload.etl?.filter).toBeUndefined()
+  })
+
   it('ETL 未启用（服务端 403）：不显示入口，保存仍不带 ETL 字段', async () => {
     capabilitiesMock.mockRejectedValue({
       response: { status: 403, data: { code: 'ETL_DISABLED' } },
@@ -159,6 +174,71 @@ describe('任务保存时的 ETL 字段', () => {
 
     expect(wrapper.find('[data-test="etl-enabled-switch"]').exists()).toBe(false)
     expect(wrapper.find('[data-test^="etl-panel-"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('T07 切换编辑方式：用户确认后 TaskEditDialog 应用服务端候选，不静默改模式', async () => {
+    capabilitiesMock.mockResolvedValue({
+      enabled: true,
+      functions: [],
+      types: [],
+      limits: { decimalPrecision: 38, roundScale: 18, astVersion: 1, sampleRows: 20 },
+      forbidden: [],
+      sql: { enabled: true, syntax: '单条 SELECT', forbidden: [] },
+    })
+    const builderEtl = {
+      computedColumns: [{ sinkColumn: 'c', expression: { type: 'column' as const, name: 'amount' } }],
+      inputMode: 'BUILDER' as const,
+    }
+    const taskWithEtl = {
+      ...task(),
+      etlEnabled: true,
+      tables: [{ ...task().tables[0], etl: builderEtl }],
+    } as unknown as SyncTask
+    vi.mocked(etlApi.convertEtl).mockResolvedValue({
+      route: {
+        sourceTable: 'shop.orders',
+        sinkTable: 'ods.orders',
+        columns: [{ sourceColumn: 'id', sinkColumn: 'id' }, { sourceColumn: 'amount', sinkColumn: 'amount' }],
+        etl: {
+          computedColumns: [{ sinkColumn: 'c', expression: { type: 'column', name: 'amount' } }],
+          inputMode: 'SQL',
+          sqlText: 'SELECT id, amount, amount AS c FROM shop.orders',
+        },
+      },
+      normalizedSql: 'SELECT id, amount, amount AS c FROM shop.orders',
+      problems: [],
+    })
+
+    const wrapper = mountDialog(false, taskWithEtl)
+    await wrapper.setProps({ modelValue: true })
+    await flushPromises()
+    const collapseHeader = wrapper.find('.el-collapse-item__header')
+    expect(collapseHeader.exists()).toBe(true)
+    await collapseHeader.trigger('click')
+    await flushPromises()
+    const panel = wrapper.findComponent(EtlConfigPanel)
+    expect(panel.exists()).toBe(true)
+
+    const group = panel.findComponent({ name: 'ElRadioGroup' })
+    group.vm.$emit('update:modelValue', 'SQL')
+    await flushPromises()
+
+    expect(etlApi.convertEtl).toHaveBeenCalledWith(expect.objectContaining({
+      targetMode: 'SQL',
+      sourceTable: 'shop.orders',
+      sinkTable: 'ods.orders',
+    }))
+    // 转换只生成候选，确认前仍是构建器模式
+    expect(panel.props('modelValue')).toMatchObject({ inputMode: 'BUILDER' })
+    expect(panel.find('[data-test="etl-convert-confirm"]').exists()).toBe(true)
+
+    await panel.find('[data-test="etl-convert-confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(panel.props('modelValue')).toMatchObject({
+      inputMode: 'SQL',
+      sqlText: 'SELECT id, amount, amount AS c FROM shop.orders',
+    })
     wrapper.unmount()
   })
 })

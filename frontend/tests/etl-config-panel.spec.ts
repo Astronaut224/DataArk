@@ -3,7 +3,7 @@ import ElementPlus from 'element-plus'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as etlApi from '@/api/etl'
 import EtlConfigPanel from '@/components/EtlConfigPanel.vue'
-import type { EtlCapabilities, EtlTableConfig, EtlValidateResult } from '@/types/etl'
+import type { EtlCapabilities, EtlConvertResult, EtlTableConfig, EtlValidateResult } from '@/types/etl'
 
 /**
  * ETL 面板的界面契约。
@@ -16,6 +16,7 @@ import type { EtlCapabilities, EtlTableConfig, EtlValidateResult } from '@/types
  */
 vi.mock('@/api/etl', () => ({
   validateEtl: vi.fn(),
+  convertEtl: vi.fn(),
   previewEtlImpact: vi.fn(),
   getEtlCapabilities: vi.fn(),
   isEtlDisabled: vi.fn(() => false),
@@ -33,6 +34,14 @@ const capabilities: EtlCapabilities = {
   types: ['INT', 'BIGINT', 'DECIMAL(p,s)', 'VARCHAR(n)'],
   limits: { decimalPrecision: 38, roundScale: 18, astVersion: 1, sampleRows: 20 },
   forbidden: [{ code: 'F1', text: '子查询' }],
+  sql: {
+    enabled: true,
+    syntax: '单条 SELECT <列/表达式> FROM <当前源表> [WHERE <条件>]',
+    forbidden: [
+      { code: 'F1', text: '子查询、JOIN、窗口函数、聚合' },
+      { code: 'F2', text: 'IN / NOT IN 列表' },
+    ],
+  },
 }
 
 const config: EtlTableConfig = {
@@ -56,7 +65,10 @@ const config: EtlTableConfig = {
   ],
 }
 
-function mountPanel(overrides: Partial<EtlTableConfig> = {}) {
+function mountPanel(
+  overrides: Partial<EtlTableConfig> = {},
+  extraProps: Record<string, unknown> = {},
+) {
   return mount(EtlConfigPanel, {
     props: {
       modelValue: { ...config, ...overrides },
@@ -67,8 +79,9 @@ function mountPanel(overrides: Partial<EtlTableConfig> = {}) {
       columns: ['amount', 'qty', 's1'],
       capabilities,
       taskId: 'task_1',
+      ...extraProps,
     },
-    global: { plugins: [ElementPlus] },
+    global: { plugins: [ElementPlus], stubs: { SqlEditor: true } },
   })
 }
 
@@ -103,9 +116,9 @@ describe('ETL 数据转换面板', () => {
     await flushPromises()
 
     const payload = validateMock.mock.calls[0][0]
-    expect(payload.computedColumns[0].expression.type).toBe('call')
+    expect(payload.computedColumns![0].expression.type).toBe('call')
     // 预览文本是后端渲染的，请求里不能带文本字段
-    expect(JSON.stringify(payload.computedColumns[0])).not.toContain('cdcText')
+    expect(JSON.stringify(payload.computedColumns![0])).not.toContain('cdcText')
     expect(JSON.stringify(payload)).not.toContain('SELECT')
   })
 
@@ -268,6 +281,149 @@ describe('ETL 数据转换面板', () => {
     expect(wrapper.find('[data-test="etl-impact-risk"]').text()).toContain('未估算')
     expect(block.text()).toContain('未估算')
     expect(block.text()).toContain('不代表没有影响')
+  })
+
+  it('SQL 模式：隐藏结构化编辑区，校验 payload 只发模式与 SQL 原文', async () => {
+    validateMock.mockResolvedValue(
+      result({
+        status: 'PASSED',
+        columns: [
+          { sinkColumn: 'id', cdcText: 'id', mysqlText: '`id`', type: 'BIGINT', nullable: false },
+          { sinkColumn: 'c_amount', cdcText: 'ROUND((amount / 2), 2)', mysqlText: 'ROUND((`amount` / 2), 2)', type: 'DECIMAL(12,2)', nullable: false },
+        ],
+        sql: {
+          normalizedSql: 'SELECT id, ROUND((amount / 2), 2) AS c_amount FROM db.orders',
+          outputs: [
+            { sinkColumn: 'id', sourceColumn: 'id', cdcText: 'id', mysqlText: '`id`', type: 'BIGINT', nullable: false, computed: false },
+            { sinkColumn: 'c_amount', sourceColumn: null, cdcText: 'ROUND((amount / 2), 2)', mysqlText: 'ROUND((`amount` / 2), 2)', type: 'DECIMAL(12,2)', nullable: false, computed: true },
+          ],
+          filter: null,
+        },
+      }),
+    )
+    const wrapper = mountPanel({
+      inputMode: 'SQL',
+      sqlText: 'SELECT id, ROUND(amount / 2, 2) AS c_amount FROM db.orders',
+      computedColumns: [],
+    })
+
+    expect(wrapper.find('[data-test="etl-sql-panel"]').exists()).toBe(true)
+    expect(wrapper.find('.etl-panel__filter').exists()).toBe(false)
+    expect(wrapper.find('[data-test="etl-sql-forbidden"]').text()).toContain('F1')
+    expect(wrapper.find('[data-test="etl-sql-forbidden"]').text()).toContain('JOIN')
+
+    await wrapper.findAll('button').find((button) => button.text().includes('校验 SQL'))!.trigger('click')
+    await flushPromises()
+
+    const payload = validateMock.mock.calls[0][0]
+    expect(payload.inputMode).toBe('SQL')
+    expect(payload.sqlText).toContain('SELECT id')
+    expect(payload.computedColumns).toBeUndefined()
+    expect(payload.filter).toBeUndefined()
+    expect(wrapper.find('[data-test="etl-sql-normalized"]').text()).toContain('规范化 SQL')
+    expect(wrapper.text()).toContain('`amount`')
+  })
+
+  it('模式切换不静默丢语义：非空构建器配置不能直接切成 SQL', async () => {
+    const wrapper = mountPanel()
+    const sqlMode = wrapper.find('[data-test="etl-mode-sql"]')
+    expect(sqlMode.exists()).toBe(true)
+    const group = wrapper.findComponent({ name: 'ElRadioGroup' })
+    group.vm.$emit('update:modelValue', 'SQL')
+    await flushPromises()
+
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(wrapper.text()).toContain('不会静默丢失')
+  })
+
+  it('T07 构建器 → SQL：转换成功后必须确认，确认才更新模型并带出规范化 SQL', async () => {
+    const converted: EtlConvertResult = {
+      route: {
+        sourceTable: 'db.orders',
+        sinkTable: 'db.orders',
+        columns: [{ sourceColumn: 'id', sinkColumn: 'id' }],
+        etl: {
+          computedColumns: [],
+          inputMode: 'SQL',
+          sqlText: 'SELECT id, ROUND((amount / 2), 2) AS c_amount FROM db.orders',
+        },
+      },
+      normalizedSql: 'SELECT id, ROUND((amount / 2), 2) AS c_amount FROM db.orders',
+      problems: [],
+    }
+    const convert = vi.fn().mockResolvedValue(converted)
+    const wrapper = mountPanel({}, { convert })
+
+    const group = wrapper.findComponent({ name: 'ElRadioGroup' })
+    group.vm.$emit('update:modelValue', 'SQL')
+    await flushPromises()
+
+    expect(convert).toHaveBeenCalledWith('SQL', expect.objectContaining({
+      computedColumns: expect.any(Array),
+    }))
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(wrapper.find('[data-test="etl-convert-confirm"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="etl-convert-sql"]').text()).toContain('SELECT id')
+
+    await wrapper.find('[data-test="etl-convert-confirm-yes"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual(converted.route?.etl)
+    expect(wrapper.emitted('converted')?.[0]?.[0]).toEqual(converted)
+  })
+
+  it('T07 转换被阻止：直接展示服务端问题，不出现确认，也不修改原配置', async () => {
+    const convert = vi.fn().mockResolvedValue({
+      route: null,
+      normalizedSql: null,
+      problems: [{
+        code: 'E405',
+        field: 'SELECT',
+        message: 'SQL 投影未覆盖目标写入列：qty、c_out',
+        suggestion: '在 SELECT 中覆盖所有目标写入列，或用 * 展开源表全部列后再确认',
+      }],
+    } satisfies EtlConvertResult)
+    const wrapper = mountPanel({}, { convert })
+
+    const group = wrapper.findComponent({ name: 'ElRadioGroup' })
+    group.vm.$emit('update:modelValue', 'SQL')
+    await flushPromises()
+
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(wrapper.emitted('converted')).toBeUndefined()
+    expect(wrapper.find('[data-test="etl-convert-confirm"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="etl-mode-problems"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('E405')
+    expect(wrapper.text()).toContain('qty、c_out')
+  })
+
+  it('T07 SQL → 构建器：同样先转换后确认，取消时不更新任何配置', async () => {
+    const converted: EtlConvertResult = {
+      route: {
+        sourceTable: 'db.orders',
+        sinkTable: 'db.orders',
+        columns: [{ sourceColumn: 'id', sinkColumn: 'id' }],
+        etl: { computedColumns: [] },
+      },
+      normalizedSql: 'SELECT id FROM db.orders',
+      problems: [],
+    }
+    const convert = vi.fn().mockResolvedValue(converted)
+    const wrapper = mountPanel(
+      { computedColumns: [], inputMode: 'SQL', sqlText: 'SELECT id FROM db.orders' },
+      { convert },
+    )
+
+    const group = wrapper.findComponent({ name: 'ElRadioGroup' })
+    group.vm.$emit('update:modelValue', 'BUILDER')
+    await flushPromises()
+    expect(convert).toHaveBeenCalledWith('BUILDER', expect.anything())
+    expect(wrapper.find('[data-test="etl-convert-confirm"]').exists()).toBe(true)
+
+    await wrapper.find('[data-test="etl-convert-confirm-no"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(wrapper.emitted('converted')).toBeUndefined()
   })
 
   it('GL6：启用行过滤时必须明确写「不可观测」，不能留空让人以为正常', async () => {

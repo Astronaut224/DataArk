@@ -145,4 +145,62 @@ class EtlChangeClassifierTest {
             assertThat(change.detail()).contains("不会自动回填");
         });
     }
+
+    @Test
+    @DisplayName("SQL 仅格式差异（大小写/空白/尾分号）且派生 AST 等价：不误报实质变更")
+    void sqlFormatOnlyIsNoSemanticChange() {
+        EtlTableConfig before = new EtlTableConfig(List.of(), null,
+                EtlTableConfig.CURRENT_EXPRESSION_AST_VERSION, EtlTableConfig.MODE_SQL,
+                "SELECT id, qty FROM shop.orders");
+        EtlTableConfig after = new EtlTableConfig(List.of(), null,
+                EtlTableConfig.CURRENT_EXPRESSION_AST_VERSION, EtlTableConfig.MODE_SQL,
+                "select id, qty from shop.orders;");
+
+        EtlChangeClassifier.Diff diff = EtlChangeClassifier.classify(
+                document(null, before), document(null, after), null, null);
+
+        assertThat(diff.changes()).isEmpty();
+        assertThat(diff.hasHighRisk()).isFalse();
+    }
+
+    @Test
+    @DisplayName("SQL 模式过滤条件变化仍为高风险，不能因换了输入方式绕过确认")
+    void sqlFilterChangeIsStillHighRisk() {
+        EtlTableConfig before = new EtlTableConfig(List.of(), filter("{\"q\":\">0\"}"),
+                EtlTableConfig.CURRENT_EXPRESSION_AST_VERSION, EtlTableConfig.MODE_SQL,
+                "SELECT id, qty FROM shop.orders WHERE qty > 0");
+        EtlTableConfig after = new EtlTableConfig(List.of(), filter("{\"q\":\">100\"}"),
+                EtlTableConfig.CURRENT_EXPRESSION_AST_VERSION, EtlTableConfig.MODE_SQL,
+                "SELECT id, qty FROM shop.orders WHERE qty > 100");
+
+        EtlChangeClassifier.Diff diff = EtlChangeClassifier.classify(
+                document(null, before), document(null, after), null, null);
+
+        assertThat(diff.hasHighRisk()).isTrue();
+        assertThat(diff.changes()).anyMatch(change ->
+                EtlChangeClassifier.FILTER_CHANGED.equals(change.kind()));
+    }
+
+    @Test
+    @DisplayName("列映射只改来源列也会被识别为映射变化（不是只看目标列名）")
+    void mappingSourceChangeIsDetected() {
+        TaskSpecDocument before = document(null, etl(null));
+        TableRouteSpec oldRoute = before.routes().get(0);
+        TableRouteSpec newRoute = new TableRouteSpec(oldRoute.sourceTable(), oldRoute.sinkTable(),
+                List.of(new ColumnMapping("id", "id"), new ColumnMapping("amount", "qty")),
+                oldRoute.etl());
+        TaskSpecDocument after = new TaskSpecDocument(before.sourceDatasourceId(),
+                before.sinkDatasourceId(), before.sourceTables(), List.of(newRoute),
+                before.parallelism(), before.schemaChangeBehavior(), before.serverId(),
+                before.sequenceColumn(), before.partialColumnUpdate(),
+                before.sharedTableWriteAcknowledged(), before.etlEnabled(),
+                before.etlRulesVersion(), before.executionMode());
+
+        EtlChangeClassifier.Diff diff = EtlChangeClassifier.classify(before, after, null, null);
+
+        assertThat(diff.changes()).anySatisfy(change -> {
+            assertThat(change.kind()).isEqualTo(EtlChangeClassifier.COLUMNS_CHANGED);
+            assertThat(change.detail()).contains("qty→qty").contains("amount→qty");
+        });
+    }
 }

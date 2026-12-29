@@ -540,7 +540,8 @@ Doris 表结构响应片段：
 
 `GET /api/v1/etl/capabilities`
 
-返回函数白名单（`ROUND` / `UPPER`，含参数类型）、可用类型、限制与**禁止项**。
+返回函数白名单（`ROUND` / `UPPER`，含参数类型）、可用类型、限制、**禁止项**与
+`sql`（SQL 模式是否可用、支持的语法子集与同一份禁止项）。
 这是能力的**唯一真源**，前端不得重复维护一套规则——两边一旦漂移，用户会看到"界面允许但后端拒绝"。
 
 ### 5.5.2 校验与样本试算
@@ -555,6 +556,8 @@ Doris 表结构响应片段：
 | `computedColumns[].expression` | **AST JSON**（唯一真实来源） |
 | `filter.expression` | AST JSON；**仅可引用源表字段**（引用计算列返回 `E310`，属产品边界） |
 | `sampleTrial` | `true` 时执行真实样本试算（只读、限行、有审计） |
+| `inputMode` | `BUILDER`（默认）/ `SQL`；旧请求不传等同 `BUILDER` |
+| `sqlText` | SQL 模式原文（上限 8000 字符）；服务端重新解析，不信任请求里的派生字段 |
 
 响应 `data.status` 是**四态**，不可折叠：
 
@@ -565,10 +568,44 @@ Doris 表结构响应片段：
 | `L4_UNAVAILABLE` | 缺少 CDC 依赖，**没有**被真实引擎验证 | 显示"未验证"，**不得**显示通过 |
 | `UNVERIFIED` | 未执行编译校验 | 显示"未验证" |
 
-`problems[]` 每项含 `code`（稳定问题码）、`field`（出错的计算列/`filter`）、`message`、`suggestion`（可执行修正建议）。
+`problems[]` 每项含 `code`（稳定问题码）、`field`（出错的计算列/`filter`/目标列）、
+`position`（SQL 模式可得时的 1-based 位置，可为空）、`message`、`suggestion`（可执行修正建议）。
 
 样本试算（`trial`）只回显**被引用的源列**与计算结果，并逐行标注 `filterPassed`；
 `truncated=true` 表示被行数上限截断（必须如实展示）。
+
+SQL 模式（批次 S）下：
+
+- 请求带 `inputMode=SQL` 与 `sqlText`；服务端按当前路由源表列与目标写入列重新编译为
+  `cols mappings + computedColumns AST + filter AST`，不采信客户端同时提交的派生字段；
+- 校验响应 `columns[]` 返回**全部输出列**（基础映射 + 计算列），`sql.normalizedSql` 为规范化 SQL，
+  `sql.outputs[]` 含每列的 `sourceColumn/computed/cdcText/mysqlText/type/nullable`；
+- 试算继续由平台从已校验 AST 渲染只读 SQL，不执行用户原文；`trial.computedColumns` 包含全部输出列；
+- SQL 专属问题码为 `E400–E406`（`E340/E310` 复用既有语义）；具体白名单/类型规则仍以能力清单为准；
+- 保存任务时服务端同样重新解析 SQL 并生成不可变版本；修改 SQL 生成新版本，旧版本不变。
+
+### 5.5.3 编辑方式转换（T07）
+
+`POST /api/v1/etl/convert`（**只读、不落库、不提交作业**；受 `dataark.etl.enabled` 控制，关闭时 403）
+
+把单表路由在 `BUILDER` / `SQL` 两种输入方式之间转换，仅生成编辑候选：
+
+| 方向 | 做法 | 阻断条件 |
+|---|---|---|
+| 构建器 → SQL | 列映射在前、计算列在后，过滤 AST 渲染为 `WHERE`（复用 `CdcRenderer`，不另写渲染规则），再用 SQL 编译门面重新编译校验 | SQL 无法表达或重新编译失败（如目标列覆盖不全、目标列不存在/容量不足、表达式不合法） |
+| SQL → 构建器 | 复用 SQL 编译门面的派生结果（列映射 + 计算列 AST + 过滤 AST），清掉 SQL 原文 | SQL 编译存在问题时禁止切换 |
+
+请求字段：`sourceDatasourceId`、`sinkDatasourceId`、`sourceTable`、`sinkTable`、`targetMode`、
+`columns`（当前列映射）、`etl`（当前模式配置）。
+响应 `data`：
+
+- `route`：转换候选（目标模式配置；`targetMode=BUILDER` 时 `etl.sqlText` 为空）；
+- `normalizedSql`：规范 SQL（构建器目标时仅作参考，不写回路由）；
+- `problems`：阻止转换的问题（稳定问题码、字段、原因与建议；转换目标非法时为 `E407`）。
+
+**强约束**：`problems` 非空时前端不得应用 `route`，必须保留原配置并展示问题；
+用户确认前切换不会改本地配置。转换不替代保存前校验，保存仍走既有 SQL 重编译、L4、治理与版本流程。
+构建器 → SQL 仅生成候选，不保证保存通过；SQL 模式仍要求目标写入列全覆盖。
 
 **不会提交 Flink 作业**：静态与 L4 都在服务端离线完成，因此前端频繁校验不会在集群堆作业。
 

@@ -7,7 +7,7 @@
 > 产品需求、架构设计、操作步骤与决策依据，**不再重复维护进度与交付状态**；
 > 若与本文档冲突，以本文档为准。
 >
-> 最后更新：2026-12-10
+> 最后更新：2026-12-29
 
 ## 1. 文档约定
 
@@ -145,8 +145,8 @@ CDC 提交/状态/停止/恢复（保存点管理、状态自动收敛）→ 提
 
 | 范围 | 数量 | 说明 |
 |---|---|---|
-| 后端 | 737 | server 650 + engine 52 + migrator 35 |
-| 前端 | 296（31 个文件） | Vitest 组件与工具函数用例 |
+| 后端 | 825 | 以当次 `mvn -f backend/pom.xml -B clean verify` 输出为准 |
+| 前端 | 326（35 个文件） | Vitest 组件与工具函数用例 |
 | 浏览器 E2E | 8 条断言 | 真实浏览器 + 真实后端 + 假引擎（不证明真实同步） |
 | 鉴权冒烟 | 45 项断言 | 真实进程；含 20 项 SSO 断言（假身份源） |
 | 真实 MySQL→Doris E2E | 95 项断言 | 需 Doris 环境（含表级映射 12 项） |
@@ -3992,3 +3992,109 @@ checkpoint 改动会影响所有作业，因此 GL5 必须在新构建上重跑�
 
 **回归**：`pnpm typecheck` 0、`pnpm test` 319/319、`pnpm build` 0；界面门禁退出码 0。
 **未处理（判断项）**：`rgba()` 渐变/阴影（22 处）未收紧，留作设计判断。
+
+### 2026-12-29（第二十一轮）批次 S：受限 SQL 表输入（T01–T09；T09 真机已验证）
+
+**范围**：按 [ETL-SQL-TABLE-INPUT-SPEC](ETL-SQL-TABLE-INPUT-SPEC.md) 与远端 issues #2–#10 的依赖顺序，
+先完成 ADR-0064 与离线 PoC，再推进 SQL 模式实现与 T09 真机验收；未改生产默认
+`dataark.etl.enabled=false`，未改执行架构/连接器。T01–T08 阶段未提交 Flink 作业；T09 在隔离
+loop 栈提交真实 CDC 作业并在验收后停止、清理。
+
+**已交付（代码 + 测试）**：
+
+- `ADR-0064`：受限 SQL 表输入作为现有 ETL 编译前端的决策、边界与 PoC 证据；
+- 引擎门面 `SqlTableInputCompiler`：单条单表 `SELECT` 骨架、直通/别名/`*`、表达式列、
+  可选 WHERE、目标列覆盖/重复/未知列与 SQL 专属诊断（E400–E406，E340/E310 复用）；
+  每个表达式复用 `RestrictedExpressionParser` / `TypeChecker` / `ExpressionCompiler` / 双渲染；
+- 服务端：路由 ETL 配置新增 `inputMode`/`sqlText`，保存/校验时由 `EtlSqlCompiler` 重新编译并
+  派生 `columns + computedColumns AST + filter AST`，不采信客户端派生字段；不可变版本递增；
+  SQL 映射列的目标类型/容量检查、影响预览按 SQL 草稿重派生、变更分类覆盖映射来源变化；
+- 前端：`EtlConfigPanel` 增加「结构化构建器 / SQL 模式」互斥选择、复用 `SqlEditor`、展示服务端
+  SQL 能力/禁止项与结构化诊断、规范化 SQL/全输出列双渲染/试算过滤标记；SQL 模式 payload 只发
+  模式与原文，`etlPayloadOf` 同步；TaskEditDialog 隐藏 SQL 模式下的列映射勾选区；
+- T07 互转：服务端新增只读 `POST /api/v1/etl/convert`（构建器→SQL 复用 `CdcRenderer` 生成规范 SQL
+  并重新编译；SQL→构建器复用派生结果），前端切换先请求候选、展示确认区，用户确认后才应用，
+  转换被阻止时列出问题且不改原配置；ETL 关闭时转换接口同样 403；
+- 能力清单新增 `sql` 字段；OpenAPI/API 文档与函数白名单/ADR-0061 边界同步更新。
+
+**实测证据（2026-12-29，本机 JDK 21.0.11 / Maven 3.8.8）**：
+
+| 检查 | 结果 |
+|---|---|
+| 后端全量 `mvn -o -B -f backend/pom.xml clean verify`（本机真实 L4 环境变量已配） | `Tests run: 825, Failures: 0, Errors: 0, Skipped: 0`，`BUILD SUCCESS` |
+| 引擎 SQL 门面 `SqlTableInputCompilerTest`（含真实 L4） | `Tests run: 9, Failures: 0, Errors: 0, Skipped: 0` |
+| ETL/任务定向回归（校验、SQL 保存/版本/互转、分类、影响、发布、关闭闸门、OpenAPI、TaskApi） | 全部通过；`EtlValidateApiTest` 11/11、`EtlSqlModeApiTest` 7/7、`EtlDisabledApiTest` 3/3、`OpenApiContractTest` 2/2 |
+| 前端全量 `pnpm typecheck && pnpm test && pnpm build` | 35 个测试文件 / 326 用例通过；typecheck/build 通过 |
+| 界面机检 `bash tests/ci/check-ui-guardrails.sh` | 通过（硬编码颜色 / EP 覆盖 / 五项导航 / 唯一全局样式 / token 不改名） |
+
+**T09 真机验收（2026-12-29，已完成）**：
+
+在独立 `dataark-loop-t09` 栈（MySQL 8.0.46 / Doris 3.1.4 / Flink 1.20.1 + Flink CDC 3.7.0-1.20，
+1 TM × 2 slots）上运行 [tests/e2e-sql](../tests/e2e-sql/README.md)。真实 MySQL → Flink CDC → Doris
+的 SQL 模式任务最终 `EXIT=0`，**97 项 PASS、0 项 FAIL**：
+
+- SQL 校验 + 真实 L4 编译 + 样本试算；任务保存、服务端派生映射/计算列/过滤 AST 与 YAML；
+- CDC 作业 `RUNNING`；快照 8 行；增量 INSERT/UPDATE、过滤跨越出/回、被过滤插入不落地、
+  DELETE、drain/保存点停止；
+- 补数恢复人为破坏的计算列，每片 `rowsRead == rowsLoaded`，已删除/被过滤的 id 不复活；
+- 目标表按 SQL `SELECT` 交错列序建立，逐列值核对通过（含 `c_half`、`name_upper`）；
+- 等待 120 秒写入冷却期后核对（未传 `allowWhileWriting`）：两侧各 8 行，0 差异、未截断。
+
+完整命令与输出：[T09 证据](evidence/T09-sql-e2e-2026-12-29.md)、
+[原始日志](evidence/t09-sql-e2e-2026-12-29.txt)；复跑说明：[tests/e2e-sql/README.md](../tests/e2e-sql/README.md)。
+
+T09 真机暴露并修复两个产品缺口：
+
+1. 保存含 L4 不可用问题的 SQL 时返回 500：`TaskService.validate` 现捕获 `TaskSpecException` 并转为
+   结构化 400；`EtlSqlModeApiTest.saveRejectsL4UnavailableWithStructuredError` 回归。
+2. SQL 模式计算列替代源列被误判为部分列写入：`TaskRunService.guardPartialColumnWrites` 现对
+   `route.etl().sqlMode()` 跳过该守卫；`EtlSqlModeApiTest.sqlModeComputedReplacementIsNotTreatedAsPartialColumnWrite`
+   与原有 `PartialColumnSubmitGuardTest`（8/8）回归。
+
+**未验证 / 边界**：
+
+- 本次隔离平台显式设置 `E2E_MIN_FREE_MEMORY_MB=0`：开发机上 Flink `/taskmanagers` 报告宿主机物理
+  空闲内存仅 666 MiB，低于继承的 1024 MiB 准入门槛，会使真实作业停在 `QUEUED`；T09 不验证容量
+  准入/排队，未改项目默认值。
+- 未验证：多并行度、大规模表、HDFS 保存点、切换双跑、schema 演化、白名单之外的 SQL。
+
+### 2026-12-29（路线 3 独立立项）Flink SQL 流式任务：ADR-0065 + 最小 PoC
+
+用户确认把**路线 3（原 P6，Flink SQL 流式任务：`mysql-cdc + Flink SQL JOIN/GROUP BY/窗口 → Doris`）**
+作为独立任务立项，并以官方 Streaming ETL 教程作为参考；经两轮评审（用户全部同意），边界与计划
+记录在 [ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md)，并在
+[ETL-NEXT-PLAN](ETL-NEXT-PLAN.md) 批次 E 标注已独立立项。
+
+**已确认的边界（摘要）**：
+
+- 本轮交付 = ADR + 最小真实 PoC（不产出生产功能），沿用 P6 预研口径与 4–6 人日估算，不阻塞 S；
+- 官方教程只作为参考/假设（Flink 1.20.5 + CDC 3.7.0，MySQL/Postgres → Elasticsearch，SQL CLI），
+  不含 Doris sink、平台 DDL 生成、L4、补数/核对；**"可实现"只由锁定版本下的真实作业证明**；
+- 首期 PoC 只做双表 INNER JOIN → 人工预建 Doris 表；验证快照、增量 INSERT/UPDATE/DELETE、
+  维表更新传播、一次 checkpoint/savepoint 恢复；聚合/窗口、LEFT JOIN、UDF/维表关联、
+  批式回填与核对不在本期；
+- 与 S 的关系：S 仍只做单表受限 SQL 文本 → 现有 AST；路线 3 独立 SQL 入口/解析路径，
+  不复用 S 的 parser、不要求 S 支持 JOIN；S 验收不含 JOIN/聚合/多表/窗口/子查询；
+- 架构：新任务类型 + 新运行器/提交路径 + 独立版本/状态模型；平台只生成 Flink 逻辑表 DDL
+  + `INSERT INTO` 外壳，用户受控 SELECT；物理 Doris 表人工预建，不自动建表/改列/TRUNCATE；
+- 运行：只在专属 Flink 集群（S1 相关），Flink 1.20.x / CDC 3.7 沿用锁定版本，
+  Doris connector 先试镜像已有 jar，失败再评估官方 connector，最终以 PoC 锁定；
+- PoC 不改平台生产代码/元数据库/UI，用 SQL Client `-f` 提交；真实地址与口令只走环境变量，不进仓库；
+- 本轮只落 ADR-0065 + 计划条目 + 本记录；正式规格、用户故事与 GitHub issue 等 PoC 后再发。
+
+**最小真实 PoC 已完成（2026-12-29）**：在隔离测试机上的专属栈（Flink 1.20.1、MySQL 8.0.46、
+Doris 3.1.4-rc02，1 FE / 1 BE）使用镜像已有 jar（CDC 3.7.0-1.20 的 MySQL/Doris pipeline
+connector + `mysql-connector-j-8.4.0.jar`，放入 `/opt/flink/lib`），以 Flink SQL Client `-f`
+提交 `dataark-sqlpoc-inner-join`（Job ID `83ac58667b99eb23dacf0061e1d5eb24`），RUNNING。
+
+| 验证项 | 结果 |
+|---|---|
+| 双表 INNER JOIN 快照 → 人工预建 Doris Unique Key 表 | 3 行源数据 → 3 行目标，逐列一致（已验证） |
+| 增量 INSERT / UPDATE / DELETE | 6 个步骤全部通过：新增 1004、改金额 1001、维表商品名更新传播、JOIN 键变更、维表类别更新传播、删除 1002（已验证） |
+| 一次 checkpoint 恢复 | kill TM 容器并重建 TM：作业 RUNNING→RESTARTING→RUNNING，JM 日志从 Checkpoint 15 恢复；恢复后 INSERT 1005（product_id=1）在 Doris 正确出现 Laptop Pro 且其余行保留最新值（已验证） |
+
+SQL 是平台生成形态的 Flink DDL（两个 `mysql-cdc` 源表 + `doris` sink + 受控
+`INSERT INTO ... SELECT ... INNER JOIN`），在专属集群的 JobManager 容器内用 SQL Client 提交；
+详细证据见 [ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md)「PoC 实测证据」。
+**仍未验证/未开始**：exactly-once、吞吐/长稳/并行度矩阵、LEFT JOIN/聚合/窗口、平台新任务类型
+与 UI/API 接入、生产化实现；全部为合成小数据与临时环境，真实地址/口令未入库。

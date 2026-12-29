@@ -69,6 +69,7 @@ public class TaskService {
     private final com.dataark.server.config.EngineProperties engineProperties;
     private final com.dataark.server.task.etl.EtlGate etlGate;
     private final com.dataark.server.task.etl.EtlConfigValidator etlConfigValidator;
+    private final com.dataark.server.task.etl.EtlSqlCompiler etlSqlCompiler;
     private final com.dataark.server.metadata.MetadataService metadataService;
     /** 并行度护栏（2026-12-12）：并行度 &gt; 1 时增量会静默丢失，默认只允许 1。 */
     private final com.dataark.server.task.run.ParallelismGuardProperties parallelismGuard;
@@ -95,7 +96,8 @@ public class TaskService {
             com.dataark.server.task.etl.EtlGate etlGate,
             com.dataark.server.task.etl.EtlConfigValidator etlConfigValidator,
             com.dataark.server.metadata.MetadataService metadataService,
-            com.dataark.server.task.run.ParallelismGuardProperties parallelismGuard) {
+            com.dataark.server.task.run.ParallelismGuardProperties parallelismGuard,
+            com.dataark.server.task.etl.EtlSqlCompiler etlSqlCompiler) {
         this.taskRepository = taskRepository;
         this.datasourceRepository = datasourceRepository;
         this.assembler = assembler;
@@ -107,6 +109,7 @@ public class TaskService {
         this.etlConfigValidator = etlConfigValidator;
         this.metadataService = metadataService;
         this.parallelismGuard = parallelismGuard;
+        this.etlSqlCompiler = etlSqlCompiler;
     }
 
     /**
@@ -124,7 +127,7 @@ public class TaskService {
             TaskProperties taskProperties,
             com.dataark.server.config.EngineProperties engineProperties) {
         this(taskRepository, datasourceRepository, assembler, objectMapper, auditLogRepository,
-                taskProperties, engineProperties, null, null, null, null);
+                taskProperties, engineProperties, null, null, null, null, null);
     }
 
     // ------------------------------------------------------------------ 写
@@ -590,6 +593,29 @@ public class TaskService {
             routes.add(new TableRouteSpec(sourceTable, sinkTable, columns, etlConfig));
         }
 
+        // 批次 S：SQL 模式由服务端重新解析并派生 columns/computedColumns/filter；
+        // 客户端提交的派生字段一律不采信。
+        if (!routes.isEmpty()) {
+            List<TableRouteSpec> resolvedRoutes = new ArrayList<>();
+            for (TableRouteSpec route : routes) {
+                if (route.etl() != null && route.etl().sqlMode()) {
+                    if (etlSqlCompiler == null) {
+                        problems.add("服务端未装配 SQL 编译器（EtlSqlCompiler），无法保存 SQL 模式配置");
+                        resolvedRoutes.add(route);
+                    } else {
+                        com.dataark.server.task.etl.EtlSqlCompiler.Derivation derivation =
+                                etlSqlCompiler.derive(request.sourceDatasourceId(), request.sinkDatasourceId(),
+                                        route.sourceTable(), route.sinkTable(), route.etl());
+                        derivation.problems().forEach(problem -> problems.add(problem.toMessage()));
+                        resolvedRoutes.add(derivation.route());
+                    }
+                } else {
+                    resolvedRoutes.add(route);
+                }
+            }
+            routes = resolvedRoutes;
+        }
+
         int parallelism = request.parallelism() == null ? DEFAULT_PARALLELISM : request.parallelism();
         // 2026-12-13：并行度 > 1 的增量断供**根因已修复**（所有集群统一注入作业级 checkpoint，
         // CDC 的快照分配器要等一次完成的 checkpoint 才放行 binlog split）。
@@ -681,18 +707,18 @@ public class TaskService {
 
         String yamlPreview = null;
         if (source != null && sink != null && !routes.isEmpty()) {
-            TaskSpec spec = assembler.assemble(
-                    name,
-                    serverId,
-                    document,
-                    source,
-                    sink,
-                    TaskSpecAssembler.PREVIEW_PASSWORD,
-                    TaskSpecAssembler.PREVIEW_PASSWORD,
-                    // 预览不连源库（密码是占位符），只能给配置值/UTC；
-                    // 真正提交时会从源库探测真实偏移，见 TaskRunService#resolveSourceTimeZone
-                    engineProperties.sourceTimeZoneOrDefault());
             try {
+                TaskSpec spec = assembler.assemble(
+                        name,
+                        serverId,
+                        document,
+                        source,
+                        sink,
+                        TaskSpecAssembler.PREVIEW_PASSWORD,
+                        TaskSpecAssembler.PREVIEW_PASSWORD,
+                        // 预览不连源库（密码是占位符），只能给配置值/UTC；
+                        // 真正提交时会从源库探测真实偏移，见 TaskRunService#resolveSourceTimeZone
+                        engineProperties.sourceTimeZoneOrDefault());
                 TaskSpecValidator.validate(spec);
                 yamlPreview = FlinkCdcYamlGenerator.generateRedacted(spec);
             } catch (TaskSpecException e) {
@@ -711,6 +737,21 @@ public class TaskService {
      */
     private EtlTableConfig toEtlConfig(com.dataark.server.task.dto.EtlTableRequest request,
                                        String sourceTable, List<String> problems) {
+        String mode = request.inputMode() == null || request.inputMode().isBlank()
+                ? EtlTableConfig.MODE_BUILDER
+                : request.inputMode().trim().toUpperCase(java.util.Locale.ROOT);
+        int astVersion = request.expressionAstVersion() == null
+                ? EtlTableConfig.CURRENT_EXPRESSION_AST_VERSION : request.expressionAstVersion();
+        if (!EtlTableConfig.MODE_BUILDER.equals(mode) && !EtlTableConfig.MODE_SQL.equals(mode)) {
+            problems.add("表 " + sourceTable + " 的输入模式不合法：" + request.inputMode()
+                    + "（仅支持 BUILDER / SQL）");
+            mode = EtlTableConfig.MODE_BUILDER;
+        }
+        if (EtlTableConfig.MODE_SQL.equals(mode)) {
+            // SQL 模式接管该路由全部投影/计算列/过滤：忽略客户端同时提交的结构化定义
+            return new EtlTableConfig(List.of(), null, astVersion,
+                    EtlTableConfig.MODE_SQL, request.sqlText());
+        }
         List<ComputedColumnSpec> computedColumns = new ArrayList<>();
         Set<String> sinkColumns = new HashSet<>();
         for (com.dataark.server.task.dto.ComputedColumnRequest column
@@ -740,9 +781,8 @@ public class TaskService {
                 filter = new FilterSpec(request.filter().expression(), null);
             }
         }
-        int astVersion = request.expressionAstVersion() == null
-                ? EtlTableConfig.CURRENT_EXPRESSION_AST_VERSION : request.expressionAstVersion();
-        return new EtlTableConfig(computedColumns, filter, astVersion);
+        return new EtlTableConfig(computedColumns, filter, astVersion,
+                EtlTableConfig.MODE_BUILDER, null);
     }
 
     /**

@@ -13,6 +13,11 @@ import com.dataark.server.metadata.MetadataService;
 import com.dataark.server.metadata.TableSchema;
 import com.dataark.server.query.QueryExecutionService;
 import com.dataark.server.query.dto.QueryResult;
+import com.dataark.server.task.dto.ComputedColumnRequest;
+import com.dataark.server.task.dto.EtlTableRequest;
+import com.dataark.server.task.dto.FilterRequest;
+import com.dataark.server.task.etl.dto.EtlConvertRequest;
+import com.dataark.server.task.etl.dto.EtlConvertResponse;
 import com.dataark.server.task.etl.dto.EtlValidateRequest;
 import com.dataark.server.task.etl.dto.EtlValidateResponse;
 import com.dataark.server.task.spec.ComputedColumnSpec;
@@ -58,6 +63,7 @@ public class EtlValidateService {
 
     private final MetadataService metadataService;
     private final EtlConfigValidator etlConfigValidator;
+    private final EtlSqlCompiler sqlCompiler;
     private final L4Validator l4Validator;
     private final QueryExecutionService queryExecutionService;
     /** L4 结论缓存：key = 表达式文本 + 源列签名。 */
@@ -65,10 +71,12 @@ public class EtlValidateService {
 
     public EtlValidateService(MetadataService metadataService,
                               EtlConfigValidator etlConfigValidator,
+                              EtlSqlCompiler sqlCompiler,
                               L4Validator l4Validator,
                               QueryExecutionService queryExecutionService) {
         this.metadataService = metadataService;
         this.etlConfigValidator = etlConfigValidator;
+        this.sqlCompiler = sqlCompiler;
         this.l4Validator = l4Validator;
         this.queryExecutionService = queryExecutionService;
     }
@@ -79,6 +87,19 @@ public class EtlValidateService {
         TableRouteSpec route = new TableRouteSpec(request.sourceTable(), request.sinkTable(), List.of(), etl);
 
         List<EtlConfigValidator.Problem> problems = new ArrayList<>();
+        EtlSqlCompiler.Derivation derivation = null;
+        if (etl.sqlMode()) {
+            if (sqlCompiler == null) {
+                problems.add(new EtlConfigValidator.Problem("E401", "SQL",
+                        "服务端未装配 SQL 编译器，无法校验 SQL 模式",
+                        "启用批次 S 的 SQL 编译组件后再试"));
+            } else {
+                derivation = sqlCompiler.derive(request.sourceDatasourceId(), request.sinkDatasourceId(),
+                        request.sourceTable(), request.sinkTable(), etl);
+                problems.addAll(derivation.problems());
+                route = derivation.route();
+            }
+        }
         EtlConfigValidator.RenderedRoute rendered =
                 etlConfigValidator.validateRouteDetailed(
                         request.sourceDatasourceId(), request.sinkDatasourceId(), route, problems);
@@ -90,14 +111,33 @@ public class EtlValidateService {
                     "表 " + request.sourceTable(), problems);
         }
 
-        List<EtlValidateResponse.ColumnPreview> columns = rendered == null ? List.of()
-                : rendered.columns().stream()
-                        .map(column -> new EtlValidateResponse.ColumnPreview(column.sinkColumn(),
-                                column.cdcText(), column.mysqlText(), column.type().sqlName(), false))
-                        .toList();
+        List<EtlValidateResponse.ColumnPreview> columns;
+        if (etl.sqlMode() && derivation != null) {
+            // SQL 模式展示全部输出列（基础映射 + 计算列），不只是计算列
+            columns = derivation.outputs().stream()
+                    .map(column -> new EtlValidateResponse.ColumnPreview(column.sinkColumn(),
+                            column.cdcText(), column.mysqlText(), column.type(), column.nullable()))
+                    .toList();
+        } else {
+            columns = rendered == null ? List.of()
+                    : rendered.columns().stream()
+                            .map(column -> new EtlValidateResponse.ColumnPreview(column.sinkColumn(),
+                                    column.cdcText(), column.mysqlText(), column.type().sqlName(), false))
+                            .toList();
+        }
         EtlValidateResponse.FilterPreview filter = rendered == null || rendered.filterCdcText() == null
                 ? null
                 : new EtlValidateResponse.FilterPreview(rendered.filterCdcText(), rendered.filterMysqlText());
+        EtlValidateResponse.SqlView sql = null;
+        if (etl.sqlMode() && derivation != null) {
+            sql = new EtlValidateResponse.SqlView(derivation.normalizedSql(),
+                    derivation.outputs().stream()
+                            .map(column -> new EtlValidateResponse.SqlOutput(column.sinkColumn(),
+                                    column.sourceColumn(), column.cdcText(), column.mysqlText(),
+                                    column.type(), column.nullable(), column.computed()))
+                            .toList(),
+                    filter);
+        }
 
         L4Result l4 = rendered == null ? null : rendered.l4();
         boolean staticFailed = problems.stream()
@@ -114,8 +154,9 @@ public class EtlValidateService {
 
         // 只有静态通过才值得跑样本（否则 SQL 都拼不出来）
         EtlValidateResponse.TrialView trial = null;
-        if (Boolean.TRUE.equals(request.sampleTrial()) && rendered != null) {
-            trial = runTrial(request, rendered, stages);
+        if (Boolean.TRUE.equals(request.sampleTrial()) && rendered != null && !staticFailed) {
+            trial = runTrial(request, route, rendered, stages,
+                    etl.sqlMode() && derivation != null ? derivation.outputs() : null);
         } else if (Boolean.TRUE.equals(request.sampleTrial())) {
             stages.add(new EtlValidateResponse.Stage(EtlValidateResponse.Stage.TRIAL, false, false,
                     "静态校验未通过，已跳过样本试算"));
@@ -125,7 +166,23 @@ public class EtlValidateService {
         return new EtlValidateResponse(status, stages, List.copyOf(problems), columns, filter,
                 l4 == null ? new EtlValidateResponse.L4View(false, false, "未执行")
                         : new EtlValidateResponse.L4View(l4.available(), l4.compiled(), l4.detail()),
-                trial);
+                trial, sql);
+    }
+
+    /**
+     * T07 表级编辑方式转换：只读生成候选路由，不保存、不执行、不触发治理。
+     *
+     * <p>SQL → 构建器与构建器 → SQL 都以服务端重新编译的结果为准；失败时返回问题，
+     * 前端不得应用候选路由。
+     */
+    public EtlConvertResponse convert(EtlConvertRequest request) {
+        EtlTableConfig etl = request.etl() == null ? null : toEtlConfig(request.etl());
+        EtlSqlCompiler.Conversion conversion = sqlCompiler.convert(
+                request.sourceDatasourceId(), request.sinkDatasourceId(),
+                request.sourceTable(), request.sinkTable(), request.targetMode(),
+                request.columns(), etl);
+        return new EtlConvertResponse(conversion.route(), conversion.normalizedSql(),
+                conversion.problems());
     }
 
     /**
@@ -160,25 +217,23 @@ public class EtlValidateService {
      * 不接受任何用户 SQL 片段。
      */
     private EtlValidateResponse.TrialView runTrial(EtlValidateRequest request,
+                                                   TableRouteSpec route,
                                                    EtlConfigValidator.RenderedRoute rendered,
-                                                   List<EtlValidateResponse.Stage> stages) {
+                                                   List<EtlValidateResponse.Stage> stages,
+                                                   List<EtlSqlCompiler.Output> sqlOutputs) {
         List<String> warnings = new ArrayList<>();
         try {
             TableSchema schema = metadataService.readTable(
                     request.sourceDatasourceId(), bareTable(request.sourceTable()));
             Set<String> referenced = new LinkedHashSet<>();
-            for (ComputedColumnSpec column : toEtlConfig(request).computedColumns()) {
+            for (ComputedColumnSpec column : route.etl().computedColumns()) {
                 Expression expression = ExpressionJson.fromJson(column.expression(),
-                        request.expressionAstVersion() == null
-                                ? EtlTableConfig.CURRENT_EXPRESSION_AST_VERSION
-                                : request.expressionAstVersion());
+                        route.etl().expressionAstVersion());
                 referenced.addAll(EtlConfigValidator.referencedColumns(expression));
             }
-            if (request.filter() != null) {
-                Expression filterExpression = ExpressionJson.fromJson(request.filter().expression(),
-                        request.expressionAstVersion() == null
-                                ? EtlTableConfig.CURRENT_EXPRESSION_AST_VERSION
-                                : request.expressionAstVersion());
+            if (route.etl().filter() != null) {
+                Expression filterExpression = ExpressionJson.fromJson(route.etl().filter().expression(),
+                        route.etl().expressionAstVersion());
                 referenced.addAll(EtlConfigValidator.referencedColumns(filterExpression));
             }
 
@@ -187,8 +242,17 @@ public class EtlValidateService {
             for (String column : referenced) {
                 selectParts.add("`" + column + "`");
             }
-            for (EtlConfigValidator.RenderedColumn column : rendered.columns()) {
-                selectParts.add(column.mysqlText() + " AS `" + column.sinkColumn() + "`");
+            for (EtlSqlCompiler.Output column : sqlOutputs == null ? List.<EtlSqlCompiler.Output>of() : sqlOutputs) {
+                if (column.computed()) {
+                    selectParts.add(column.mysqlText() + " AS `" + column.sinkColumn() + "`");
+                } else {
+                    selectParts.add("`" + column.sourceColumn() + "` AS `" + column.sinkColumn() + "`");
+                }
+            }
+            if (sqlOutputs == null) {
+                for (EtlConfigValidator.RenderedColumn column : rendered.columns()) {
+                    selectParts.add(column.mysqlText() + " AS `" + column.sinkColumn() + "`");
+                }
             }
             if (rendered.filterMysqlText() != null) {
                 selectParts.add("(" + rendered.filterMysqlText() + ") AS `" + FILTER_ALIAS + "`");
@@ -217,8 +281,10 @@ public class EtlValidateService {
             warnings.addAll(result.warnings());
 
             List<String> sourceColumns = new ArrayList<>(referenced);
-            List<String> computedColumns = rendered.columns().stream()
-                    .map(EtlConfigValidator.RenderedColumn::sinkColumn).toList();
+            List<String> computedColumns = sqlOutputs != null
+                    ? sqlOutputs.stream().map(EtlSqlCompiler.Output::sinkColumn).toList()
+                    : rendered.columns().stream()
+                            .map(EtlConfigValidator.RenderedColumn::sinkColumn).toList();
             List<EtlValidateResponse.TrialRow> rows = new ArrayList<>();
             int filteredOut = 0;
             for (List<Object> row : result.rows()) {
@@ -262,18 +328,41 @@ public class EtlValidateService {
 
     /** 请求 DTO → 持久化形态（复用保存路径的映射规则：expressionText 不采信）。 */
     private static EtlTableConfig toEtlConfig(EtlValidateRequest request) {
+        return toEtlConfig(request.inputMode(), request.sqlText(),
+                request.expressionAstVersion(), request.computedColumns(), request.filter());
+    }
+
+    /** 转换请求里的 ETL 配置 → 持久化形态。 */
+    private static EtlTableConfig toEtlConfig(EtlTableRequest request) {
+        return toEtlConfig(request.inputMode(), request.sqlText(),
+                request.expressionAstVersion(), request.computedColumns(), request.filter());
+    }
+
+    private static EtlTableConfig toEtlConfig(String inputMode, String sqlText,
+                                              Integer expressionAstVersion,
+                                              List<ComputedColumnRequest> computedRequests,
+                                              FilterRequest filterRequest) {
         List<ComputedColumnSpec> computed = new ArrayList<>();
-        if (request.computedColumns() != null) {
-            for (com.dataark.server.task.dto.ComputedColumnRequest column : request.computedColumns()) {
+        String mode = inputMode == null || inputMode.isBlank()
+                ? EtlTableConfig.MODE_BUILDER
+                : inputMode.trim().toUpperCase(java.util.Locale.ROOT);
+        int astVersion = expressionAstVersion == null
+                ? EtlTableConfig.CURRENT_EXPRESSION_AST_VERSION : expressionAstVersion;
+        if (EtlTableConfig.MODE_SQL.equals(mode)) {
+            // SQL 模式不采信客户端提交的计算列/过滤/派生结果
+            return new EtlTableConfig(List.of(), null, astVersion,
+                    EtlTableConfig.MODE_SQL, sqlText);
+        }
+        if (computedRequests != null) {
+            for (ComputedColumnRequest column : computedRequests) {
                 computed.add(new ComputedColumnSpec(column.sinkColumn(), column.expression(), null,
                         column.comment()));
             }
         }
-        FilterSpec filter = request.filter() == null ? null
-                : new FilterSpec(request.filter().expression(), null);
-        int astVersion = request.expressionAstVersion() == null
-                ? EtlTableConfig.CURRENT_EXPRESSION_AST_VERSION : request.expressionAstVersion();
-        return new EtlTableConfig(computed, filter, astVersion);
+        FilterSpec filter = filterRequest == null ? null
+                : new FilterSpec(filterRequest.expression(), null);
+        return new EtlTableConfig(computed, filter, astVersion,
+                EtlTableConfig.MODE_BUILDER, null);
     }
 
     private static String bareTable(String qualified) {

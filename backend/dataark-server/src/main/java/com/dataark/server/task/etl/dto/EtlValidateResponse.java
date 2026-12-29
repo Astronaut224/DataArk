@@ -29,7 +29,8 @@ public record EtlValidateResponse(
         List<ColumnPreview> columns,
         FilterPreview filter,
         L4View l4,
-        TrialView trial) {
+        TrialView trial,
+        SqlView sql) {
 
     /** 阶段执行情况：让界面能显示"哪些检查做了、哪些没做"。 */
     public record Stage(String name, boolean executed, boolean passed, String detail) {
@@ -46,6 +47,15 @@ public record EtlValidateResponse(
 
     /** 过滤条件预览。 */
     public record FilterPreview(String cdcText, String mysqlText) {
+    }
+
+    /** SQL 模式派生结果：规范化 SQL + 全部输出列（映射与计算列）。 */
+    public record SqlView(String normalizedSql, List<SqlOutput> outputs, FilterPreview filter) {
+    }
+
+    /** SQL 模式下的一列输出。 */
+    public record SqlOutput(String sinkColumn, String sourceColumn, String cdcText,
+                            String mysqlText, String type, boolean nullable, boolean computed) {
     }
 
     /** L4 结论。 */

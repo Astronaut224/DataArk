@@ -21,25 +21,48 @@ import java.util.List;
 public record EtlTableConfig(
         List<ComputedColumnSpec> computedColumns,
         FilterSpec filter,
-        int expressionAstVersion) {
+        int expressionAstVersion,
+        String inputMode,
+        String sqlText) {
 
     /** 与引擎 {@code ExpressionJson.CURRENT_AST_VERSION} 保持一致（引擎侧有测试锁定两者相等）。 */
     public static final int CURRENT_EXPRESSION_AST_VERSION = 1;
+    /** 结构化构建器（默认，旧任务/旧请求缺省即此模式）。 */
+    public static final String MODE_BUILDER = "BUILDER";
+    /** 受限 SQL 表输入（批次 S；只作为输入前端，执行仍读派生 AST）。 */
+    public static final String MODE_SQL = "SQL";
 
     public EtlTableConfig {
         computedColumns = computedColumns == null ? List.of() : List.copyOf(computedColumns);
         if (expressionAstVersion <= 0) {
             expressionAstVersion = CURRENT_EXPRESSION_AST_VERSION;
         }
+        inputMode = inputMode == null || inputMode.isBlank()
+                ? MODE_BUILDER : inputMode.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!MODE_BUILDER.equals(inputMode) && !MODE_SQL.equals(inputMode)) {
+            inputMode = MODE_BUILDER;
+        }
+        sqlText = MODE_SQL.equals(inputMode) && sqlText != null && !sqlText.isBlank()
+                ? sqlText : null;
     }
 
     /** 兼容构造：默认 AST 版本。 */
     public EtlTableConfig(List<ComputedColumnSpec> computedColumns, FilterSpec filter) {
-        this(computedColumns, filter, CURRENT_EXPRESSION_AST_VERSION);
+        this(computedColumns, filter, CURRENT_EXPRESSION_AST_VERSION, MODE_BUILDER, null);
+    }
+
+    /** 兼容构造：构建器模式 + 默认 AST 版本（既有调用点）。 */
+    public EtlTableConfig(List<ComputedColumnSpec> computedColumns, FilterSpec filter, int expressionAstVersion) {
+        this(computedColumns, filter, expressionAstVersion, MODE_BUILDER, null);
     }
 
     public boolean isEmpty() {
-        return computedColumns.isEmpty() && filter == null;
+        // SQL 模式即使只有直通映射（没有计算列/过滤）也属于 ETL 输入，必须经过闸门与校验
+        return !sqlMode() && computedColumns.isEmpty() && filter == null;
+    }
+
+    public boolean sqlMode() {
+        return MODE_SQL.equals(inputMode);
     }
 
     /** 目标列名列表（字段映射与计算列共享命名空间，重复会在保存期被拒）。 */

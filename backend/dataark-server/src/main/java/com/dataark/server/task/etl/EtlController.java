@@ -5,6 +5,8 @@ import com.dataark.engine.etl.ExpressionJson;
 import com.dataark.engine.etl.SqlType;
 import com.dataark.server.common.api.ApiResponse;
 import com.dataark.server.common.web.TraceIdFilter;
+import com.dataark.server.task.etl.dto.EtlConvertRequest;
+import com.dataark.server.task.etl.dto.EtlConvertResponse;
 import com.dataark.server.task.etl.dto.EtlValidateRequest;
 import com.dataark.server.task.etl.dto.EtlValidateResponse;
 import jakarta.validation.Valid;
@@ -67,7 +69,10 @@ public class EtlController {
                 List.of("INT", "BIGINT", "DECIMAL(p,s)", "VARCHAR(n)"),
                 new Limits(SqlType.decimal(38, 0).precision(), 18, ExpressionJson.CURRENT_AST_VERSION,
                         50),
-                forbidden()), TraceIdFilter.currentTraceId());
+                forbidden(),
+                new SqlCapability(true,
+                        "单条 SELECT <列/表达式> [AS 目标列], ... FROM <当前源表> [WHERE <条件>]；末尾分号可省略",
+                        forbidden())), TraceIdFilter.currentTraceId());
     }
 
     /**
@@ -81,6 +86,15 @@ public class EtlController {
         gate.requireEnabled();
         EtlValidateResponse response = validateService.validate(request);
         return ApiResponse.ok(response, TraceIdFilter.currentTraceId());
+    }
+
+    /**
+     * T07 表级编辑方式转换：构建器 ↔ SQL。只读、不落库、不提交作业；成功后仍须走既有校验/保存。
+     */
+    @PostMapping("/convert")
+    public ApiResponse<EtlConvertResponse> convert(@Valid @RequestBody EtlConvertRequest request) {
+        gate.requireEnabled();
+        return ApiResponse.ok(validateService.convert(request), TraceIdFilter.currentTraceId());
     }
 
     /**
@@ -159,7 +173,12 @@ public class EtlController {
                                List<FunctionView> functions,
                                List<String> types,
                                Limits limits,
-                               List<ForbiddenView> forbidden) {
+                               List<ForbiddenView> forbidden,
+                               SqlCapability sql) {
+    }
+
+    /** SQL 模式能力边界：前端只展示这里返回的语法与禁止项。 */
+    public record SqlCapability(boolean enabled, String syntax, List<ForbiddenView> forbidden) {
     }
 
     /** 白名单函数。 */

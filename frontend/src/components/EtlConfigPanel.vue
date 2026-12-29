@@ -1,9 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { EtlCapabilities, EtlTableConfig, EtlValidateResult, ExpressionNode } from '@/types/etl'
+import type {
+  EtlCapabilities,
+  EtlConvertResult,
+  EtlProblem,
+  EtlTableConfig,
+  EtlValidateResult,
+  ExpressionNode,
+} from '@/types/etl'
 import { ETL_STATUS_TEXT } from '@/types/etl'
 import { previewEtlImpact, validateEtl } from '@/api/etl'
 import ExpressionBuilder from './ExpressionBuilder.vue'
+import SqlEditor from './SqlEditor.vue'
 
 /**
  * 单表「数据转换」面板：计算列 + 过滤条件 + 校验/试算。
@@ -30,9 +38,17 @@ const props = defineProps<{
    */
   taskId?: string
   disabled?: boolean
+  /**
+   * T07：调用服务端做构建器 ↔ SQL 转换。未提供时（旧调用方/单测）退回保守的本地判定，
+   * 不会在本地编造规范 SQL。
+   */
+  convert?: (targetMode: 'BUILDER' | 'SQL', etl: EtlTableConfig) => Promise<EtlConvertResult>
 }>()
 
-const emit = defineEmits<{ 'update:modelValue': [EtlTableConfig] }>()
+const emit = defineEmits<{
+  'update:modelValue': [EtlTableConfig]
+  'converted': [EtlConvertResult]
+}>()
 
 const validating = ref(false)
 const impact = ref<import('@/types/etl').EtlImpactResult | null>(null)
@@ -40,11 +56,29 @@ const impactLoading = ref(false)
 const impactError = ref('')
 const result = ref<EtlValidateResult | null>(null)
 const errorMessage = ref('')
+const converting = ref(false)
+const pendingConversion = ref<{ target: 'BUILDER' | 'SQL'; result: EtlConvertResult } | null>(null)
+const modeError = ref('')
+const modeProblems = ref<EtlProblem[]>([])
 
 const functions = computed(() => props.capabilities?.functions.map((item) => item.name) ?? [])
 const computedColumns = computed(() => props.modelValue.computedColumns ?? [])
 const hasFilter = computed(() => Boolean(props.modelValue.filter?.expression))
 const sampleRows = computed(() => props.capabilities?.limits.sampleRows ?? 20)
+const isSqlMode = computed(() => props.modelValue.inputMode === 'SQL')
+const sqlCapability = computed(() => props.capabilities?.sql ?? null)
+const sqlEnabled = computed(() => sqlCapability.value?.enabled === true)
+const sqlForbidden = computed(() => sqlCapability.value?.forbidden ?? [])
+const sqlSyntax = computed(() =>
+  sqlCapability.value?.syntax
+  ?? '仅支持单表 SELECT；函数、类型与禁止项以服务端能力清单为准',
+)
+const sqlForbiddenText = computed(() =>
+  sqlForbidden.value.map((item) => `${item.code} ${item.text}`).join('；'),
+)
+const sqlTableName = computed(() => props.sourceTable.split('.').pop() ?? props.sourceTable)
+const sqlTables = computed(() => [sqlTableName.value])
+const sqlColumnsByTable = computed(() => ({ [sqlTableName.value]: props.columns }))
 
 function update(patchValue: Partial<EtlTableConfig>) {
   emit('update:modelValue', { ...props.modelValue, ...patchValue })
@@ -96,22 +130,107 @@ function patchFilter(expression: ExpressionNode) {
   update({ filter: { ...(props.modelValue.filter ?? {}), expression } })
 }
 
+/**
+ * 模式切换：两套定义互斥，不能在切换时静默丢掉语义。
+ *
+ * T07 接通后，转换候选必须来自服务端 `convert`，且只有用户确认后才 emit；
+ * 转换被阻止/失败时只展示问题，原配置保持不变。
+ */
+async function switchMode(next: string) {
+  if (props.disabled || converting.value) return
+  const target = next === 'SQL' ? 'SQL' : 'BUILDER'
+  const current = props.modelValue.inputMode ?? 'BUILDER'
+  if (target === current) {
+    pendingConversion.value = null
+    modeError.value = ''
+    modeProblems.value = []
+    return
+  }
+  errorMessage.value = ''
+  pendingConversion.value = null
+  modeError.value = ''
+  modeProblems.value = []
+
+  if (!props.convert) {
+    // 旧调用方没有服务端转换能力：只允许不丢语义的本地切换。
+    if (target === 'SQL') {
+      if (computedColumns.value.length > 0 || hasFilter.value) {
+        errorMessage.value = '当前结构化配置非空：当前版本暂不支持自动转换为规范 SQL，已保留原配置，不会静默丢失计算列或过滤条件'
+        return
+      }
+      update({ inputMode: 'SQL', sqlText: props.modelValue.sqlText ?? '' })
+      return
+    }
+    if ((props.modelValue.sqlText ?? '').trim() !== '') {
+      errorMessage.value = '当前 SQL 模式已有 SQL 原文：当前版本暂不支持自动重建结构化配置，已保留 SQL 原文，不会静默丢失语义'
+      return
+    }
+    update({ inputMode: 'BUILDER', sqlText: undefined })
+    return
+  }
+
+  converting.value = true
+  try {
+    const converted = await props.convert(target, props.modelValue)
+    if (converted.problems.length > 0) {
+      modeProblems.value = converted.problems
+      return
+    }
+    if (!converted.route?.etl) {
+      modeError.value = '服务端未返回可应用的转换结果，已保留原配置'
+      return
+    }
+    pendingConversion.value = { target, result: converted }
+  } catch (error) {
+    const candidate = error as { message?: string }
+    modeError.value = candidate?.message ?? '转换编辑方式失败，已保留原配置'
+  } finally {
+    converting.value = false
+  }
+}
+
+function confirmConversion() {
+  const pending = pendingConversion.value
+  if (!pending?.result.route?.etl) return
+  pendingConversion.value = null
+  result.value = null
+  errorMessage.value = ''
+  modeError.value = ''
+  modeProblems.value = []
+  emit('update:modelValue', pending.result.route.etl)
+  emit('converted', pending.result)
+}
+
+function cancelConversion() {
+  pendingConversion.value = null
+}
+
 /** 拼校验请求：只发 AST，不发任何文本。 */
 function payload(sampleTrial: boolean) {
-  return {
+  const base = {
     sourceDatasourceId: props.sourceDatasourceId,
     sinkDatasourceId: props.sinkDatasourceId,
     sourceTable: props.sourceTable,
     sinkTable: props.sinkTable,
+    expressionAstVersion: props.modelValue.expressionAstVersion,
+    sampleTrial,
+    sampleLimit: sampleRows.value,
+  }
+  if (isSqlMode.value) {
+    return {
+      ...base,
+      inputMode: 'SQL' as const,
+      sqlText: props.modelValue.sqlText ?? '',
+    }
+  }
+  return {
+    ...base,
     computedColumns: computedColumns.value
       .filter((column) => column.sinkColumn.trim() !== '')
       .map((column) => ({ sinkColumn: column.sinkColumn.trim(), expression: column.expression })),
     filter: props.modelValue.filter?.expression
       ? { expression: props.modelValue.filter.expression }
       : undefined,
-    expressionAstVersion: props.modelValue.expressionAstVersion,
-    sampleTrial,
-    sampleLimit: sampleRows.value,
   }
 }
 
@@ -142,7 +261,7 @@ async function runValidation(sampleTrial: boolean) {
   try {
     result.value = await validateEtl(payload(sampleTrial))
     // 把后端渲染的只读文本回填到本地模型，便于保存后在列表里查看（不参与执行）
-    if (result.value.columns.length) {
+    if (result.value.columns.length && !isSqlMode.value) {
       update({
         computedColumns: computedColumns.value.map((column) => {
           const matched = result.value?.columns.find((item) => item.sinkColumn === column.sinkColumn)
@@ -166,7 +285,7 @@ async function runValidation(sampleTrial: boolean) {
 const statusType = computed(() => {
   if (!result.value) return 'info'
   if (result.value.status === 'PASSED') return 'success'
-  if (result.value.status === 'FAILED') return 'error'
+  if (result.value.status === 'FAILED') return 'danger'
   return 'warning'
 })
 
@@ -175,6 +294,89 @@ const statusText = computed(() => (result.value ? ETL_STATUS_TEXT[result.value.s
 
 <template>
   <div class="etl-panel">
+    <div v-if="sqlEnabled" class="etl-panel__mode" data-test="etl-mode">
+      <div>
+        <p class="etl-panel__title">编辑方式</p>
+        <p class="etl-panel__hint">
+          SQL 模式只是现有单表 ETL 的受限输入前端；执行仍走同一套 AST、Flink CDC 与补数/核对链路。
+        </p>
+      </div>
+      <el-radio-group
+        :model-value="isSqlMode ? 'SQL' : 'BUILDER'"
+        size="small"
+        :disabled="disabled || converting"
+        @update:model-value="switchMode(String($event))"
+      >
+        <el-radio-button value="BUILDER" data-test="etl-mode-builder">结构化构建器</el-radio-button>
+        <el-radio-button value="SQL" data-test="etl-mode-sql">SQL 模式</el-radio-button>
+      </el-radio-group>
+      <span v-if="converting" class="etl-panel__muted" data-test="etl-converting">正在转换…</span>
+    </div>
+
+    <el-alert
+      v-if="pendingConversion"
+      type="info"
+      :closable="false"
+      show-icon
+      class="etl-panel__convert"
+      data-test="etl-convert-confirm"
+      title="确认切换编辑方式"
+    >
+      <div class="etl-panel__convert-body">
+        <p>
+          将切换为
+          <strong>{{ pendingConversion.target === 'SQL' ? 'SQL 模式' : '结构化构建器' }}</strong>。
+          转换候选由服务端生成；保存后仍走既有校验与变更治理，不会跳过任何保存前检查。
+        </p>
+        <code
+          v-if="pendingConversion.target === 'SQL' && pendingConversion.result.normalizedSql"
+          class="etl-panel__code"
+          data-test="etl-convert-sql"
+        >{{ pendingConversion.result.normalizedSql }}</code>
+        <div class="etl-panel__convert-actions">
+          <el-button
+            size="small"
+            type="primary"
+            data-test="etl-convert-confirm-yes"
+            @click="confirmConversion"
+          >
+            确认切换
+          </el-button>
+          <el-button size="small" data-test="etl-convert-confirm-no" @click="cancelConversion">
+            取消
+          </el-button>
+        </div>
+      </div>
+    </el-alert>
+
+    <el-alert
+      v-if="modeError"
+      type="error"
+      :closable="false"
+      show-icon
+      data-test="etl-mode-error"
+      :title="modeError"
+    />
+
+    <el-alert
+      v-if="modeProblems.length"
+      type="error"
+      :closable="false"
+      show-icon
+      data-test="etl-mode-problems"
+      title="无法切换编辑方式，原配置未变"
+    >
+      <ul class="etl-panel__mode-problems">
+        <li v-for="(problem, index) in modeProblems" :key="`${problem.code}-${index}`">
+          <span class="da-mono">{{ problem.code }}</span>
+          <span v-if="problem.field" class="etl-panel__field">{{ problem.field }}</span>
+          <span>{{ problem.message }}</span>
+          <span v-if="problem.suggestion" class="etl-panel__muted">{{ problem.suggestion }}</span>
+        </li>
+      </ul>
+    </el-alert>
+
+    <template v-if="!isSqlMode">
     <div class="etl-panel__head">
       <div>
         <p class="etl-panel__title">计算列</p>
@@ -282,10 +484,46 @@ const statusText = computed(() => (result.value ? ETL_STATUS_TEXT[result.value.s
         description="按旧规则写入、新规则已不匹配的行会留在 Doris 里（快照不会删除它们）。平台不会自动 TRUNCATE；目标表已有数据时服务端会拒绝保存。"
       />
     </div>
+    </template>
+
+    <div v-else class="etl-panel__sql" data-test="etl-sql-panel">
+      <div class="etl-panel__head">
+        <div>
+          <p class="etl-panel__title">受限 SQL（单表 SELECT）</p>
+          <p class="etl-panel__hint">
+            仅支持单表 SELECT、服务端能力清单里的函数/类型与可选 WHERE；不支持 JOIN、聚合、子查询、变量与定时调度。
+          </p>
+        </div>
+      </div>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        data-test="etl-sql-capability"
+        title="SQL 模式能力边界（来自服务端能力清单）"
+        :description="sqlSyntax + (sqlForbiddenText ? ' 禁止项：' + sqlForbiddenText : '')"
+      />
+      <SqlEditor
+        :model-value="modelValue.sqlText ?? ''"
+        :tables="sqlTables"
+        :columns-by-table="sqlColumnsByTable"
+        :default-table="sqlTableName"
+        :placeholder="`SELECT id, ... FROM ${sourceTable} WHERE ...`"
+        :readonly="disabled"
+        data-test="etl-sql-editor"
+        @update:model-value="update({ sqlText: String($event) })"
+      />
+      <ul v-if="sqlForbidden.length" class="etl-panel__caps" data-test="etl-sql-forbidden">
+        <li v-for="item in sqlForbidden" :key="item.code">
+          <span class="da-mono">{{ item.code }}</span>
+          <span>{{ item.text }}</span>
+        </li>
+      </ul>
+    </div>
 
     <div class="etl-panel__verify">
       <el-button size="small" :loading="validating" :disabled="disabled" @click="runValidation(false)">
-        校验表达式
+        {{ isSqlMode ? '校验 SQL' : '校验表达式' }}
       </el-button>
       <el-button
         size="small"
@@ -367,6 +605,7 @@ const statusText = computed(() => (result.value ? ETL_STATUS_TEXT[result.value.s
         <li v-for="(problem, index) in result.problems" :key="index">
           <span class="da-mono">{{ problem.code }}</span>
           <span v-if="problem.field" class="etl-panel__field">{{ problem.field }}</span>
+          <span v-if="problem.position" class="etl-panel__muted">位置 {{ problem.position }}</span>
           <span>{{ problem.message }}</span>
           <span class="etl-panel__suggest">建议：{{ problem.suggestion }}</span>
         </li>
@@ -377,12 +616,22 @@ const statusText = computed(() => (result.value ? ETL_STATUS_TEXT[result.value.s
         <div v-for="column in result.columns" :key="column.sinkColumn" class="etl-panel__preview-row">
           <span class="da-mono etl-panel__field">{{ column.sinkColumn }}</span>
           <span class="da-chip">{{ column.type }}</span>
+          <span class="etl-panel__muted">CDC</span>
           <code class="etl-panel__code">{{ column.cdcText }}</code>
+          <span class="etl-panel__muted">MySQL</span>
+          <code class="etl-panel__code">{{ column.mysqlText }}</code>
         </div>
         <div v-if="result.filter" class="etl-panel__preview-row">
           <span class="da-mono etl-panel__field">filter</span>
+          <span class="etl-panel__muted">CDC</span>
           <code class="etl-panel__code">{{ result.filter.cdcText }}</code>
+          <span class="etl-panel__muted">MySQL</span>
+          <code class="etl-panel__code">{{ result.filter.mysqlText }}</code>
         </div>
+      </div>
+      <div v-if="result.sql?.normalizedSql" class="etl-panel__preview-row" data-test="etl-sql-normalized">
+        <span class="etl-panel__title">规范化 SQL</span>
+        <code class="etl-panel__code">{{ result.sql.normalizedSql }}</code>
       </div>
 
       <div v-if="result.trial" class="etl-panel__trial">
@@ -407,7 +656,7 @@ const statusText = computed(() => (result.value ? ETL_STATUS_TEXT[result.value.s
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="计算结果" min-width="220">
+          <el-table-column :label="isSqlMode ? '输出结果' : '计算结果'" min-width="220">
             <template #default="{ row }">
               <span v-for="column in result.trial?.computedColumns ?? []" :key="column" class="etl-panel__cell">
                 <span class="etl-panel__muted">{{ column }}</span>
@@ -442,6 +691,54 @@ const statusText = computed(() => (result.value ? ETL_STATUS_TEXT[result.value.s
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--da-space-3);
+}
+
+.etl-panel__mode {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--da-space-3);
+  padding-bottom: var(--da-space-3);
+  border-bottom: 1px solid var(--da-border);
+}
+
+.etl-panel__convert-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--da-space-2);
+}
+
+.etl-panel__convert-body p {
+  margin: 0;
+}
+
+.etl-panel__convert-actions {
+  display: flex;
+  gap: var(--da-space-2);
+}
+
+.etl-panel__mode-problems {
+  margin: 0;
+  padding-left: var(--da-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--da-space-1);
+}
+
+.etl-panel__sql {
+  display: flex;
+  flex-direction: column;
+  gap: var(--da-space-2);
+}
+
+.etl-panel__caps {
+  margin: 0;
+  padding-left: var(--da-space-4);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--da-space-1) var(--da-space-3);
+  font-size: var(--da-font-xs);
+  color: var(--da-text-muted);
 }
 
 .etl-panel__title {
@@ -538,6 +835,7 @@ const statusText = computed(() => (result.value ? ETL_STATUS_TEXT[result.value.s
 
 .etl-panel__preview-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--da-space-2);
   font-size: var(--da-font-xs);
