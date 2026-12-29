@@ -236,6 +236,19 @@ class FlinkSqlTaskApiTest {
                         && detail.contains("target=demo.order_wide")
                         && !detail.contains("SELECT") && !detail.contains("password")));
 
+        // 读取接口：列表含当前版本快照，详情读取当前版本
+        mvc.perform(get("/api/v1/flink-sql/tasks"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value(id))
+                .andExpect(jsonPath("$.data[0].currentVersion").value(1))
+                .andExpect(jsonPath("$.data[0].spec.sqlText").value(VALID_SQL));
+        mvc.perform(get("/api/v1/flink-sql/tasks/{id}", id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.name").value("订单宽表"))
+                .andExpect(jsonPath("$.data.currentVersion").value(1))
+                .andExpect(jsonPath("$.data.spec.queryModel.projections").isArray());
+
         // 更新（同名/同目标表；排除自身后允许），必须产生新版本
         String nextSql = VALID_SQL + "\n";
         mvc.perform(put("/api/v1/flink-sql/tasks/{id}", id)
@@ -245,6 +258,9 @@ class FlinkSqlTaskApiTest {
                 .andExpect(jsonPath("$.data.currentVersion").value(2))
                 .andExpect(jsonPath("$.data.name").value("订单宽表-更新"))
                 .andExpect(jsonPath("$.data.spec.sqlText", containsString("INNER JOIN")));
+        mvc.perform(get("/api/v1/flink-sql/tasks/{id}", id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.currentVersion").value(2));
 
         mvc.perform(get("/api/v1/flink-sql/tasks/{id}/versions", id))
                 .andExpect(status().isOk())
