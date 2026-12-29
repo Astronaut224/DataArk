@@ -116,6 +116,16 @@ const expressionScopeText = computed(() => {
   if (caps.whereSupported) return 'WHERE 已开放；表达式当前未开放。'
   return '表达式与 WHERE 当前未开放，仅支持裸列与列别名。'
 })
+const sqlHintText = computed(() => {
+  const caps = capabilities.value
+  const suffix = '列引用必须用表别名限定，不支持 * / t.*。Ctrl/⌘ + Enter 也可校验。'
+  if (!caps) return `受控 SELECT 以服务端能力清单为准；${suffix}`
+  if (caps.expressionsSupported && caps.whereSupported) {
+    return `受控 SELECT 支持直通列/列别名、受限投影表达式与可选 WHERE；${suffix}函数白名单见能力清单。`
+  }
+  if (caps.expressionsSupported) return `受控 SELECT 支持受限投影表达式；${suffix}`
+  return `受控 SELECT 当前只支持直通列/列别名；${suffix}`
+})
 
 async function loadCapabilities() {
   loadingCapabilities.value = true
@@ -574,10 +584,7 @@ onMounted(() => {
             </div>
           </template>
 
-          <p class="hint">
-            当前切片：直通列/列别名、两表等值 INNER JOIN；列引用必须用表别名限定，不支持
-            <code>*</code> / <code>t.*</code> 与表达式。Ctrl/⌘ + Enter 也可校验。
-          </p>
+          <p class="hint" data-test="flink-sql-hint">{{ sqlHintText }}</p>
           <SqlEditor
             v-model="sqlText"
             :tables="editorTables"

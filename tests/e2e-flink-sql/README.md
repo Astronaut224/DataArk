@@ -1,7 +1,8 @@
-# R3-T03/T04/T05 Flink SQL 独立真机 E2E
+# R3-T03/T04/T05/T06 Flink SQL 独立真机 E2E
 
-验证 `两张 MySQL 表 INNER JOIN → Doris` 的完整运行闭环、TM 丢失恢复、受限表达式与 WHERE
-（R3-T03 / Issue #14、R3-T04 / Issue #15、R3-T05 / Issue #16）：
+验证 `两张 MySQL 表 INNER JOIN → Doris` 的完整运行闭环、TM 丢失恢复、受限表达式与 WHERE、
+复合主键/唯一键与安全治理（R3-T03 / Issue #14、R3-T04 / Issue #15、R3-T05 / Issue #16、
+R3-T06 / Issue #17）：
 
 1. 隔离平台只挂载本轮新构建的 jar；独立 SQLite 卷、管理员与主密钥；显式开启
    `dataark.flink-sql.enabled=true` 与 `dataark.engine.dedicated.enabled=true`，关闭 ETL 开关。
@@ -19,6 +20,11 @@
    `verify-t05.py` 逐键逐列验证 CAST 乘法、CASE 分支、BIGINT 写入，WHERE 对 INSERT 的过滤与
    UPDATE 后目标行删除、BIGINT/表达式结果随维表更新/JOIN key 变化重算、维表删除、TM 丢失后的
    checkpoint 恢复与继续追平。
+7. `E2E_SCENARIO=t06` 使用独立库 `t06_flink_sql`、复合主键 `(tenant_id, id)` 的订单/客户表与复合
+   `UNIQUE KEY(tenant_id, order_id)` 目标表，`verify-t06.py` 验证：复合 JOIN ON（tenant + customer）、
+   相同 `order_id` 跨租户并存与隔离、表达式/WHERE/BIGINT、复合键维表更新/删除、JOIN key 变化、
+   TM 丢失后 checkpoint 恢复与追平；另验证目标表独占（第二任务 409）、缺失目标表不自动建表（无自动 DDL）、
+   结构漂移复验 `FAILED + F180`/启动 409 `FLINK_SQL_STRUCTURE_CHANGED` 且不新增运行、平台日志不含真实口令。
 
 ## 前置
 
@@ -42,16 +48,19 @@ bash tests/e2e-flink-sql/run.sh
 
 # R3-T05 表达式/WHERE/BIGINT 场景（同一隔离设施，独立库与校验器）
 E2E_SCENARIO=t05 bash tests/e2e-flink-sql/run.sh
+
+# R3-T06 复合主键 + 安全/治理场景
+E2E_SCENARIO=t06 bash tests/e2e-flink-sql/run.sh
 ```
 
-可选变量：`E2E_SCENARIO`（`t03` 默认 / `t05`）、`E2E_API_PORT`（默认 `18300`）、
-`E2E_FLINK_SQL_DB`（默认随场景为 `t03_flink_sql` / `t05_flink_sql`）、
+可选变量：`E2E_SCENARIO`（`t03` 默认 / `t05` / `t06`）、`E2E_API_PORT`（默认 `18300`）、
+`E2E_FLINK_SQL_DB`（默认随场景为 `t03_flink_sql` / `t05_flink_sql` / `t06_flink_sql`）、
 `E2E_WAIT_SECONDS`（默认 `420`）、`E2E_CHECKPOINT_INTERVAL`（默认 `10s`）、
 `E2E_DEDICATED_SUPERVISOR_INTERVAL_SECONDS`（默认 `3`）、
 `E2E_DEDICATED_SUPERVISOR_INITIAL_DELAY_SECONDS`（默认 `3`）、
 `E2E_KEEP=1`（失败时保留容器/卷/测试库）。
 
-脚本只创建和清理当前场景的库（`t03_flink_sql` 或 `t05_flink_sql`）与自己的隔离平台容器/卷；
+脚本只创建和清理当前场景的库（`t03_flink_sql`、`t05_flink_sql` 或 `t06_flink_sql`）与自己的隔离平台容器/卷；
 不改 `ark_demo` 或 `.loop` 数据。
 `run.sh` 退出后清理测试库；`E2E_KEEP=1` 仅用于保留失败现场，不用于生产。
 
@@ -59,5 +68,6 @@ E2E_SCENARIO=t05 bash tests/e2e-flink-sql/run.sh
 
 默认场景证明 R3-T03 的首期直通列 JOIN 运行闭环与 R3-T04 的 TM 进程丢失后 checkpoint 自动恢复、
 重复启动 409、终态停止幂等、拒绝审计；`t05` 场景证明 R3-T05 的受限表达式、BIGINT 与 WHERE
-跨边界删除语义。函数白名单仍为空，本目录不覆盖函数调用、复合/多列键、JobManager 丢失恢复、
-并行度 > 1、长稳/吞吐或 exactly-once。
+跨边界删除语义；`t06` 场景证明复合主键/唯一键映射、复合 JOIN 与安全治理负向。函数白名单仍为空，
+本目录不覆盖函数调用、JobManager 丢失恢复、并行度 > 1、长稳/吞吐或 exactly-once；功能开关关闭 403/
+入口隐藏、专属集群禁用与容量不足拒绝由服务端/前端自动化测试覆盖，T06 脚本不另起第二平台。

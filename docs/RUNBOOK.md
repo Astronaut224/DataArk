@@ -1908,3 +1908,81 @@ curl -sI http://<host>/assets/不存在的文件.js | head -1        # 期望：
 - 审计：`SSO_LOGIN_SUCCESS`（含 role 与 path=existing/provisioned）、`SSO_LOGIN_FAILED`
   （`reason=NOT_ALLOWED|DISABLED|NOT_PROVISIONED|USERNAME_*`、`RATE_LIMITED`）。
   **匿名票据失败不写审计**（避免公开接口被刷灌满表），与 401 不落审计的既有约定一致。
+
+## 6.18 Flink SQL 流式任务（路线 3 / R3-T01–R3-T06）
+
+> 独立的新任务类型与执行通道：同一个 MySQL 数据源的**两张表 INNER JOIN → 人工预建的 Doris
+> UNIQUE KEY 表**，不是批次 S 的扩展，也不复用 CDC pipeline/YAML 提交路径。范围见
+> [ETL-FLINK-SQL-STREAMING-SPEC](ETL-FLINK-SQL-STREAMING-SPEC.md)、
+> [ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md)；接口见 [API.md §5.6](API.md)。
+> **生产默认关闭**：`dataark.flink-sql.enabled=false`；生产/预发开启前必须完成验收与审批。
+
+### 6.18.1 开关、镜像与前置
+
+| 项 | 要求 / 默认 |
+|---|---|
+| 功能开关 | `DATAARK_FLINK_SQL_ENABLED=true`（`dataark.flink-sql.enabled`，默认 `false`；与 ETL 独立）。关闭时前端 Flink SQL 页签隐藏、`/api/v1/flink-sql/**` 返回 `403 FLINK_SQL_DISABLED`；已运行作业不会被开关自动终止 |
+| 执行集群 | **只允许每运行专属 Flink 集群**：`DATAARK_ENGINE_DEDICATED_ENABLED=true`（默认 `false`）。关闭或容量不足返回 409，不排队、不降级到共享集群 |
+| 容量参数 | `DATAARK_ENGINE_DEDICATED_MAX_CLUSTERS`（默认 4）、`DATAARK_ENGINE_DEDICATED_MEMORY_BUDGET_MB`（默认 8192）、`DATAARK_ENGINE_DEDICATED_JM_MEMORY_MB` / `TM_MEMORY_MB`（默认各 1024）；按宿主机/容器可用内存调整 |
+| 引擎镜像与类路径 | 镜像需包含 **Flink 1.20.1** 的 `sql-client.sh`、**Flink CDC 3.7.0-1.20**（`flink-cdc-pipeline-connector-mysql.jar`、`flink-cdc-pipeline-connector-doris.jar`、内嵌 Doris connector 25.1.0）及 `mysql-connector-j-8.4.0.jar`；L4 与提交读取 `DATAARK_ENGINE_FLINK_HOME` / `DATAARK_ENGINE_FLINK_CDC_HOME`。缺失时校验为 `L4_UNAVAILABLE`，不得保存/启动 |
+| Compose 透传 | `deploy/compose/compose.images.yml` 与 `compose.dev.yml` 已提供开关与专属集群参数（默认均关闭，集群状态目录在 `/var/lib/dataark/clusters`）；`compose.loop.yml` 可用 `DATAARK_LOOP_FLINK_SQL_ENABLED=true` 与 `DATAARK_LOOP_DEDICATED_ENABLED=true`。**开启前先核对实际镜像包含上述引擎** |
+| MySQL 源 | 同一 MySQL 数据源、两张表、每张表有主键；CDC 前置条件（`log_bin=ON`、`binlog_format=ROW`、`binlog_row_image=FULL`、复制账号权限）与现有 CDC 一致 |
+| Doris 目标 | **人工预建**的 UNIQUE KEY 表；平台**不会自动建表/改列/改键/清空**；目标表必须未被其它 CDC/ETL/SQL/Flink SQL 任务占用 |
+| 类型与键 | 仅 `INT / BIGINT / DECIMAL(p,s) / VARCHAR(n)`；目标 Unique Key 列集合必须与左表主键集合一一对应（直接列/列别名映射，允许复合主键/多列键，不允许表达式变换键列）；右表 ON 列必须覆盖右表主键/唯一键全部列 |
+
+### 6.18.2 操作步骤（UI / API）
+
+1. 在“同步任务”页的任务类型切换中选择 **Flink SQL 流式**（开关关闭时无此页签，不新增顶部导航）。
+2. 选择源 MySQL、两张源表、目标 Doris 与已存在目标表，填写受控 SELECT。能力清单与禁止项来自
+   `GET /api/v1/flink-sql/capabilities`（当前阶段 `R3-T05`：开放直通列/别名、受限投影表达式、可选
+   WHERE、BIGINT 与四种列类型；函数白名单仍为空）。
+3. 点击“校验”：`PASSED` 才允许保存；`FAILED` 看问题码/字段/建议；`L4_UNAVAILABLE` / `UNVERIFIED`
+   是“未验证”，不能保存或启动。保存生成不可变版本（独立表 `flink_sql_task` / `flink_sql_task_version` /
+   `flink_sql_run`）。
+4. 启动：重验元数据/结构指纹/L4 → 目标表独占与 server-id 复核 → 申请专属集群 → 提交并等待
+   `RUNNING`；运行视图展示平台状态、Flink 原始状态（`RESTARTING` 显示“Flink 重启中”与根因）、
+   jobId/作业名。
+5. 停止：等于**取消**（不生成保存点）；终态再次停止幂等返回当前记录；取消后专属集群回收。
+6. 需要升级时重新校验并保存新版本；历史版本只读。**禁止**用手工改版本表或绕过指纹校验来“修复”漂移。
+
+### 6.18.3 可复现的真机验收与证据
+
+在 Git Bash 中加载 `.loop/secrets.env`，设置 `E2E_ENGINE_SOURCE_CONTAINER`、`E2E_MYSQL_CONTAINER`、
+`E2E_DORIS_CONTAINER`、`E2E_MYSQL_APP_PASSWORD`、`E2E_DORIS_APP_PASSWORD`、`E2E_PLATFORM_JAR` 后执行：
+
+```bash
+bash tests/e2e-flink-sql/run.sh                  # 默认 t03：直通列 + TM 丢失恢复（R3-T03/T04）
+E2E_SCENARIO=t05 bash tests/e2e-flink-sql/run.sh # 表达式/WHERE/BIGINT（R3-T05）
+E2E_SCENARIO=t06 bash tests/e2e-flink-sql/run.sh # 复合主键 + 目标表独占/无自动 DDL/结构漂移（R3-T06）
+```
+
+脚本启动隔离平台容器（新 jar、独立 SQLite 卷、随机管理员与主密钥、显式开启 Flink SQL 与专属集群），
+只操作测试库 `t03_flink_sql` / `t05_flink_sql` / `t06_flink_sql` 并清理；不会触碰 `ark_demo` 或既有 loop 作业。
+真机证据、原始输出哈希与边界见 [docs/evidence/README.md](evidence/README.md)。本次 T03–T06 证据使用
+MySQL 8.0.46、Doris 3.1.4-rc02、Flink 1.20.1、Flink CDC 3.7.0-1.20；T06 额外验证 TM 丢失 + 复合键追平、
+目标表独占、无自动 DDL 与结构漂移拒绝。
+
+### 6.18.4 常见拒绝与治理
+
+| 现象/错误码 | 原因 | 处理 |
+|---|---|---|
+| `403 FLINK_SQL_DISABLED` 或页签不显示 | 功能开关关闭 | 属预期；需开启时按 §6.18.1 配置，不能只改前端 |
+| `409 FLINK_SQL_DEDICATED_DISABLED` | 专属集群开关关闭 | 开启 `DATAARK_ENGINE_DEDICATED_ENABLED`；首期不降级共享集群 |
+| `409 FLINK_SQL_DEDICATED_CAPACITY` | 专属集群数量/内存预算不足 | 释放运行中作业或调大预算；不排队 |
+| `409 FLINK_SQL_TARGET_CONFLICT` | 目标 Doris 表已被其它 CDC/ETL/SQL/Flink SQL 任务占用 | 解除占用或换目标表；不要并发写同一表 |
+| `409 FLINK_SQL_STRUCTURE_CHANGED`（复验 `FAILED + F180`） | 源/目标表结构指纹与保存时不一致 | 重新校验并保存新版本；旧版本不自动改写 |
+| `409 FLINK_SQL_TASK_ACTIVE_RUN` | 同一任务已有活跃运行 | 等待停止或先停止旧运行 |
+| `L4_UNAVAILABLE` / `UNVERIFIED` | Flink/CDC 类路径缺失或元数据不可用 | 修依赖/元数据后重新校验；不能保存/启动 |
+| 运行 `RUNNING` + Flink `RESTARTING` | TM 丢失，专属集群巡检自动拉起新 TM 并从 checkpoint 恢复 | 等待恢复为 `RUNNING`；不要把它当终态失败，也不要手工杀 JobManager 来“重试” |
+| 凭据/排查 | 口令只出现在提交内存与 0600 临时 SQL，提交后删除；版本/API/审计/日志不含口令或 SQL 原文 | 若怀疑泄露按安全事件处理，不把口令贴入工单 |
+
+### 6.18.5 首期边界（不要外推）
+
+- **并行度固定 1**；不承诺长稳/吞吐/大规模与 exactly-once；停止=取消，不提供保存点/停止保存点；
+  JobManager 丢失恢复与保存点恢复不在首期。
+- 函数白名单为空；不支持聚合/窗口/LEFT/RIGHT/FULL/CROSS JOIN/第三张表/子查询/CTE/UNION/DISTINCT/
+  ORDER BY/LIMIT/`*`/UDF/表函数/注释/多语句/DML/DDL。
+- 不提供首期批式回填、核对、编排、切换双跑或自动 DDL；目标表由人工预建并独占。
+- 复合主键/多列键按 D4 集合一一映射支持（T06 真机覆盖）；`INT/BIGINT/DECIMAL(p,s)/VARCHAR(n)` 之外的
+  日期时间、浮点、布尔、TEXT/JSON、枚举等拒绝。
+- 生产默认 `dataark.flink-sql.enabled=false`；开启需另行审批并复核镜像/容量/备份。

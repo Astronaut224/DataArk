@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# R3-T05：Flink SQL 受限投影表达式 + WHERE + BIGINT 双表 INNER JOIN → Doris 的独立真机端到端验收
-#（含 WHERE 跨边界删行、维表更新、JOIN key 变化与 TM 丢失恢复）；默认仍运行 R3-T03/T04 直通列场景。
+# R3-T06：Flink SQL 首期发布前真机验收（复合主键/UNIQUE KEY、表达式/WHERE、治理负向）。
+# 默认仍运行 t03（R3-T03/T04 直通列），t05 运行表达式/WHERE/BIGINT，t06 运行复合键与治理矩阵。
 #
 # 复用已启动的 loop 栈（至少 MySQL / Doris FE / 一个平台容器；不需要共享 Flink 作业），
 # 另起隔离平台容器：独立 SQLite 卷、随机管理员与主密钥、显式 Flink SQL=true、
@@ -16,8 +16,10 @@
 #   export E2E_PLATFORM_JAR=backend/dataark-server/target/dataark-server-<version>.jar
 #   bash tests/e2e-flink-sql/run.sh                       # 默认 t03（R3-T03/T04 直通列）
 #   E2E_SCENARIO=t05 bash tests/e2e-flink-sql/run.sh     # R3-T05 表达式/WHERE/BIGINT
+#   E2E_SCENARIO=t06 bash tests/e2e-flink-sql/run.sh     # R3-T06 复合键 + 安全/治理
 #
-# 可选：E2E_SCENARIO(t03|t05) / E2E_API_PORT(18300) / E2E_FLINK_SQL_DB(t03_flink_sql|t05_flink_sql) /
+# 可选：E2E_SCENARIO(t03|t05|t06) / E2E_API_PORT(18300) /
+#       E2E_FLINK_SQL_DB(t03_flink_sql|t05_flink_sql|t06_flink_sql) /
 #       E2E_WAIT_SECONDS(420) / E2E_CHECKPOINT_INTERVAL(10s) /
 #       E2E_DEDICATED_SUPERVISOR_INTERVAL_SECONDS(3) /
 #       E2E_DEDICATED_SUPERVISOR_INITIAL_DELAY_SECONDS(3) /
@@ -53,7 +55,14 @@ case "$SCENARIO" in
     SINK="t05_order_wide"
     VERIFY_SCRIPT="verify-t05.py"
     ;;
-  *) fail "E2E_SCENARIO 只支持 t03 或 t05：$SCENARIO" ;;
+  t06)
+    DEFAULT_DB="t06_flink_sql"
+    ORDERS="t06_orders"
+    CUSTOMERS="t06_customers"
+    SINK="t06_order_wide"
+    VERIFY_SCRIPT="verify-t06.py"
+    ;;
+  *) fail "E2E_SCENARIO 只支持 t03、t05 或 t06：$SCENARIO" ;;
 esac
 DB="${E2E_FLINK_SQL_DB:-$DEFAULT_DB}"
 VERIFY_PY="$ROOT_DIR/tests/e2e-flink-sql/$VERIFY_SCRIPT"
@@ -138,7 +147,38 @@ USER_EXISTS="$(mysql_root -N -e "SELECT COUNT(*) FROM mysql.user WHERE user='$MY
 [[ "$USER_EXISTS" == "1" ]] || fail "MySQL 账号 $MYSQL_APP_USER@% 不存在（先用 loop-stack.sh up 初始化）"
 
 log "准备 MySQL 源库与快照数据（$SCENARIO：orders / customers）"
-if [[ "$SCENARIO" == "t05" ]]; then
+if [[ "$SCENARIO" == "t06" ]]; then
+  mysql_root <<SQL
+DROP DATABASE IF EXISTS $DB;
+CREATE DATABASE $DB;
+CREATE TABLE $DB.$CUSTOMERS (
+  tenant_id INT NOT NULL,
+  id INT NOT NULL,
+  name VARCHAR(64) NOT NULL,
+  tier VARCHAR(8) NULL,
+  PRIMARY KEY (tenant_id, id)
+);
+CREATE TABLE $DB.$ORDERS (
+  tenant_id INT NOT NULL,
+  id BIGINT NOT NULL,
+  customer_id INT NOT NULL,
+  amount DECIMAL(12,2) NOT NULL,
+  big_amount BIGINT NOT NULL,
+  status VARCHAR(16) NOT NULL,
+  note VARCHAR(32) NULL,
+  PRIMARY KEY (tenant_id, id)
+);
+INSERT INTO $DB.$CUSTOMERS (tenant_id, id, name, tier) VALUES
+  (1, 1, 'alice', 'gold'), (1, 2, 'bob', 'silver'),
+  (2, 1, 'alice-two', 'gold'), (2, 2, 'carol', 'gold');
+INSERT INTO $DB.$ORDERS (tenant_id, id, customer_id, amount, big_amount, status, note) VALUES
+  (1, 100, 1, 10.00, 1000, 'NEW', NULL),
+  (1, 101, 1, 20.00, 2000, 'PAID', 'urgent'),
+  (2, 100, 2, 30.00, 3000, 'NEW', NULL);
+GRANT ALL PRIVILEGES ON $DB.* TO '$MYSQL_APP_USER'@'%';
+FLUSH PRIVILEGES;
+SQL
+elif [[ "$SCENARIO" == "t05" ]]; then
   mysql_root <<SQL
 DROP DATABASE IF EXISTS $DB;
 CREATE DATABASE $DB;
@@ -189,11 +229,31 @@ SQL
 fi
 CUSTOMERS_COUNT="$(mysql_root -N -e "SELECT COUNT(*) FROM $DB.$CUSTOMERS;")"
 ORDERS_COUNT="$(mysql_root -N -e "SELECT COUNT(*) FROM $DB.$ORDERS;")"
-[[ "$CUSTOMERS_COUNT" == "3" && "$ORDERS_COUNT" == "3" ]] \
+if [[ "$SCENARIO" == "t06" ]]; then
+  EXPECTED_CUSTOMERS="4"
+else
+  EXPECTED_CUSTOMERS="3"
+fi
+[[ "$CUSTOMERS_COUNT" == "$EXPECTED_CUSTOMERS" && "$ORDERS_COUNT" == "3" ]] \
   || fail "MySQL 造数失败：customers=$CUSTOMERS_COUNT orders=$ORDERS_COUNT"
 
 log "准备 Doris 人工预建 UNIQUE KEY 目标表"
-if [[ "$SCENARIO" == "t05" ]]; then
+if [[ "$SCENARIO" == "t06" ]]; then
+  doris_root <<SQL
+DROP DATABASE IF EXISTS $DB;
+CREATE DATABASE $DB;
+CREATE TABLE $DB.$SINK (
+  tenant_id INT,
+  order_id BIGINT,
+  total_amount DECIMAL(14,2),
+  big_amount BIGINT,
+  customer_name VARCHAR(64),
+  status_label VARCHAR(16)
+) UNIQUE KEY(tenant_id, order_id) DISTRIBUTED BY HASH(tenant_id, order_id) BUCKETS 1
+  PROPERTIES('replication_num'='1','enable_unique_key_merge_on_write'='true');
+GRANT ALL ON internal.$DB.* TO '$DORIS_APP_USER'@'%';
+SQL
+elif [[ "$SCENARIO" == "t05" ]]; then
   doris_root <<SQL
 DROP DATABASE IF EXISTS $DB;
 CREATE DATABASE $DB;
@@ -300,7 +360,9 @@ PYTHONUTF8=1 PYTHONIOENCODING=utf-8 "$PY" "$VERIFY_PY" \
   --database="$DB" --orders-table="$ORDERS" --customers-table="$CUSTOMERS" --sink-table="$SINK" \
   --wait-seconds="${E2E_WAIT_SECONDS:-420}"
 
-if [[ "$SCENARIO" == "t05" ]]; then
+if [[ "$SCENARIO" == "t06" ]]; then
+  log "R3-T06 真机断言全部通过"
+elif [[ "$SCENARIO" == "t05" ]]; then
   log "R3-T05 真机断言全部通过"
 else
   log "R3-T03/T04 真机断言全部通过"

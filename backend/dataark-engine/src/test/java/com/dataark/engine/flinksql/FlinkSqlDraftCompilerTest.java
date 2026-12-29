@@ -93,6 +93,96 @@ class FlinkSqlDraftCompilerTest {
     }
 
     @Test
+    @DisplayName("复合主键/UNIQUE KEY：左表复合主键一一映射目标键，右表复合键参与 ON")
+    void compositeKeysPass() {
+        FlinkSqlSourceTable left = new FlinkSqlSourceTable("demo", "orders_ck", List.of(
+                new FlinkSqlColumnSpec("tenant_id", "int", false),
+                new FlinkSqlColumnSpec("id", "bigint", false),
+                new FlinkSqlColumnSpec("customer_tenant_id", "int", false),
+                new FlinkSqlColumnSpec("customer_id", "int", false),
+                new FlinkSqlColumnSpec("amount", "decimal(12,2)", false),
+                new FlinkSqlColumnSpec("status", "varchar(16)", true)),
+                List.of("tenant_id", "id"),
+                List.of(List.of("tenant_id", "id")), false);
+        FlinkSqlSourceTable right = new FlinkSqlSourceTable("demo", "customers_ck", List.of(
+                new FlinkSqlColumnSpec("tenant_id", "int", false),
+                new FlinkSqlColumnSpec("id", "int", false),
+                new FlinkSqlColumnSpec("name", "varchar(64)", false),
+                new FlinkSqlColumnSpec("tier", "varchar(8)", true)),
+                List.of("tenant_id", "id"),
+                List.of(List.of("tenant_id", "id")), false);
+        FlinkSqlTargetTable target = new FlinkSqlTargetTable("demo", "order_wide_ck", "UNIQUE",
+                List.of("tenant_id", "order_id"), List.of(
+                new FlinkSqlColumnSpec("tenant_id", "int", false),
+                new FlinkSqlColumnSpec("order_id", "bigint", false),
+                new FlinkSqlColumnSpec("total_amount", "decimal(14,2)", false),
+                new FlinkSqlColumnSpec("customer_name", "varchar(64)", false),
+                new FlinkSqlColumnSpec("status_label", "varchar(16)", true)), false);
+        String sql = """
+                SELECT o.tenant_id AS tenant_id, o.id AS order_id,
+                       CAST(o.amount * 2 AS DECIMAL(14,2)) AS total_amount,
+                       CAST(CASE WHEN c.tier = 'gold' THEN c.name ELSE 'standard' END AS VARCHAR(64))
+                           AS customer_name,
+                       CAST(CASE WHEN o.status = 'PAID' THEN 'PAID' ELSE 'OTHER' END AS VARCHAR(16))
+                           AS status_label
+                FROM orders_ck o
+                INNER JOIN customers_ck c
+                  ON o.tenant_id = c.tenant_id AND o.customer_id = c.id
+                WHERE o.status <> 'VOID'
+                """;
+        FlinkSqlValidationResult result = new FlinkSqlDraftCompiler(passed(null))
+                .validate(input(sql, left, right, target));
+
+        assertThat(result.status())
+                .as("problems=%s", result.problems())
+                .isEqualTo(FlinkSqlStatus.PASSED);
+        assertThat(result.query().joinConditions()).hasSize(2);
+        assertThat(result.query().projections()).extracting(FlinkSqlQuery.Projection::targetColumn)
+                .containsExactly("tenant_id", "order_id", "total_amount", "customer_name",
+                        "status_label");
+        assertThat(result.previewSql())
+                .contains("PRIMARY KEY (`tenant_id`, `order_id`) NOT ENFORCED")
+                .contains("PRIMARY KEY (`tenant_id`, `id`) NOT ENFORCED")
+                .contains("`o`.`tenant_id` = `c`.`tenant_id`")
+                .contains("`o`.`customer_id` = `c`.`id`")
+                .contains("WHERE");
+    }
+
+    @Test
+    @DisplayName("复合目标键必须恰好覆盖左表主键集合，不能用非主键列凑数")
+    void compositeTargetKeyMustMatchWholeLeftPrimaryKey() {
+        FlinkSqlSourceTable compositeLeft = new FlinkSqlSourceTable("demo", "orders_ck", List.of(
+                new FlinkSqlColumnSpec("tenant_id", "int", false),
+                new FlinkSqlColumnSpec("id", "bigint", false),
+                new FlinkSqlColumnSpec("customer_id", "int", false)),
+                List.of("tenant_id", "id"),
+                List.of(List.of("tenant_id", "id")), false);
+        FlinkSqlSourceTable right = new FlinkSqlSourceTable("demo", "customers_ck", List.of(
+                new FlinkSqlColumnSpec("tenant_id", "int", false),
+                new FlinkSqlColumnSpec("id", "int", false),
+                new FlinkSqlColumnSpec("name", "varchar(64)", false)),
+                List.of("tenant_id", "id"),
+                List.of(List.of("tenant_id", "id")), false);
+        FlinkSqlTargetTable wrongTarget = new FlinkSqlTargetTable("demo", "wrong_key", "UNIQUE",
+                List.of("tenant_id", "customer_id"), List.of(
+                new FlinkSqlColumnSpec("tenant_id", "int", false),
+                new FlinkSqlColumnSpec("customer_id", "int", false),
+                new FlinkSqlColumnSpec("customer_name", "varchar(64)", false)), false);
+        String sql = """
+                SELECT o.tenant_id AS tenant_id, o.customer_id AS customer_id,
+                       c.name AS customer_name
+                FROM orders_ck o
+                INNER JOIN customers_ck c
+                  ON o.tenant_id = c.tenant_id AND o.customer_id = c.id
+                """;
+        FlinkSqlValidationResult result = new FlinkSqlDraftCompiler(passed(null))
+                .validate(input(sql, compositeLeft, right, wrongTarget));
+        assertThat(result.status()).isEqualTo(FlinkSqlStatus.FAILED);
+        assertThat(result.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.TARGET_KEY_NOT_FROM_LEFT_PK);
+    }
+
+    @Test
     @DisplayName("裸 JOIN 等价 INNER JOIN；反引号、大小写与空白不影响结果")
     void bareJoinAndBackticksAreEquivalent() {
         String sql = """

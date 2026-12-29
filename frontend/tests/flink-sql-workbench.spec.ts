@@ -233,6 +233,9 @@ describe('FlinkSqlWorkbench', () => {
     expect(wrapper.find('[data-test="flink-sql-expression-scope"]').text()).toContain(
       '表达式与 WHERE 已开放',
     )
+    expect(wrapper.find('[data-test="flink-sql-hint"]').text()).toContain(
+      '受控 SELECT 支持直通列/列别名、受限投影表达式与可选 WHERE',
+    )
 
     await fillForm(wrapper)
     expect(wrapper.findComponent(SqlEditor).exists()).toBe(true)

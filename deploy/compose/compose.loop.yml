@@ -209,6 +209,9 @@ services:
       # 生产发布门禁要求该开关保持 false（见 docs/ETL-HANDOFF.md）。
       DATAARK_ETL_ENABLED: ${DATAARK_ETL_ENABLED:-false}
       DATAARK_ETL_L4_MODE: ${DATAARK_ETL_L4_MODE:-required}
+      # 路线 3 Flink SQL 流式任务：默认关闭。本地 UI/E2E 需显式开启 Flink SQL 与专属集群：
+      #   DATAARK_LOOP_FLINK_SQL_ENABLED=true DATAARK_LOOP_DEDICATED_ENABLED=true
+      DATAARK_FLINK_SQL_ENABLED: ${DATAARK_LOOP_FLINK_SQL_ENABLED:-false}
     volumes:
       - ${DATAARK_LOOP_STATE}/data:/data
       # 不能只读：flink-cdc.sh 启动时要写 $FLINK_CDC_HOME/log（log4j 会直接失败，

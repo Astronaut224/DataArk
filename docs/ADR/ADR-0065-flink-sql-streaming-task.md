@@ -1,6 +1,6 @@
 # ADR-0065：路线 3（原 P6）——独立的 Flink SQL 流式任务通道立项
 
-- 状态：已采纳（2026-12-29；首期双表 INNER JOIN PoC 已完成，首期正式规格已定稿；R3-T01 校验工作台（#12）、R3-T02 可保存任务/不可变版本（#13）、R3-T03 最小运行闭环（#14）、R3-T04 运行可靠性与治理（#15）与 R3-T05 表达式与 WHERE（#16）已完成，R3-T06 生产门禁与全量验收待开发）
+- 状态：已采纳（2026-12-29；首期双表 INNER JOIN PoC 已完成，首期正式规格已定稿；R3-T01 校验工作台（#12）、R3-T02 可保存任务/不可变版本（#13）、R3-T03 最小运行闭环（#14）、R3-T04 运行可靠性与治理（#15）、R3-T05 表达式与 WHERE（#16）与 R3-T06 生产门禁与全量验收（#17）均已完成；父规格 #11 保持 open，生产开关默认 false，未执行生产发布）
 - 日期：2026-12-29
 - 相关：[ADR-0061 受限 ETL 表达式](ADR-0061-etl-constrained-expressions.md)、
   [ADR-0062 S1 每作业专属集群](ADR-0062-s1-per-job-jm.md)、
@@ -180,7 +180,7 @@ SQL 是平台生成形态的 Flink DDL：两个 `mysql-cdc` 源表 + `doris` sin
 
 ## 平台实现进展（2026-12-29）
 
-- R3-T01（#12）、R3-T02（#13）、R3-T03（#14）、R3-T04（#15）与 R3-T05（#16）已落地：独立任务/不可变版本、
+- R3-T01（#12）、R3-T02（#13）、R3-T03（#14）、R3-T04（#15）、R3-T05（#16）与 R3-T06（#17）已落地：独立任务/不可变版本、
   运行记录/专属集群提交/停止回收、CLI SQL Client 运行器、凭据边界、前端校验/任务/运行界面、TM 看护与
   checkpoint 自动恢复、受限投影表达式/WHERE/BIGINT 与快照展示。
 - R3-T03 真机 E2E（[证据](../evidence/T03-flink-sql-e2e-2026-12-29.md)，101 PASS / 0 FAIL）补充验证：
@@ -191,8 +191,14 @@ SQL 是平台生成形态的 Flink DDL：两个 `mysql-cdc` 源表 + `doris` sin
   恢复追平；重复启动 409、停止幂等与审计脱敏。
 - R3-T05 真机 E2E（[证据](../evidence/T05-flink-sql-expressions-2026-12-29.md)，114 PASS / 0 FAIL）补充验证：
   CAST/CASE/算术结果、BIGINT 写入、WHERE 对 INSERT 的过滤与 UPDATE 后目标行删除、维表更新/删除、JOIN key
-  变化，以及 TM 丢失后的 checkpoint 恢复与继续追平。仍在后续票验证：函数白名单开放（当前为空）、复合键、
-  并行度>1、长稳/吞吐、JobManager 丢失恢复、保存点恢复（首期不做）与 R3-T06 全量生产门禁。
+  变化，以及 TM 丢失后的 checkpoint 恢复与继续追平。
+- R3-T06 真机 E2E（[证据](../evidence/T06-flink-sql-acceptance-2026-12-29.md)，127 PASS / 0 FAIL）补充验证：
+  复合主键 `(tenant_id,id)` / 复合 JOIN ON / 复合 Doris `UNIQUE KEY(tenant_id,order_id)`、跨租户同 `order_id`
+  并存、复合键维表更新/删除、JOIN 键变化、TM 丢失后 checkpoint 恢复与追平、目标表独占 409、无自动 DDL、
+  结构漂移（`FAILED + F180` / 启动 409 且不新增运行）、重复启动 409、凭据/审计/临时文件边界与停止回收。
+  同一最终 jar 上 T03/T04/T05/T06 四次隔离真机运行均 `EXIT=0`；批次 S 真机回归 97 PASS / 0 FAIL。
+  真实浏览器 1280×900 浅色/深色自检通过。仍在后续范围/未验证：函数白名单开放（当前为空）、并行度>1、
+  长稳/吞吐、exactly-once、JobManager 丢失恢复、保存点恢复（首期不做）、生产发布/真实生产 compose 部署。
 
 ## 不在本期范围（明确不承诺）
 

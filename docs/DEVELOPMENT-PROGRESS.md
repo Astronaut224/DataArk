@@ -4372,3 +4372,63 @@ T04 的真机 E2E 不替代这些后续验收。
 **仍未实现/未验证**：函数白名单开放（当前为空）、复合/多列键、并行度 > 1、长稳/吞吐、exactly-once 承诺、
 JobManager 丢失恢复与保存点恢复（首期不做）；R3-T06 生产门禁与既有全量链路回归。
 T05 的真机 E2E 不替代这些后续验收。
+
+---
+
+## 2026-12-29（路线 3 子票：R3-T06 生产门禁与全量验收）
+
+完成 **R3-T06（[#17](https://github.com/Astronaut224/DataArk/issues/17)）**：不新增 SQL 能力、不改变
+生产默认开关，补齐复合主键/唯一键的自动化与真机覆盖，完成首期发布前治理负向验收、全量自动化门禁、
+批次 S 真机回归与真实浏览器 1280/深色自检；父规格 [#11](https://github.com/Astronaut224/DataArk/issues/11)
+保持 open。
+
+- **复合键单测**：`FlinkSqlDraftCompilerTest` 新增 `compositeKeysPass`（复合左/右主键、复合 JOIN ON、
+  复合目标键、目标列顺序与 `PRIMARY KEY (...)` 渲染）和 `compositeTargetKeyMustMatchWholeLeftPrimaryKey`
+  （目标键集合不等于左主键集合返回 `F134`）；引擎测试数由 206 增至 **208**。
+- **T06 真机 E2E**：`tests/e2e-flink-sql/run.sh` 新增 `E2E_SCENARIO=t06`（隔离库 `t06_flink_sql`、复合主键
+  `(tenant_id,id)` 的 `t06_orders`/`t06_customers`、复合 `UNIQUE KEY(tenant_id,order_id)` 的
+  `t06_order_wide`）；新增 `verify-t06.py` 验证复合 JOIN ON 与跨租户同 `order_id` 并存/隔离、快照/增量、
+  CAST/CASE/算术/BIGINT、WHERE 跨边界删除、复合键维表更新/删除、JOIN 键变化、目标表独占 409、无自动 DDL
+  （缺失目标表不创建）、结构漂移（保存版本复验 `FAILED + F180`，启动 409 `FLINK_SQL_STRUCTURE_CHANGED`
+  且不新增运行）、活跃运行重复启动 409、TM 丢失后 checkpoint 自动恢复与继续追平、凭据/审计/SQL 临时目录
+  边界、停止幂等与专属集群回收。最终一次完整执行 `EXIT=0`，**127 PASS / 0 FAIL**（146 行，SHA-256
+  `CC08C289377A6B88826EBE57DC88EAA6C66501696EBC5585E21EDF5DB6214FC8`）；证据见
+  [T06 真机验收](evidence/T06-flink-sql-acceptance-2026-12-29.md)。
+- **发布前门禁**：同一最终 jar（SHA-256 `5F8E6624…AC155DC`）上 T03/T04/T05/T06 四次隔离运行均
+  `EXIT=0`（101/116/114/127 PASS，0 FAIL，非单次进程全部重跑）；批次 S `tests/e2e-sql/run.sh` 在当前 jar
+  上重跑 `EXIT=0`，**97 PASS / 0 FAIL**（118 行，SHA-256
+  `F0186F6117E1751097F9826968A7A57429CEF0726724D708F7B64A359483E996`），原始输出
+  [t06-regression-e2e-sql-2026-12-29.txt](evidence/t06-regression-e2e-sql-2026-12-29.txt)。
+- **真实浏览器 1280/深色**：本地后端（端口 18090，临时 SQLite、独立管理员、临时 MySQL/Doris 数据源、
+  `DATAARK_FLINK_SQL_ENABLED=true`）+ Vite 5174 代理；ego-browser 真实登录后进入“同步任务 → Flink SQL
+  流式 → 新建任务”。视口 1280×900 下浅/深色均无横向溢出（document/body `scrollWidth == clientWidth ==
+  1280`），弹窗 1120×792 不超视口且 `scrollHeight = clientHeight = 790`，深色主色 `#f0a04b`、弹窗背景
+  `rgb(26,29,34)`；截图见 [浅色](evidence/T06-browser-light-2026-12-29.png)、
+  [深色](evidence/T06-browser-dark-2026-12-29.png)。**发现并修复**真实浏览器才暴露的遗留文案：工作台
+  仍写“不支持表达式”，已改为由服务端能力驱动的 computed 提示（`data-test="flink-sql-hint"`）并新增
+  组件测试。该自检只验证 UI/布局/能力展示，使用临时数据源，不是真实 L4/提交。
+- **配置与文档**：`.env.example`、`compose.images.yml`、`compose.dev.yml`、`compose.loop.yml` 透传
+  Flink SQL/专属集群开关与容量参数，默认均 `false`（loop 用 `DATAARK_LOOP_FLINK_SQL_ENABLED`）；三份
+  compose 已做 `config --quiet` 渲染验证（loop 需 `DATAARK_LOOP_STATE` 与 `.loop/secrets.env`）。新增
+  [evidence/README](evidence/README.md) 台账；更新 `RUNBOOK.md` §6.18、`ARCHITECTURE.md` §4.6、
+  `README.md`、`tests/README.md`、`tests/e2e-flink-sql/README.md`、本规格/ADR-0065/ETL-NEXT-PLAN 状态。
+  生产默认开关未改变。
+
+**验证证据（2026-12-29，均本机真实执行）**：
+
+- 后端全量 `mvn test`（JDK 21）：`dataark-engine` **208** 个测试（0 failures/errors，**3 skipped**）、
+  `dataark-migrator` **35** 个、`dataark-server` **872** 个；全模块 `BUILD SUCCESS`。含 OpenAPI 契约、
+  迁移指纹（39 个脚本 / V039，本票无新迁移）、Flink SQL 功能关闭 403（`FlinkSqlDisabledApiTest` 3 个）、
+  专属集群禁用/容量/冲突 fake 测试（`FlinkSqlRunApiTest` 15 个）与全部既有后端测试。
+- 前端：`pnpm run typecheck`、`pnpm test`（**38 个测试文件 / 351 个测试**，含新增 hint 断言）、
+  `pnpm run build` 均通过；`tests/ci/check-ui-guardrails.sh` 通过、
+  `tests/ci/check-spring-constructors.sh` 通过（123 个 Spring 组件 / 386 个源文件）。
+- 真机：T06 `EXIT=0` **127 PASS / 0 FAIL**；同 jar T03/T04/T05 回归口径 101/116/114 PASS；批次 S 真机
+  重跑 **97 PASS / 0 FAIL**；浏览器 1280/深色自检通过，详见
+  [T06 真机验收](evidence/T06-flink-sql-acceptance-2026-12-29.md) 与 [证据台账](evidence/README.md)。
+
+**仍未验证/边界**：函数白名单开放（当前为空）、并行度 > 1、长稳/吞吐/规模、exactly-once 承诺、
+JobManager 丢失恢复、保存点/停止保存点（首期不做）、生产发布/审批/rollout、真实生产 compose 镜像中的
+Flink SQL 运行（本轮仅配置渲染验证）；T06 为单并行度、单 TM、合成数据，TM 进程丢失恢复不等于 JM 丢失
+恢复。本轮未重复运行 `tests/e2e`、`tests/e2e-cdc`、`tests/etl-p3-*` 等全部旧真机套件，旧套件以全量后端
+集成测试与既存证据为回归口径；不得把本票证据写成这些场景已通过。

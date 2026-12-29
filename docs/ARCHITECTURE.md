@@ -164,6 +164,49 @@ POST /api/v1/runs/{runId}/cancel  → PATCH /jobs/{id}?mode=cancel → STOPPING
 
 约束：同一任务最多一个活跃 run（服务检查 + 部分唯一索引）；密码不落库、不进日志。详见 ADR-0009。
 
+## 4.6 路线 3 Flink SQL 流式任务链路（已实现，独立于 S 与 CDC）
+
+独立任务类型：**同一个 MySQL 数据源的两张表 INNER JOIN → 人工预建的 Doris UNIQUE KEY 表**。
+首期规格见 [ETL-FLINK-SQL-STREAMING-SPEC](ETL-FLINK-SQL-STREAMING-SPEC.md)，决策见
+[ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md)；该通道不复用批次 S 的 SQL/表达式解析与渲染器，
+也不复用现有 CDC pipeline/YAML 提交路径。
+
+```text
+GET  /api/v1/flink-sql/capabilities
+  → FlinkSqlCapabilities（类型/函数/运算符/投影/禁止项/限制/引擎版本的唯一服务端真源）
+
+POST /api/v1/flink-sql/validate
+  → 只读元数据：MySQL 左表/右表 + Doris 目标表（TableSchema）
+  → FlinkSqlDraftCompiler：受限解析 → 静态校验（表达式类型/WHERE/JOIN 键/目标键/覆盖/类型）
+  → 规范化 FlinkSqlQuery（投影表达式 AST + 可选 WHERE）→ 脱敏 SQL 预览
+  → FlinkSqlL4Validator：锁定版本 Flink 1.20.1 + CDC 3.7.0-1.20 连接器离线编译（不提交/不连库）
+
+POST /api/v1/flink-sql/tasks（或 PUT 追加版本）
+  → 服务端重验 PASSED → flink_sql_task + 不可变 flink_sql_task_version（queryModel/preview，无凭据）
+
+POST /api/v1/flink-sql/tasks/{id}/runs
+  → 启动前复核：活跃运行/开关/元数据/指纹/L4/目标表独占/server-id/专属集群容量
+  → 申请每运行专属 Flink 集群 → 运行期解密凭据并渲染执行 SQL（0600 临时文件）
+  → sql-client.sh embedded -f 提交 → flink_sql_run(RUNNING)；失败落 FAILED 并释放集群/清理文件
+POST /api/v1/flink-sql/runs/{id}/stop → 专属集群 REST cancel → 终态收敛 → 专属集群 DESTROYED
+```
+
+边界与责任：
+
+- `dataark-engine/.../flinksql`（`FlinkSqlParser`/`FlinkSqlExpression`/`FlinkSqlExpressionAnalyzer`/
+  `FlinkSqlDraftCompiler`/`FlinkSqlRenderer`/`FlinkSqlL4Validator`）是独立的受限 Flink SQL 引擎门面：
+  只依赖 JDK 与 Flink 类路径，不依赖 Spring；查询模型是执行 SQL 的真源，用户原文只用于展示/审计。
+- `dataark-server/.../task/flinksql` 负责 API、不可变版本/结构指纹、目标表独占、server-id、运行生命周期、
+  专属集群申请/巡检/回收、审计与脱敏；使用独立表 `flink_sql_task` / `flink_sql_task_version` /
+  `flink_sql_run`，不改 `sync_task*` 与既有 CDC/ETL 任务模型。
+- 凭据只在提交路径解密并渲染到 0600 临时 SQL，提交后删除；版本/API/运行/审计/日志只保留脱敏内容。
+- 安全默认：功能开关默认 `false`（关闭时入口隐藏、API 403）；Flink SQL 只走每运行专属集群，不排队、
+  不降级共享集群；目标表必须人工预建且独占，平台不执行物理 DDL；函数白名单初始为空；不支持的类型与
+  表达式在静态校验/L4 拒绝。
+- 前端 `FlinkSqlWorkbench` / `FlinkSqlSnapshotView` / `FlinkSqlTasksPanel` 及运行/版本弹窗复用现有
+  `SqlEditor` 与设计 token，不新增顶部导航；功能关闭时任务类型页签不渲染。
+- R3-T06 为首期发布前验收，不新增 SQL 能力；能力清单阶段仍为 `R3-T05`。
+
 ## 5. 部署拓扑
 
 提供两种本地形态：
@@ -226,6 +269,7 @@ GET /api/v1/datasources/{id}/schema?table=xxx
 | Kettle 解析与迁移报告 | `dataark-migrator` + `com.dataark.server.migration` | T009 |
 | 编排（暂停实时 → 补数 → 恢复） | `com.dataark.server.orchestration` | B18 |
 | 统一错误码、鉴权与审计 | `com.dataark.server.common` / `auth` | B11/B12/B41/B42 |
+| Flink SQL 流式任务（独立解析/渲染/L4/专属集群运行） | `dataark-engine/.../flinksql` + `com.dataark.server.task.flinksql` | R3-T01–R3-T06 |
 
 补充：核对的**分片执行**在 `reconcile/ReconcileService`（片是结果单元，作业数字由片汇总，
 可断点续跑，ADR-0023）；审计的**写入**在 `common/audit/AuditLogRepository`，操作者由 `ActorContext` 提供

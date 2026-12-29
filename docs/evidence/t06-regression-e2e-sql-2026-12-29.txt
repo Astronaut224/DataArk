@@ -1,0 +1,118 @@
+
+[1;36m[e2e-sql] 检查 loop MySQL 应用账号[0m
+
+[1;36m[e2e-sql] 准备 MySQL 源库与 SQL 模式测试数据[0m
+
+[1;36m[e2e-sql] 准备 Doris 目标表（列顺序与 SQL SELECT 交错顺序一致）[0m
+
+[1;36m[e2e-sql] 启动隔离平台实例（新 jar、独立 SQLite 卷、ETL=true、L4=required）[0m
+
+[1;36m[e2e-sql] 平台就绪（7s）[0m
+
+[1;36m[e2e-sql] 执行 SQL 模式真机断言[0m
+== T09 受限 SQL 表输入：t09_sql.t09_orders → t09_sql.t09_orders_out ==
+   SQL: SELECT id, ROUND(amount / 2, 2) AS c_half, qty, UPPER(name) AS name_upper, status, amount FROM t09_sql.t09_orders WHERE qty > 0
+  PASS 登录隔离平台
+  PASS ETL 能力与 SQL 模式已开启（服务端硬闸门）
+  PASS 建 MySQL 数据源
+  PASS 建 Doris 数据源
+  PASS MySQL 探测
+  PASS Doris 探测
+  PASS SQL 模式校验返回 200
+  PASS SQL 静态校验 + 真实 L4 通过
+  PASS L4 可用且编译通过（未提交 Flink 作业）
+  PASS SQL 输出列 6 个且保留 SELECT 交错顺序
+  PASS 样本试算真实执行并返回行
+  PASS 创建 SQL 模式任务（201）
+  PASS 任务快照保留 SQL 原文
+  PASS 任务快照输入模式=SQL
+  PASS 服务端派生映射列 id/qty/status/amount
+  PASS 服务端派生计算列 c_half/name_upper
+  PASS 服务端派生过滤 AST
+  PASS YAML 指向目标表且含 projection/filter/表达式
+  PASS 提交真实 Flink CDC 作业
+  PASS CDC 作业 RUNNING
+  PASS 快照写入 8 行（qty>0，qty=0 的 9/10 被过滤）
+  PASS 快照目标 id 集合=1..8
+  PASS 目标 id=1 的 id
+  PASS 目标 id=1 计算列 c_half=5.00
+  PASS 目标 id=1 qty=2
+  PASS 目标 id=1 UPPER(name)=ITEM-1
+  PASS 目标 id=1 status=PAID
+  PASS 目标 id=1 amount=10.00
+  PASS 目标 id=8 的 id
+  PASS 目标 id=8 计算列 c_half=40.00
+  PASS 目标 id=8 qty=2
+  PASS 目标 id=8 UPPER(name)=ITEM-8
+  PASS 目标 id=8 status=SHIPPED
+  PASS 目标 id=8 amount=80.00
+  PASS 增量 INSERT 到达目标（id=11）
+  PASS 目标 id=11 的 id
+  PASS 目标 id=11 计算列 c_half=55.00
+  PASS 目标 id=11 qty=3
+  PASS 目标 id=11 UPPER(name)=INC
+  PASS 目标 id=11 status=PAID
+  PASS 目标 id=11 amount=110.00
+  PASS 增量 UPDATE 重算计算列（id=1 c_half=100.00）
+  PASS 目标 id=1 的 id
+  PASS 目标 id=1 计算列 c_half=100.00
+  PASS 目标 id=1 qty=4
+  PASS 目标 id=1 UPPER(name)=UPDATED-1
+  PASS 目标 id=1 status=PAID
+  PASS 目标 id=1 amount=200.00
+  PASS 过滤跨越出：id=2 从目标删除
+  PASS 过滤跨越回：id=2 重新进入目标
+  PASS 目标 id=2 的 id
+  PASS 目标 id=2 计算列 c_half=25.00
+  PASS 目标 id=2 qty=5
+  PASS 目标 id=2 UPPER(name)=ITEM-2
+  PASS 目标 id=2 status=SHIPPED
+  PASS 目标 id=2 amount=50.00
+  PASS 增量同步越过过滤插入继续推进（id=4 已更新）
+  PASS 过滤插入 id=12 未进入目标
+  PASS 目标 id=4 的 id
+  PASS 目标 id=4 计算列 c_half=20.00
+  PASS 目标 id=4 qty=2
+  PASS 目标 id=4 UPPER(name)=AFTER-FILTER-INSERT
+  PASS 目标 id=4 status=SHIPPED
+  PASS 目标 id=4 amount=40.00
+  PASS 增量 DELETE 传播到目标（id=3 消失）
+  PASS CDC 后目标 id 集合=1,2,4,5,6,7,8,11
+  PASS 停止 CDC 作业（drain/保存点）
+  PASS CDC 作业已停止
+  PASS 补数前人为破坏 id=1 计算列
+  PASS 创建补数任务（201）
+  PASS 启动补数
+  PASS 补数成功
+  PASS 补数写入 8 行（WHERE qty>0 且已删 id=3 不在 SELECT）
+  PASS 补数每片 rowsRead == rowsLoaded
+  PASS 补数后 id=1 计算列已恢复
+  PASS 补数后目标 id 集合与过滤/删除一致
+  PASS 补数未复活 id=3
+  PASS 补数未复活 id=9
+  PASS 补数未复活 id=10
+  PASS 补数未复活 id=12
+  PASS 目标 id=2 的 id
+  PASS 目标 id=2 计算列 c_half=25.00
+  PASS 目标 id=2 qty=5
+  PASS 目标 id=2 UPPER(name)=ITEM-2
+  PASS 目标 id=2 status=SHIPPED
+  PASS 目标 id=2 amount=50.00
+  PASS 目标 id=11 的 id
+  PASS 目标 id=11 计算列 c_half=55.00
+  PASS 目标 id=11 qty=3
+  PASS 目标 id=11 UPPER(name)=INC
+  PASS 目标 id=11 status=PAID
+  PASS 目标 id=11 amount=110.00
+  PASS 创建核对任务（201）
+  PASS 启动核对
+  PASS 核对状态 SUCCEEDED
+  PASS 核对两侧各 8 行
+  PASS 核对四类差异与截断
+
+== 汇总 ==
+T09 全部断言通过
+
+[1;36m[e2e-sql] T09 全部断言通过[0m
+
+[1;36m[e2e-sql] 清理[0m

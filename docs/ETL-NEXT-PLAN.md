@@ -1,7 +1,7 @@
 # 载数方舟 ETL 后续开发计划（V1.2 起）
 
 - 日期：2026-12-29
-- 状态：**执行中（批次 S 已完成 T01–T09；路线 3 首期正式规格已定稿，R3-T01 校验工作台、R3-T02 任务/不可变版本、R3-T03 最小运行闭环、R3-T04 运行可靠性与治理与 R3-T05 表达式与 WHERE 已完成，R3-T06 待开发）**；每批开工前需确认排期与预算，`dataark.etl.enabled` 生产仍为 `false`
+- 状态：**执行中（批次 S 已完成 T01–T09；路线 3 首期正式规格已定稿，R3-T01 校验工作台、R3-T02 任务/不可变版本、R3-T03 最小运行闭环、R3-T04 运行可靠性与治理、R3-T05 表达式与 WHERE 与 R3-T06 生产门禁与全量验收已完成；父规格 #11 保持 open，生产开关仍默认关闭）**；每批开工前需确认排期与预算，`dataark.etl.enabled` 生产仍为 `false`
 - 依据：[ETL-PLAN](ETL-PLAN.md)（P0–P5 已验收）、[ETL-V1.1-FINAL-ACCEPTANCE](ETL-V1.1-FINAL-ACCEPTANCE.md)、
   [ETL-RELEASE-READINESS](ETL-RELEASE-READINESS.md)、[ETL-FUNCTION-WHITELIST](ETL-FUNCTION-WHITELIST.md)、
   [ADR-0061](ADR/ADR-0061-etl-constrained-expressions.md)（受限表达式）、
@@ -80,10 +80,10 @@ V1.1 的 ETL 是**受限表达式引擎**，不是"SQL 转换"：目前只开放
 | **B 表达式进阶** | 字符串进阶 + IN/BETWEEN + 过滤引用计算列 | 10–14 | A | 同上；F2/F6 用例重测 |
 | **C 时间类型与函数** | DATE/DATETIME/TIMESTAMP 入类型系统 + 日期函数 | 12–18 | A、B 的矩阵框架 | 先出时区/格式串 ADR，再按子集开放 |
 | **D 类型扩展** | 更多数值/字符/布尔类型 | 4–6 | C（复用类型框架） | 双侧溢出/比较矩阵 |
-| **E 多表与高级能力** | JOIN/维表、SQL 任务、聚合/窗口、UDF、软删除重建；其中**路线 3（原 P6，Flink SQL 流式任务）已独立立项（[ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md)）并已有首期正式规格（[ETL-FLINK-SQL-STREAMING-SPEC](ETL-FLINK-SQL-STREAMING-SPEC.md)）** | 评估后再立项（路线 3：ADR + PoC 4–6 人日已完成；**首期正式规格已定稿**） | 独立 ADR + 授权 | 每项单独评估，不打包承诺；路线 3 的 ADR-0065 + 最小真实 PoC（双表 INNER JOIN）**已验证**（2026-12-29）；**首期规格已定稿，R3-T01/T02/T03/T04/T05 已完成，R3-T06 待开发** |
+| **E 多表与高级能力** | JOIN/维表、SQL 任务、聚合/窗口、UDF、软删除重建；其中**路线 3（原 P6，Flink SQL 流式任务）已独立立项（[ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md)）并已有首期正式规格（[ETL-FLINK-SQL-STREAMING-SPEC](ETL-FLINK-SQL-STREAMING-SPEC.md)）** | 评估后再立项（路线 3：ADR + PoC 4–6 人日已完成；**首期正式规格已定稿**） | 独立 ADR + 授权 | 每项单独评估，不打包承诺；路线 3 的 ADR-0065 + 最小真实 PoC（双表 INNER JOIN）**已验证**（2026-12-29）；**首期规格已定稿，R3-T01–T06 均已完成并有测试/真机证据**（父规格 #11 保持 open，生产开关默认 false） |
 | **F 产品化与运维** | 自动建表（受控）、模板、坏值可见性、修复自动化、权限 | 8–12 | R | 有审批/回滚设计 |
 
-> **新增候选批次 S（受限 SQL 表输入）**：给现有单表 ETL 增加受限 SQL 文本输入前端（单表 SELECT 的投影/别名/表达式 + WHERE），编译成现有 AST 后仍走 Flink CDC pipeline、MySQL 补数与核对；不新增执行通道，不支持 JOIN/聚合/多表/子查询/变量/定时。正式规格见 [ETL-SQL-TABLE-INPUT-SPEC](ETL-SQL-TABLE-INPUT-SPEC.md)；先 ADR-0064 + 离线 PoC，开发排在 R 之后，本表其余顺序不变。JOIN/聚合/多表不在 S，归 E 批单独立项；**路线 3（原 P6，Flink SQL 流式任务）已按 [ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md) 独立立项（最小 PoC 已验证；首期正式规格见 [ETL-FLINK-SQL-STREAMING-SPEC](ETL-FLINK-SQL-STREAMING-SPEC.md)，R3-T01/T02/T03/T04/T05 已完成，R3-T06 待后续票），S 的验收不夹带 JOIN/聚合/多表/窗口/子查询**。近期多表需求仍可用“源端先加工成物化宽表/汇总表再单表同步”顶上。
+> **新增候选批次 S（受限 SQL 表输入）**：给现有单表 ETL 增加受限 SQL 文本输入前端（单表 SELECT 的投影/别名/表达式 + WHERE），编译成现有 AST 后仍走 Flink CDC pipeline、MySQL 补数与核对；不新增执行通道，不支持 JOIN/聚合/多表/子查询/变量/定时。正式规格见 [ETL-SQL-TABLE-INPUT-SPEC](ETL-SQL-TABLE-INPUT-SPEC.md)；先 ADR-0064 + 离线 PoC，开发排在 R 之后，本表其余顺序不变。JOIN/聚合/多表不在 S，归 E 批单独立项；**路线 3（原 P6，Flink SQL 流式任务）已按 [ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md) 独立立项（最小 PoC 已验证；首期正式规格见 [ETL-FLINK-SQL-STREAMING-SPEC](ETL-FLINK-SQL-STREAMING-SPEC.md)，R3-T01–T06 均已完成并有测试/真机证据），S 的验收不夹带 JOIN/聚合/多表/窗口/子查询**。近期多表需求仍可用“源端先加工成物化宽表/汇总表再单表同步”顶上。
 
 > **2026-12-29 实施状态**：按规格与 issue #2–#10 的依赖顺序启动批次 S。`ADR-0064`、离线 PoC（真实
 > Flink CDC 3.7 L4 编译通过）已完成；SQL 模式最小闭环/表达式/WHERE/样本试算全输出预览与既有治理
@@ -153,10 +153,11 @@ V1.1 的 ETL 是**受限表达式引擎**，不是"SQL 转换"：目前只开放
   [#12–#17](https://github.com/Astronaut224/DataArk/issues/12)。
   首期建成的是独立执行通道（新任务类型/表/API/运行器/版本模型），不与 S 共用解析器；平台生成 Flink 逻辑 DDL、
   用户受控 SELECT；物理 Doris 表人工预建（不自动建表/改列/TRUNCATE）；只在专属集群运行；
-聚合/窗口与批式回填/核对不在首期，后续切片另定。**R3-T01 校验工作台已完成（[#12](https://github.com/Astronaut224/DataArk/issues/12)）；R3-T02 可保存任务/不可变版本已完成（[#13](https://github.com/Astronaut224/DataArk/issues/13)）；R3-T03 最小运行闭环已完成（[#14](https://github.com/Astronaut224/DataArk/issues/14)）；R3-T04 运行可靠性与治理已完成（[#15](https://github.com/Astronaut224/DataArk/issues/15)）；R3-T05 表达式与 WHERE 已完成（[#16](https://github.com/Astronaut224/DataArk/issues/16)）；R3-T06（#17）仍待开发**。
+聚合/窗口与批式回填/核对不在首期，后续切片另定。**R3-T01 校验工作台已完成（[#12](https://github.com/Astronaut224/DataArk/issues/12)）；R3-T02 可保存任务/不可变版本已完成（[#13](https://github.com/Astronaut224/DataArk/issues/13)）；R3-T03 最小运行闭环已完成（[#14](https://github.com/Astronaut224/DataArk/issues/14)）；R3-T04 运行可靠性与治理已完成（[#15](https://github.com/Astronaut224/DataArk/issues/15)）；R3-T05 表达式与 WHERE 已完成（[#16](https://github.com/Astronaut224/DataArk/issues/16)）；R3-T06 生产门禁与全量验收已完成（[#17](https://github.com/Astronaut224/DataArk/issues/17)）**；证据见 [T06 真机验收](evidence/T06-flink-sql-acceptance-2026-12-29.md)。父规格 #11 保持 open，生产开关默认关闭。
   首期最小 PoC（双表 INNER JOIN → Doris：快照、增量增删改、维表更新传播、一次 checkpoint 恢复）
-  已于 2026-12-29 在专属栈上用合成数据验证；exactly-once/吞吐/长稳与运行期平台化实现仍未开始
-  （保存/版本/运行器/前端运行页已随 R3-T02/T03 落地；恢复/治理、表达式/WHERE 与全量验收待后续票）。
+  已于 2026-12-29 在专属栈上用合成数据验证；exactly-once/吞吐/长稳仍未验证；运行期平台化实现与首期发布前
+  验收已随 R3-T01–T06 落地（保存/版本/运行器/前端运行页、恢复/治理、表达式/WHERE、复合键与全量回归），
+  生产开关仍默认关闭，未执行生产发布/真实生产 compose 部署。
 - 双表 JOIN / 维表关联（原 P6 预研边界）—— 涉及执行架构，不是表达式扩展（首期 JOIN 范围见 ADR-0065）。
 - 聚合 / 窗口（实时 CDC 场景语义需评估；可能只适合补数侧）。
 - UDF（ADR-0061 之外的新信任边界，**不建议开放**）。

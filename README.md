@@ -23,6 +23,9 @@ KJB/KTR 只做配置解析并转换为平台 TaskSpec，**不在平台内运行 
 - 历史补数：时间/主键分片、Doris Stream Load、label 幂等、断点续跑。
 - 数据核对：月/日计数、组合键缺失/多余/字段差异、分片核对、表结构对比、差异直接补数。
 - 编排与治理：暂停实时 → 补数 → 恢复、配置升级「先起后停」、多余键修复、三角色鉴权与审计。
+- Flink SQL 流式任务（路线 3，**默认关闭**）：同一 MySQL 数据源两表 INNER JOIN → 人工预建的 Doris
+  UNIQUE KEY 表；受控 SELECT（表达式/WHERE/BIGINT）、不可变版本、L4 离线校验、每运行专属 Flink 集群、
+  TM 丢失后 checkpoint 自动恢复。开启前置、操作与限制见 [RUNBOOK §6.18](docs/RUNBOOK.md)。
 - 界面与设计体系：一套设计 token（石墨 · 暖白 · 琥珀）驱动全站与深色主题，
   布局原语与组件皮肤集中在 `frontend/src/styles/base.css`；决策见
   [ADR-0059](docs/ADR/ADR-0059-visual-design-system.md)，实景截图见 [docs/ui-upgrade/](docs/ui-upgrade/README.md)。
@@ -272,9 +275,11 @@ slot 怎么定、各档位对应什么规模，见 [docs/RUNBOOK.md](docs/RUNBOO
 - [docs/DEPLOY-CROSS-NET.md](docs/DEPLOY-CROSS-NET.md) — 跨网测试环境部署手册
 - [docs/DEPLOY-ONSITE.md](docs/DEPLOY-ONSITE.md) — 现场离线部署手册
 - [docs/ADR/](docs/ADR/) — 架构决策记录（视觉体系见 [ADR-0059](docs/ADR/ADR-0059-visual-design-system.md)）
+- [docs/ETL-FLINK-SQL-STREAMING-SPEC.md](docs/ETL-FLINK-SQL-STREAMING-SPEC.md) — 路线 3 Flink SQL 流式任务首期规格
+  （默认关闭；决策见 [ADR-0065](docs/ADR/ADR-0065-flink-sql-streaming-task.md)，开启/限制见 [RUNBOOK §6.18](docs/RUNBOOK.md)）
+- [docs/evidence/](docs/evidence/README.md) — 真机验收证据台账（含 T03–T06 原始输出与边界）
 - [docs/ui-upgrade/](docs/ui-upgrade/README.md) — 视觉升级证据：生产镜像 + 真实后端截图、前后对比
 
 ## 许可证
 
 本项目采用 [Apache License 2.0](LICENSE)。
-
