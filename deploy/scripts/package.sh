@@ -36,7 +36,7 @@ mkdir -p "$PKG"/{backend,frontend,deploy,docs,tests}
 cp "$JAR" "$PKG/backend/dataark-server.jar"
 cp -r "$DIST"/. "$PKG/frontend/"
 cp -r "$ROOT_DIR/deploy"/. "$PKG/deploy/"
-for doc in ETL-RELEASE-READINESS.md ETL-G-GATE.md SOAK-14H-REPORT.md S1-LIFECYCLE-REPORT.md \
+for doc in ETL-RELEASE-READINESS.md ETL-NEXT-PLAN.md ETL-G-GATE.md SOAK-14H-REPORT.md S1-LIFECYCLE-REPORT.md \
            PROACTIVE-RISK-VERIFICATION.md S2-MEMORY-ANALYSIS.md ETL-V1.1-ACCEPTANCE-SUMMARY.md \
            DEVELOPMENT-PROGRESS.md ETL-HANDOFF.md UI-GUIDELINES.md; do
   [[ -f "$ROOT_DIR/docs/$doc" ]] && cp "$ROOT_DIR/docs/$doc" "$PKG/docs/"

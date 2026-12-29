@@ -1,7 +1,7 @@
 # 载数方舟 ETL 能力开发计划（v2，评审修订版）
 
-- 状态：**P0–P5 与 GL7 已验收；G 门禁 10/14 通过，卡在 S1（Metaspace）与 GL5（部分列删除语义）**
-- 日期：2026-12-10（v1 同日，v2 同日晚）
+- 状态：**P0–P5 与 GL7 已验收；V1.1 压缩版验收 12-13 完成（功能类通过，24h/72h 延期）；G 门禁仍卡 S1 与 GL5 #10/#11**
+- 日期：2026-12-10（v1 同日，v2 同日晚；**2026-12-29 补注：阶段状态以 [ETL-RELEASE-READINESS](ETL-RELEASE-READINESS.md) 与 [ETL-NEXT-PLAN](ETL-NEXT-PLAN.md) 为准**）
 - 架构决策：[ADR-0061 受限 ETL：表达式定义方式与三路口径一致性](ADR/ADR-0061-etl-constrained-expressions.md)
 - 相关：[PRD](PRD.md) §3.1 / §5 / §6.37、[ADR-0045](ADR/ADR-0045-column-subset-and-partial-update.md)、
   [ADR-0047](ADR/ADR-0047-shared-write-acknowledgment.md)、[ADR-0060](ADR/ADR-0060-target-table-name-mapping.md)、
@@ -19,6 +19,15 @@
 
 > 本表以**真机证据**为准；每条"通过"都能在 [ETL-G-GATE](ETL-G-GATE.md) 或
 > [ETL-HANDOFF](ETL-HANDOFF.md) 找到对应脚本与输出。**没有证据的一律不写通过。**
+
+> **2026-12-29 补注（最新口径）**：本表保留 2026-12-11 的原始记录供追溯；其后结论已更新，以
+> [ETL-RELEASE-READINESS](ETL-RELEASE-READINESS.md)（五级分类）与 [ETL-G-GATE](ETL-G-GATE.md) 为准：
+> - 并行度 > 1 静默丢增量**已修复**（根因是缺作业级 checkpoint，ADR-0063）；1/2/3/4 矩阵全过；
+> - GL10 千万级：补数 **9,975,000 行 / 75.2s / 132,646 行/秒**，完整核对 **40/40 段、覆盖率 1.0、零截断**；
+> - GL5：最终构建复核 **10/12**（9 项删除语义直接通过、1 项判据竞态、2 项单 TM 拓扑受限）；护栏已按 9 项条件解除；
+> - S1：共享集群每轮提交 **+26~34 MiB** 元空间（JM 与 TM 均有），第 6 次提交 OOM 已复现；独立集群 5 轮 **+0.04 MiB**、集群与进程 **5/5 回收**；
+> - 长稳 **14.76 小时**实测通过（一致性 166/166、checkpoint 零失败）；**24h/72h 未完成**（延期，工具已交付 `tests/etl-soak/`）；
+> - **后续开发计划**（表达式扩展、时间类型、多表等）见 [ETL-NEXT-PLAN](ETL-NEXT-PLAN.md)。
 
 | 项 | 状态 | 依据 |
 |---|---|---|

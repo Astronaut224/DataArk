@@ -22,6 +22,7 @@
 | 9 | 交接文档 | [ETL-HANDOFF.md](ETL-HANDOFF.md) |
 | 10 | 长稳自动化工具（可脱离 Agent） | `tests/etl-soak/{soak-ctl.sh,soak-sample.py,soak-report.py}` |
 | 11 | 全部原始证据 | `docs/evidence/v1.1-20261213/`（20 个文件） |
+| 12 | **后续开发计划（2026-12-29 新增）** | [ETL-NEXT-PLAN.md](ETL-NEXT-PLAN.md) |
 
 ---
 

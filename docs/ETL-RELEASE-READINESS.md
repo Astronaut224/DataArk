@@ -5,7 +5,7 @@
 - 生产开关：`dataark.etl.enabled` **保持 `false`**；生产发布需发布负责人确认
 - 关联：[ETL-G-GATE](ETL-G-GATE.md)｜[长稳实测报告](SOAK-14H-REPORT.md)｜[S1 生命周期](S1-LIFECYCLE-REPORT.md)｜
   [主动风险验证](PROACTIVE-RISK-VERIFICATION.md)｜[S2 内存专项](S2-MEMORY-ANALYSIS.md)｜
-  [验收交付汇总](ETL-V1.1-ACCEPTANCE-SUMMARY.md)
+  [验收交付汇总](ETL-V1.1-ACCEPTANCE-SUMMARY.md)｜[后续开发计划](ETL-NEXT-PLAN.md)
 
 ---
 
@@ -146,3 +146,19 @@
 | GL5 | `D:\tmp\s2\gl5-final4.log`（控制台输出）+ 本文 §2 |
 | 后端/前端回归 | `verify-final.txt`（810）+ `fe-test2.log`（319） |
 | 构建版本 | `docs/evidence/v1.1-20261213/commit.txt` |
+
+---
+
+## 7. ETL 当前能力边界与后续计划
+
+V1.1 的 ETL 是**受限表达式引擎**：能力清单实测只开放 `ROUND` / `UPPER` 两个函数、
+`INT/BIGINT/DECIMAL/VARCHAR` 四类类型，过滤只引用源表列；日期函数、`IN` 列表、
+可空列算术、过滤引用计算列（F1–F6）均不支持。**完整边界与分批计划见 [ETL-NEXT-PLAN](ETL-NEXT-PLAN.md)**。
+
+按业务流程最常碰到，影响可用性的三处局限是：
+1. 字符串（CONCAT/SUBSTR/TRIM/LOWER）与日期函数不可用；
+2. 可空列不能参与算术（缺少 COALESCE 等 NULL 兜底）；
+3. 过滤只能用源表列，不能用 `IN` 列表。
+
+后续按"可靠性收尾（S1 默认专属集群、多 TM 复验、24h/72h 长稳）→ 表达式基础扩展（字符串/NULL/数值）
+→ 时间类型与函数 → 多表/高级（需立项）"推进；未见证据的能力不写进对外承诺。

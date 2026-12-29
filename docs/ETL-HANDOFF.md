@@ -16,6 +16,11 @@
   S1 共享集群长期运行（每次提交 +26~34 MiB 元空间，约 6~8 次提交必崩）。
 - 生产开关：`dataark.etl.enabled` **保持 `false`**，由发布负责人确认后开启。
 - 交付包：`dist/dataark-etl-0.3.0-<sha>.tar.gz`（含 BUILD-INFO.txt 与 sha256）。
+- **ETL 能力边界**：当前只开放 `ROUND` / `UPPER` 两个函数与四类类型，过滤只引用源列（F1–F6 禁止项）。
+  边界、根因与**后续开发计划**见 [ETL-NEXT-PLAN](ETL-NEXT-PLAN.md)。受控试用环境已开启（开启需 compose 透传，
+  见 [DEPLOY-CROSS-NET](DEPLOY-CROSS-NET.md) 坑 4）；**生产仍为 false**。
+- 2026-12-29 复核：自 12-13 起功能代码未变（仅 12-14 两笔部署/文档提交）；本轮只更新文档与新增计划，
+  详见 [DEVELOPMENT-PROGRESS](DEVELOPMENT-PROGRESS.md) 第十九轮。
 
 **三条最重要的运维前提（不看会踩）**：
 1. **容器内存上限必须 ≥ 组件自报进程内存**（FE 给 1500m 会跑到 1497/1500；JM/TM 同理）；
@@ -165,67 +170,52 @@ Docker Engine（WSL2 `docker-desktop` 发行版）**已停止**，`docker` 命�
 启动后仍为 Stopped。⇒ **真机验证类工作必须等 Docker Desktop 重新启动后再继续**；
 代码/文档/单测类工作不受影响（mvn 与 vitest 不需要 Docker）。
 
-## 4. 未完成 / 求决策（按优先级）
+## 4. 未完成 / 待决策（截至 2026-12-29）
 
-### 4.1 GL5（功能已通过，门禁因"矩阵未跑全"仍未解除）
+> 状态口径以 [ETL-RELEASE-READINESS](ETL-RELEASE-READINESS.md)（五级分类）为准。
+> 12-12 以前的条目（GL5 根因分析等）仍可在 [DEVELOPMENT-PROGRESS](DEVELOPMENT-PROGRESS.md) 与
+> [ETL-G-GATE](ETL-G-GATE.md) 检索。**后续开发计划见 [ETL-NEXT-PLAN](ETL-NEXT-PLAN.md)。**
 
-**2026-12-12 根因更正（三组实测，替换此前"映射列集合差异"的猜测）**：
+### 4.1 生产开关（仍未到开启条件）
 
-1. **Doris 层**（`tests/etl-g-gate/gl5-column-probe.py`）：3 列与 5 列白名单行为**完全相同**，
-   删除是否生效只取决于**删除行里 sequence 列有没有值**（ver 空 → Success 但不删）。
-   ⇒ "列集合"不是变量。
-2. **真机抓包**（`tests/etl-g-gate/gl5-capture.py`，宿主机 Stream Load 代理）：
-   删除行形如 `{"id":2,"qty":20,"ver":1,"__DORIS_DELETE_SIGN__":"1"}` —— ver 有值，能删。
-   顺带查出脚本自身缺陷：两个任务用了**重叠的 CDC server-id 段**，第二个作业收不到删除事件。
-3. **真正的分歧点**：`gl5-acceptance.py` 的"快照完成"判据是**源/目标行数相等**，而目标表在
-   任务启动前已播种 → 判据在任务**还没写入**时就成立，DELETE 落在**快照窗口**里；
-   那次快照 load 只有 2 行（TM 日志 `NumberLoadedRows: 2`），删除既不在快照里也没进 sink。
-   **修正判据**（播种 ver=0，等 ver 全被源端值写回）后，**8 个场景全 PASS**。
+- `dataark.etl.enabled` **生产必须保持 `false`**；受控试用可按环境开启。
+  开启需**同时**确认 `.env` 与 compose 透传（`DATAARK_ETL_ENABLED` / `DATAARK_ETL_L4_MODE`），
+  见 [DEPLOY-CROSS-NET](DEPLOY-CROSS-NET.md) 坑 4。
+- 达到"正式生产发布"仍缺：① 24h/72h 连续长稳（已延期，工具 `tests/etl-soak/`）；
+  ② S1 长期处置落地（默认走专属集群或定期重启）；③ GL5 #10/#11 在 ≥2 TM 拓扑下复验；
+  ④ HA 与生产容量验证。
 
-| 场景 | 结果 |
-|---|---|
-| 7 未映射列不被清空 / 1 单主键删除 / 3 重复删除幂等 | PASS |
-| 4 UPDATE 与 DELETE 竞争 / 8 删除后重新插入 | PASS |
-| 5 任务重启后删除仍生效 / 2 组合主键精确删除 | PASS |
+### 4.2 GL5（10/12，2 项未通过）
 
-**为什么护栏仍然保留（`partialColumnDeleteAccepted` 保持实验性）**：
-决策要求"参考场景 + 自建场景 + **新增回归矩阵**全部真实通过"才按已验证范围解除，
-而矩阵尚未跑全（主键变更、相同版本/乱序、部分列多集合、Checkpoint 恢复与失败重试、
-多任务共享目标表的删除安全），且 `sink.ignore.update-before=false` 对**存量任务**只做了参考场景回归。
-**未覆盖且必须单列的一项**：删除恰好落在**初始快照窗口**时的语义（本次只证明播种行残留是判据问题，
-没有证明该窗口内的删除一定被 binlog 回放）。
+- 9 项删除语义直接通过（含保存点恢复后删除）；#8 判据竞态（先停实时再补数、2s 后删源行）
+  应改为"先删再补"的确定性顺序。
+- **#10/#11 未通过**：单 TM 拓扑下 kill 唯一 TM ⇒ slot 归零 ⇒ `NoResourceAvailableException`，
+  作业 10×10s 重试耗尽而 FAILED。**生产须 ≥2 TM**，并在多 TM 下复验。
 
-### 4.2 GL10 / GL14（已决策暂缓，不需再问）
+### 4.3 S1（共享集群元空间残留）
 
-不开展千万级与大规模压测。解禁必须按序：
+- 共享集群：每轮提交 **+26~34 MiB**（JM 与 TM 各一份），约 6~8 次提交 OOM；**缺陷未修复**。
+- 独立集群（ADR-0062）：5 轮 **+0.04 MiB**、类加载 0 增长、`clusters 1→0`、`procs 3→1` ——
+  隔离与回收已验证。
+- 建议：默认/长周期任务走专属集群；共享集群需 ≥1024m 元空间 + 定期重启 + 提交次数配额。
+- 遗留：`/api/v1/engine/clusters` 的 `instances` 累积 DESTROYED 记录（实测 40 条）无清理窗口。
 
-```
-S1 方案 A 在目标环境验证（或 C 的受控方案落地）
-  → 中等规模任务生命周期与资源稳定性
-  → 容量告警/拒绝/恢复与故障恢复
-  → 小规模压力测试
-  → 千万级
-  → 大规模
-```
+### 4.4 后续开发
 
-**不得因为 P3/P4/P5 自动化测试全绿就解除规模门禁。**
-
-### 4.3 S1 后续（等授权）
-
-A 的 POC 已完成，**推荐混合形态**（默认 C 护栏 + 长周期/关键任务走独立集群），
-尚未获得"进入架构实施"的授权。落地前需补：独立集群的配额与回收看护、HA 形态验证（目标环境）。
+见 [ETL-NEXT-PLAN](ETL-NEXT-PLAN.md)：批次 R（可靠性收尾）、A/B/C/D（表达式与类型扩展）、
+E（多表/高级，需单独立项）、F（产品化）。
 
 ---
 
-## 5. 测试命令与最新结果（本机 Windows，2026-12-12）
+## 5. 测试命令与最新结果（本机 Windows，2026-12-13 最终构建：后端 810 / 前端 319）
 
 ```bash
-# 后端（771 例）
+# 后端（810 例，2026-12-13 最终构建全绿）
 cd backend && export JAVA_HOME=C:/Users/WYH/scoop/apps/temurin21-jdk/current
 "D:/workspace/apache-maven-3.8.8/bin/mvn.cmd" -o -B -pl dataark-server -am test \
   -Dmaven.repo.local=D:/opt/maven-repository
 
-# 前端（313 例）
+# 前端（319 例，2026-12-13 最终构建全绿）
 cd frontend && "C:/Users/WYH/AppData/Roaming/nvm/v22.22.2/node.exe" node_modules/vitest/vitest.mjs run
 
 # Spring 构造器门禁
@@ -247,10 +237,16 @@ PYTHONUTF8=1 python3 tests/etl-s1-cluster/soak.py --report                    # 
 PYTHONUTF8=1 python3 tests/etl-g-gate/gl5-shared-legacy.py      # GL5 专项 A/B（存量任务 + 共享表）
 PYTHONUTF8=1 python3 tests/etl-g-gate/concurrency.py            # 多任务并发(≥3) + 单任务失败隔离
 PYTHONUTF8=1 python3 tests/etl-g-gate/scale.py --rows 200000     # 第 4 级小规模压测
+PYTHONUTF8=1 python3 tests/etl-g-gate/gl5-matrix.py             # GL5 回归矩阵（2026-12-13 最终构建 10/12）
+PYTHONUTF8=1 python3 tests/etl-g-gate/s2-closure.py --task <taskId>   # S2 收口 5 条件
+bash tests/etl-soak/soak-ctl.sh start --hours 24                 # 可独立运行的长稳（start/status/stop/report）
 ```
 
 单测只跑指定类时必加：`-DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false`。
 **要跑可执行 jar 必须 `mvn clean package`**（不是 `compile`）。
+
+> 注：并行度护栏已按已验证范围**放开到 1~4**（2026-12-13）；`parallelism-guard.py` 的 6/6
+> 是护栏收紧时期的旧证据，保留作历史。长稳现用 `tests/etl-soak/`（可脱离 Agent 运行）。
 
 ---
 
