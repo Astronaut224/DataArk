@@ -1,0 +1,451 @@
+package com.dataark.server.task.flinksql;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.dataark.engine.flink.JobStatus;
+import com.dataark.engine.flinksql.FlinkSqlCompileResult;
+import com.dataark.engine.flinksql.FlinkSqlOfflineCompiler;
+import com.dataark.server.common.api.ApiException;
+import com.dataark.server.common.api.ErrorCodes;
+import com.dataark.server.common.audit.AuditLogRepository;
+import com.dataark.server.datasource.DataSourceRecord;
+import com.dataark.server.datasource.DataSourceRepository;
+import com.dataark.server.datasource.DataSourceStatus;
+import com.dataark.server.datasource.DataSourceType;
+import com.dataark.server.engine.cluster.ClusterEndpoint;
+import com.dataark.server.engine.cluster.ClusterInstance;
+import com.dataark.server.engine.cluster.ClusterStatus;
+import com.dataark.server.engine.cluster.DedicatedClusterService;
+import com.dataark.server.metadata.ColumnInfo;
+import com.dataark.server.metadata.DorisKeyModel;
+import com.dataark.server.metadata.IndexInfo;
+import com.dataark.server.metadata.MetadataService;
+import com.dataark.server.metadata.TableSchema;
+import com.dataark.server.security.EncryptedSecret;
+import com.dataark.server.security.SecretCipher;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationContext;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+/**
+ * R3-T03 Flink SQL 运行生命周期 API 测试。
+ *
+ * <p>真实数据库承载任务/版本/运行表，元数据、数据源、L4、专属集群、SQL Client 运行器、密钥与审计用
+ * 假实现隔离：断言“启动 → 提交 → 状态 → 取消 → 回收”、拒绝路径与凭据边界，不连接真实集群、不执行 SQL。
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@TestPropertySource(properties = "dataark.flink-sql.enabled=true")
+class FlinkSqlRunApiTest {
+
+    private static final String VALID_SQL = """
+            SELECT c.name AS customer_name, o.id AS order_id, o.customer_id, o.amount, o.status
+            FROM orders o INNER JOIN customers c ON o.customer_id = c.id
+            """;
+    private static final String JOB_ID = "0123456789abcdef0123456789abcdef";
+    private static final String SOURCE_PASSWORD = "test-source-secret";
+    private static final String SINK_PASSWORD = "test-sink-secret";
+    private static final ClusterEndpoint ENDPOINT =
+            new ClusterEndpoint("http://127.0.0.1:18999", "127.0.0.1:19000", 18999);
+
+    @Autowired
+    private MockMvc mvc;
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+    @Autowired
+    private ObjectMapper objectMapper;
+    @Autowired
+    private ApplicationContext applicationContext;
+    @TempDir
+    private Path stateDir;
+
+    @MockitoBean
+    private MetadataService metadataService;
+    @MockitoBean
+    private DataSourceRepository dataSourceRepository;
+    @MockitoBean
+    private FlinkSqlOfflineCompiler offlineCompiler;
+    @MockitoBean
+    private AuditLogRepository auditLogRepository;
+    @MockitoBean
+    private DedicatedClusterService dedicatedClusters;
+    @MockitoBean
+    private FlinkSqlJobRunner runner;
+    @MockitoBean
+    private SecretCipher secretCipher;
+
+    private static ColumnInfo column(String name, String type, boolean nullable, String key, int position) {
+        return new ColumnInfo(name, type, nullable, null, key, null, position);
+    }
+
+    private static TableSchema mysqlSchema(String table, List<ColumnInfo> columns, List<String> pk) {
+        return new TableSchema("demo", table, "BASE TABLE", null, "InnoDB", columns,
+                List.of(new IndexInfo("PRIMARY", true, pk)), null, null, false);
+    }
+
+    private static TableSchema dorisSchema() {
+        return new TableSchema("demo", "order_wide", "BASE TABLE", null, "Doris", List.of(
+                column("order_id", "int", false, null, 1),
+                column("customer_id", "int", false, null, 2),
+                column("amount", "decimal(12,2)", false, null, 3),
+                column("customer_name", "varchar(64)", false, null, 4),
+                column("status", "varchar(16)", true, null, 5)),
+                List.of(), new DorisKeyModel("UNIQUE", List.of("order_id"), List.of("order_id"),
+                1, 1, true, false), null, false);
+    }
+
+    private static DataSourceRecord record(String id, DataSourceType type, int port, Integer httpPort) {
+        return new DataSourceRecord(id, id, type,
+                type == DataSourceType.MYSQL ? "mysql.local" : "doris.local",
+                port, httpPort, "demo", "ark", DataSourceStatus.UP, Instant.now(), 1, null,
+                Instant.now(), Instant.now(), null, null);
+    }
+
+    private TableSchema ordersSchema() {
+        return mysqlSchema("orders", List.of(
+                column("id", "int", false, "PRI", 1),
+                column("customer_id", "int", false, null, 2),
+                column("amount", "decimal(10,2)", false, null, 3),
+                column("status", "varchar(16)", true, null, 4)), List.of("id"));
+    }
+
+    private ClusterInstance cluster(String runId) {
+        Instant now = Instant.now();
+        return new ClusterInstance("cl_test", "task", 1, runId, ClusterStatus.RUNNING,
+                ENDPOINT.restUrl(), ENDPOINT.restPort(), 19000, 1L, 2L, stateDir.toString(),
+                512, 512, 1, null, now, now);
+    }
+
+    @BeforeEach
+    void setUp() throws Exception {
+        Files.createDirectories(stateDir.resolve("lib"));
+        clearInvocations(auditLogRepository, dedicatedClusters, runner, secretCipher);
+        jdbcTemplate.update("DELETE FROM flink_sql_run");
+        jdbcTemplate.update("DELETE FROM flink_sql_task_version");
+        jdbcTemplate.update("DELETE FROM flink_sql_task");
+        jdbcTemplate.update("DELETE FROM sync_task_version");
+        jdbcTemplate.update("DELETE FROM sync_task");
+        jdbcTemplate.update("DELETE FROM sync_datasource WHERE id IN ('src', 'sink')");
+        insertDatasource("src", "test-src", "MYSQL", "mysql.local", 3306, null);
+        insertDatasource("sink", "test-sink", "DORIS", "doris.local", 9030, 8030);
+
+        when(dataSourceRepository.findById("src"))
+                .thenReturn(Optional.of(record("src", DataSourceType.MYSQL, 3306, null)));
+        when(dataSourceRepository.findById("sink"))
+                .thenReturn(Optional.of(record("sink", DataSourceType.DORIS, 9030, 8030)));
+        when(dataSourceRepository.findSecret("src"))
+                .thenReturn(Optional.of(new EncryptedSecret("ct-src", "nonce-src", "key1")));
+        when(dataSourceRepository.findSecret("sink"))
+                .thenReturn(Optional.of(new EncryptedSecret("ct-sink", "nonce-sink", "key1")));
+        when(secretCipher.decrypt(eq("src"), any())).thenReturn(SOURCE_PASSWORD);
+        when(secretCipher.decrypt(eq("sink"), any())).thenReturn(SINK_PASSWORD);
+        when(metadataService.readTable(eq("src"), eq("orders"))).thenReturn(ordersSchema());
+        when(metadataService.readTable(eq("src"), eq("customers"))).thenReturn(
+                mysqlSchema("customers", List.of(
+                        column("id", "int", false, "PRI", 1),
+                        column("name", "varchar(64)", false, null, 2),
+                        column("tier", "varchar(8)", true, null, 3)), List.of("id")));
+        when(metadataService.readTable(eq("sink"), eq("order_wide"))).thenReturn(dorisSchema());
+        when(offlineCompiler.compile(anyList())).thenReturn(FlinkSqlCompileResult.passed());
+
+        when(dedicatedClusters.enabled()).thenReturn(true);
+        when(dedicatedClusters.acquire(anyString(), anyInt(), anyString(), anyInt()))
+                .thenAnswer(invocation -> cluster(invocation.getArgument(2)).endpoint());
+        when(dedicatedClusters.findByRun(anyString()))
+                .thenAnswer(invocation -> Optional.of(cluster(invocation.getArgument(0))));
+        when(runner.submit(anyString(), anyString(), any(ClusterEndpoint.class), any(Path.class)))
+                .thenReturn(new FlinkSqlJobRunner.SubmittedJob(JOB_ID, "submitted"));
+        when(runner.status(anyString(), any(ClusterEndpoint.class)))
+                .thenAnswer(invocation -> new JobStatus(invocation.getArgument(0), "job", "RUNNING",
+                        Instant.now(), null));
+        when(runner.rootCause(anyString(), any(ClusterEndpoint.class))).thenReturn(Optional.empty());
+    }
+
+    private void insertDatasource(String id, String name, String type, String host, int port,
+                                  Integer httpPort) {
+        String now = Instant.now().toString();
+        jdbcTemplate.update("""
+                INSERT INTO sync_datasource (id, name, type, host, port, http_port, database_name,
+                                              username, status, config_version, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'demo', 'ark', 'UP', 1, ?, ?)
+                """, id, name, type, host, port, httpPort, now, now);
+    }
+
+    private String body(String name, String sql) throws Exception {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("name", name);
+        body.put("description", "R3-T03 测试");
+        body.put("sourceDatasourceId", "src");
+        body.put("leftTable", "orders");
+        body.put("rightTable", "customers");
+        body.put("sinkDatasourceId", "sink");
+        body.put("sinkTable", "order_wide");
+        body.put("sqlText", sql);
+        return objectMapper.writeValueAsString(body);
+    }
+
+    private String createTask() throws Exception {
+        MvcResult created = mvc.perform(post("/api/v1/flink-sql/tasks")
+                        .contentType(MediaType.APPLICATION_JSON).content(body("订单宽表", VALID_SQL)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return objectMapper.readTree(created.getResponse().getContentAsString())
+                .path("data").path("id").asText();
+    }
+
+    private MvcResult start(String taskId) throws Exception {
+        return mvc.perform(post("/api/v1/flink-sql/tasks/{id}/runs", taskId))
+                .andExpect(status().isCreated()).andReturn();
+    }
+
+    @Test
+    @DisplayName("启动：申请专属集群、运行期渲染真实凭据并提交，响应/审计不泄露口令")
+    void startSubmitsWithRealCredentialsAndNoLeak() throws Exception {
+        String taskId = createTask();
+        MvcResult started = start(taskId);
+        JsonNode data = objectMapper.readTree(started.getResponse().getContentAsString()).path("data");
+        assertThat(data.path("status").asText()).isEqualTo("RUNNING");
+        assertThat(data.path("jobId").asText()).isEqualTo(JOB_ID);
+        assertThat(data.path("taskVersion").asInt()).isEqualTo(1);
+        assertThat(data.path("parallelism").asInt()).isEqualTo(1);
+        assertThat(data.path("jobName").asText()).contains(taskId).contains("-v1-");
+        assertThat(data.path("message").asText()).doesNotContain("SELECT");
+        assertThat(started.getResponse().getContentAsString())
+                .doesNotContain(SOURCE_PASSWORD).doesNotContain(SINK_PASSWORD);
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> jobName = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<Path> libDir = ArgumentCaptor.forClass(Path.class);
+        verify(runner).submit(sql.capture(), jobName.capture(), eq(ENDPOINT), libDir.capture());
+        assertThat(sql.getValue())
+                .contains("'password' = '" + SOURCE_PASSWORD + "'")
+                .contains("'password' = '" + SINK_PASSWORD + "'")
+                .contains("SET 'execution.checkpointing.interval' = '30s'")
+                .contains("SET 'execution.checkpointing.mode' = 'EXACTLY_ONCE'")
+                .contains("SET 'pipeline.name' = '" + jobName.getValue() + "'")
+                .contains("sink.enable-delete")
+                .contains("sink.label-prefix");
+        assertThat(libDir.getValue()).isEqualTo(stateDir.resolve("lib"));
+        verify(dedicatedClusters).acquire(eq(taskId), eq(1), argThat(id -> id.startsWith("fsqlrun_")), eq(1));
+        verify(auditLogRepository, atLeast(2)).record(eq("FLINK_SQL_RUN_START"), eq("flink_sql_run"),
+                anyString(), argThat(detail -> !detail.contains(SOURCE_PASSWORD)
+                        && !detail.contains(SINK_PASSWORD)));
+        verify(auditLogRepository, atLeastOnce()).record(eq("FLINK_SQL_RUN_START"), eq("flink_sql_run"),
+                anyString(), argThat(detail -> detail.contains("jobId=" + JOB_ID)));
+    }
+
+    @Test
+    @DisplayName("同一任务只允许一个活跃运行；列表/详情可用且状态刷新")
+    void activeRunIsExclusiveAndQueryable() throws Exception {
+        String taskId = createTask();
+        start(taskId);
+        mvc.perform(post("/api/v1/flink-sql/tasks/{id}/runs", taskId))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(ErrorCodes.FLINK_SQL_TASK_ACTIVE_RUN));
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(1) FROM flink_sql_run", Integer.class))
+                .isEqualTo(1);
+
+        mvc.perform(get("/api/v1/flink-sql/tasks/{id}/runs", taskId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].jobId").value(JOB_ID))
+                .andExpect(jsonPath("$.data[0].status").value("RUNNING"));
+        String runId = jdbcTemplate.queryForObject("SELECT id FROM flink_sql_run", String.class);
+        mvc.perform(get("/api/v1/flink-sql/runs/{runId}", runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(runId))
+                .andExpect(jsonPath("$.data.status").value("RUNNING"));
+    }
+
+    @Test
+    @DisplayName("专属集群未启用：409，不产生运行/不申请集群")
+    void dedicatedDisabledRejectsWithoutRun() throws Exception {
+        when(dedicatedClusters.enabled()).thenReturn(false);
+        String taskId = createTask();
+        mvc.perform(post("/api/v1/flink-sql/tasks/{id}/runs", taskId))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(ErrorCodes.FLINK_SQL_DEDICATED_DISABLED));
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(1) FROM flink_sql_run", Integer.class))
+                .isZero();
+        verify(dedicatedClusters, never()).acquire(anyString(), anyInt(), anyString(), anyInt());
+        verify(runner, never()).submit(anyString(), anyString(), any(ClusterEndpoint.class), any(Path.class));
+    }
+
+    @Test
+    @DisplayName("专属集群容量不足：409，运行标记 FAILED 不伪造 RUNNING")
+    void capacityFailureMarksFailed() throws Exception {
+        doThrow(ApiException.conflict("专属集群内存不足（测试）"))
+                .when(dedicatedClusters).acquire(anyString(), anyInt(), anyString(), anyInt());
+        String taskId = createTask();
+        mvc.perform(post("/api/v1/flink-sql/tasks/{id}/runs", taskId))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CONFLICT"));
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM flink_sql_run WHERE task_id = ?", String.class, taskId))
+                .isEqualTo("FAILED");
+        verify(runner, never()).submit(anyString(), anyString(), any(ClusterEndpoint.class), any(Path.class));
+        verify(auditLogRepository).recordFailure(eq("FLINK_SQL_RUN_START"), eq("flink_sql_run"),
+                anyString(), argThat(detail -> detail.contains("phase=cluster")
+                        && !detail.contains(SOURCE_PASSWORD) && !detail.contains(SINK_PASSWORD)));
+    }
+
+    @Test
+    @DisplayName("提交失败：保留 FAILED 记录、清理专属集群、消息脱敏且可重新启动")
+    void submitFailureCleansUpAndSanitizes() throws Exception {
+        when(runner.submit(anyString(), anyString(), any(ClusterEndpoint.class), any(Path.class)))
+                .thenThrow(new IllegalStateException("提交异常 password=" + SOURCE_PASSWORD
+                        + " secret=" + SINK_PASSWORD));
+        String taskId = createTask();
+        MvcResult result = start(taskId);
+        JsonNode data = objectMapper.readTree(result.getResponse().getContentAsString()).path("data");
+        assertThat(data.path("status").asText()).isEqualTo("FAILED");
+        assertThat(data.path("message").asText()).contains("提交失败").contains("******")
+                .doesNotContain(SOURCE_PASSWORD).doesNotContain(SINK_PASSWORD);
+        assertThat(result.getResponse().getContentAsString()).doesNotContain(SOURCE_PASSWORD);
+        String runId = data.path("id").asText();
+        verify(dedicatedClusters).releaseByRun(eq(runId), anyString());
+        verify(auditLogRepository).recordFailure(eq("FLINK_SQL_RUN_START"), eq("flink_sql_run"),
+                eq(runId), argThat(detail -> !detail.contains(SOURCE_PASSWORD)
+                        && !detail.contains(SINK_PASSWORD)));
+        // 失败后无活跃运行，可以再次启动（假运行器改为成功）
+        when(runner.submit(anyString(), anyString(), any(ClusterEndpoint.class), any(Path.class)))
+                .thenReturn(new FlinkSqlJobRunner.SubmittedJob(JOB_ID, "submitted"));
+        JsonNode retried = objectMapper.readTree(start(taskId).getResponse().getContentAsString()).path("data");
+        assertThat(retried.path("status").asText()).isEqualTo("RUNNING");
+    }
+
+    @Test
+    @DisplayName("结构漂移在启动前被拒绝；不产生运行")
+    void structureDriftRejectsStart() throws Exception {
+        String taskId = createTask();
+        when(metadataService.readTable(eq("src"), eq("orders"))).thenReturn(
+                mysqlSchema("orders", List.of(
+                        column("id", "int", false, "PRI", 1),
+                        column("customer_id", "int", false, null, 2),
+                        column("amount", "decimal(10,2)", false, null, 3),
+                        column("status", "varchar(16)", true, null, 4),
+                        column("extra", "varchar(8)", true, null, 5)), List.of("id")));
+        mvc.perform(post("/api/v1/flink-sql/tasks/{id}/runs", taskId))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(ErrorCodes.FLINK_SQL_STRUCTURE_CHANGED));
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(1) FROM flink_sql_run", Integer.class))
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("目标表在启动时被其它任务占用：409 TARGET_CONFLICT")
+    void targetConflictRejectedAtStart() throws Exception {
+        String taskId = createTask();
+        Instant now = Instant.now();
+        com.dataark.server.task.TaskRepository cdcRepo =
+                applicationContext.getBean(com.dataark.server.task.TaskRepository.class);
+        cdcRepo.insert(new com.dataark.server.task.TaskRecord("task_conflict", "既有 CDC", null,
+                "src", "sink", com.dataark.server.task.TaskStatus.DISABLED, 1, 1, "lenient",
+                "30000-30010", now, now));
+        String specJson = """
+                {"sourceDatasourceId":"src","sinkDatasourceId":"sink",
+                 "sourceTables":["demo.orders"],
+                 "routes":[{"sourceTable":"demo.orders","sinkTable":"demo.order_wide","columns":[]}],
+                 "parallelism":1,"schemaChangeBehavior":"lenient","serverId":"30000-30010"}
+                """;
+        cdcRepo.insertVersion(new com.dataark.server.task.TaskVersionRecord("taskv_task_conflict",
+                "task_conflict", 1, specJson, com.dataark.server.task.TaskRepository.checksumOf(specJson),
+                null, now, "tester"));
+        mvc.perform(post("/api/v1/flink-sql/tasks/{id}/runs", taskId))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(ErrorCodes.FLINK_SQL_TARGET_CONFLICT));
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(1) FROM flink_sql_run", Integer.class))
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("停止=取消：同一专属端点 cancel、立即收敛为 CANCELED、回收集群且幂等")
+    void stopCancelsAndReleasesIdempotently() throws Exception {
+        String taskId = createTask();
+        JsonNode started = objectMapper.readTree(start(taskId).getResponse().getContentAsString()).path("data");
+        String runId = started.path("id").asText();
+        when(runner.status(eq(JOB_ID), eq(ENDPOINT))).thenReturn(
+                new JobStatus(JOB_ID, started.path("jobName").asText(), "CANCELED",
+                        Instant.now(), Instant.now()));
+        mvc.perform(post("/api/v1/flink-sql/runs/{runId}/stop", runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CANCELED"))
+                .andExpect(jsonPath("$.data.message", containsString("已请求取消")));
+        verify(runner).cancel(JOB_ID, ENDPOINT);
+        verify(dedicatedClusters).releaseByRun(eq(runId), anyString());
+        verify(auditLogRepository).record("FLINK_SQL_RUN_STOP", "flink_sql_run", runId,
+                "jobId=" + JOB_ID + ",mode=cancel");
+        mvc.perform(post("/api/v1/flink-sql/runs/{runId}/stop", runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CANCELED"));
+        verify(runner, times(1)).cancel(JOB_ID, ENDPOINT);
+    }
+
+    @Test
+    @DisplayName("重启中显示根因，恢复后清除旧消息")
+    void restartingShowsRootCauseAndRecovery() throws Exception {
+        String taskId = createTask();
+        JsonNode started = objectMapper.readTree(start(taskId).getResponse().getContentAsString()).path("data");
+        String runId = started.path("id").asText();
+        when(runner.status(eq(JOB_ID), eq(ENDPOINT))).thenReturn(
+                new JobStatus(JOB_ID, started.path("jobName").asText(), "RESTARTING",
+                        Instant.now(), null));
+        when(runner.rootCause(eq(JOB_ID), eq(ENDPOINT))).thenReturn(Optional.of("source restarting"));
+        mvc.perform(get("/api/v1/flink-sql/runs/{runId}", runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("RUNNING"))
+                .andExpect(jsonPath("$.data.flinkState").value("RESTARTING"))
+                .andExpect(jsonPath("$.data.message", containsString("集群侧重启中")))
+                .andExpect(jsonPath("$.data.message", containsString("source restarting")));
+        when(runner.status(eq(JOB_ID), eq(ENDPOINT))).thenReturn(
+                new JobStatus(JOB_ID, started.path("jobName").asText(), "RUNNING",
+                        Instant.now(), null));
+        when(runner.rootCause(eq(JOB_ID), eq(ENDPOINT))).thenReturn(Optional.empty());
+        mvc.perform(get("/api/v1/flink-sql/runs/{runId}", runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.message", containsString("作业已恢复运行")));
+    }
+}

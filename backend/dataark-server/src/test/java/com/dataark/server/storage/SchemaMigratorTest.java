@@ -99,10 +99,12 @@ class SchemaMigratorTest {
             // R3-T02（V038）：Flink SQL 独立任务/不可变版本
             assertThat(tableExists(connection, "flink_sql_task")).isTrue();
             assertThat(tableExists(connection, "flink_sql_task_version")).isTrue();
+            // R3-T03（V039）：Flink SQL 独立运行记录（无 QUEUED，部分唯一索引保证单活跃运行）
+            assertThat(tableExists(connection, "flink_sql_run")).isTrue();
             // 新增迁移时必须同步更新这两行：数字与版本号就是"迁移集合"的指纹，
             // 忘记改会立刻在这里失败，避免"迁移没被打进包"这类静默问题。
-            assertThat(count(connection, "SELECT COUNT(1) FROM sync_schema_history")).isEqualTo(38);
-            assertThat(queryVersion(connection)).isEqualTo("038");
+            assertThat(count(connection, "SELECT COUNT(1) FROM sync_schema_history")).isEqualTo(39);
+            assertThat(queryVersion(connection)).isEqualTo("039");
         }
     }
 

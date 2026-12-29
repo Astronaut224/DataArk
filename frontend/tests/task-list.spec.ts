@@ -101,6 +101,10 @@ vi.mock('@/api/flinkSql', () => ({
   listFlinkSqlTaskVersions: vi.fn(),
   getFlinkSqlTaskVersion: vi.fn(),
   validateStoredFlinkSqlTask: vi.fn(),
+  startFlinkSqlRun: vi.fn(),
+  listFlinkSqlRuns: vi.fn(),
+  getFlinkSqlRun: vi.fn(),
+  stopFlinkSqlRun: vi.fn(),
   isFlinkSqlDisabled: vi.fn(() => false),
 }))
 

@@ -1,0 +1,45 @@
+# R3-T03 Flink SQL 独立真机 E2E
+
+验证 `两张 MySQL 表直通列 INNER JOIN → Doris` 的完整运行闭环（R3-T03 / Issue #14）：
+
+1. 隔离平台只挂载本轮新构建的 jar；独立 SQLite 卷、管理员与主密钥；显式开启
+   `dataark.flink-sql.enabled=true` 与 `dataark.engine.dedicated.enabled=true`，关闭 ETL 开关。
+2. MySQL 源库与 Doris 人工预建的 `UNIQUE KEY` 目标表；任务创建/校验（含真实 L4）/启动后，
+   作业只走本运行的专属 Flink 集群（并行度 1、SQL Client 提交）。
+3. 断言快照、增量 INSERT/UPDATE/DELETE、维表更新、JOIN 键变化、维表删除的传播；
+   checkpoint 实际落盘；含口令 SQL 的临时目录在提交后删除；运行/版本/审计不含口令。
+4. 停止（取消，不生成保存点）后运行收敛为 CANCELED/STOPPED，专属集群实例为 DESTROYED，
+   平台容器内无残留 Flink JVM，集群 `lib` 目录已清理。
+
+## 前置
+
+- Docker 与 loop 栈组件已启动。最少需要 MySQL、Doris FE 和平台容器（共享 Flink 不必启动）：
+  `dataark-loop-mysql-1`、`dataark-loop-doris-fe-1`、`dataark-loop-dataark-server-1`。
+- 本机已 `mvn -pl dataark-server -am package -DskipTests` 构建本轮 jar。
+- 口令只从 `.loop/secrets.env` 读取并通过环境变量传入，不写入仓库；脚本不打印口令。
+- 需要 Git Bash（脚本含 `mapfile`、`trap` 与 `docker exec` 用法）。
+
+## 运行
+
+```bash
+source .loop/secrets.env
+export E2E_ENGINE_SOURCE_CONTAINER=dataark-loop-dataark-server-1
+export E2E_MYSQL_CONTAINER=dataark-loop-mysql-1
+export E2E_DORIS_CONTAINER=dataark-loop-doris-fe-1
+export E2E_MYSQL_APP_PASSWORD="$DATAARK_LOOP_MYSQL_APP_PASSWORD"
+export E2E_DORIS_APP_PASSWORD="$DATAARK_LOOP_DORIS_PASSWORD"
+export E2E_PLATFORM_JAR=backend/dataark-server/target/dataark-server-0.0.1-SNAPSHOT.jar
+bash tests/e2e-flink-sql/run.sh
+```
+
+可选变量：`E2E_API_PORT`（默认 `18300`）、`E2E_FLINK_SQL_DB`（默认 `t03_flink_sql`）、
+`E2E_WAIT_SECONDS`（默认 `420`）、`E2E_CHECKPOINT_INTERVAL`（默认 `10s`）、
+`E2E_KEEP=1`（失败时保留容器/卷/测试库）。
+
+脚本只创建和清理 `t03_flink_sql` 库与自己的隔离平台容器/卷；不改 `ark_demo` 或 `.loop` 数据。
+`run.sh` 退出后清理测试库；`E2E_KEEP=1` 仅用于保留失败现场，不用于生产。
+
+## 边界
+
+本脚本证明 R3-T03 的首期直通列 JOIN 运行闭环，不覆盖 R3-T04 的 checkpoint 故障恢复/治理、
+R3-T05 的表达式与 WHERE，也不覆盖 TM 主动 kill 后的恢复、长稳、吞吐或并行度 > 1。

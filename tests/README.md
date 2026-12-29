@@ -8,6 +8,7 @@
 | `backup-restore/` | 备份→删库→恢复→自检演练，含审计保留期 | `run.sh`，18 项断言（错误主密钥必须失败、dry-run 不删） |
 | `e2e/` | 真实 MySQL → Doris 的补数 + 逐键核对闭环 | `run.sh`，95 项断言（含表级映射 12 项）；支持 `E2E_ROWS`（默认 5000，已验证 100 万行） |
 | `e2e-cdc/` | 真实 Flink CDC：源表与目标表**不同名**（含列改名）的快照 + 增量 | `run.sh`，19 项断言；复用既有 Flink，自建隔离 MySQL/平台/Doris 库，跑完清理 |
+| `e2e-flink-sql/` | **R3-T03 Flink SQL 独立真机闭环**：两表直通列 INNER JOIN → Doris 的快照与增量语义、专属集群提交/停止/回收、checkpoint、凭据边界 | `run.sh` + `verify.py`；隔离平台实例（新 jar、独立卷、显式开启功能与专属集群）；详见 [README](e2e-flink-sql/README.md) |
 | `etl-p3-backfill/` | `run.sh` | 真机：补数 SQL 形状（分片谓词在前、filter 加括号）+ 双引擎数值对照（8 断言） |
 | `etl-p2-engine/` | **P2 实时 ETL 真机验证**：平台渲染器产出的 `projection`+`filter` 跑真实 CDC，计算列与过滤逐格对照 MySQL | `run.sh`（快照对照）+ `run-incremental.sh`（增量：INSERT/UPDATE/跨阈值/DELETE/重启，12 断言）+ `metaspace-baseline.sh`（JM/TM Metaspace 基线）+ `EtlRunner.java` |
 | `etl-p1-engine/` | **用平台渲染器跑真实引擎**（P1）：`ExpressionCompiler` 产出的文本交真实 CDC 执行，与 MySQL 逐列比对 | `run.sh` + `RenderRunner.java` |

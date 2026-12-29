@@ -239,7 +239,14 @@ PUT  /api/v1/auth/sso/setting     # 保存，立即生效，不需要重启
 | `FLINK_SQL_DISABLED` | 403 | Flink SQL 流式任务未启用（`dataark.flink-sql.enabled=false`） |
 | `FLINK_SQL_TARGET_CONFLICT` | 409 | Flink SQL 任务保存/更新时，目标 Doris 表已被其它任务占用（消息列出冲突任务） |
 | `FLINK_SQL_SERVER_ID_CONFLICT` | 409 | Flink SQL 任务保存/更新时，两侧 server-id 区间与其它任务重叠（消息列出占用任务/区间） |
-| `FLINK_SQL_TASK_ACTIVE_RUN` | 409 | 删除 Flink SQL 任务时存在活跃运行（R3-T03 起可触发） |
+| `FLINK_SQL_TASK_ACTIVE_RUN` | 409 | Flink SQL 任务已有活跃运行（启动/删除时拒绝） |
+| `FLINK_SQL_VALIDATION_FAILED` | 409 | 启动前复验为 `FAILED`，不能启动 |
+| `FLINK_SQL_L4_UNAVAILABLE` | 409 | 启动前 L4 离线编译不可用（未验证），不能启动 |
+| `FLINK_SQL_UNVERIFIED` | 409 | 启动前元数据/校验输入不可用（未验证），不能启动 |
+| `FLINK_SQL_STRUCTURE_CHANGED` | 409 | 启动前发现源/目标表结构指纹与保存版本不一致（结构漂移） |
+| `FLINK_SQL_DEDICATED_DISABLED` | 409 | 运行只支持专属集群，但 `dataark.engine.dedicated.enabled=false` |
+| `FLINK_SQL_ENGINE_NOT_CONFIGURED` | 409 | SQL Client / Flink home / 连接器 jar 配置不完整，无法提交 |
+| `FLINK_SQL_SUBMIT_FAILED` | 409 | 专属集群申请或提交前内部异常；运行记录保留 FAILED 并清理资源。SQL Client 提交失败通常以 `201 + run.status=FAILED` 返回 |
 | `MASTER_KEY_MISSING` | 500 | 未配置 `DATAARK_MASTER_KEY`，无法保存/读取密码 |
 | `SECRET_DECRYPT_FAILED` | 500 | 密文被篡改、AAD 不匹配或密钥版本变化 |
 | `METADATA_READ_FAILED` | 502 | 远端读取元数据失败（连接/权限/表不存在于远端），原因已脱敏 |
@@ -616,7 +623,7 @@ SQL 模式（批次 S）下：
 
 ---
 
-## 5.6 Flink SQL 流式任务（路线 3 / R3-T01–R3-T02）
+## 5.6 Flink SQL 流式任务（路线 3 / R3-T01–R3-T03）
 
 独立任务类型与命名空间（`/api/v1/flink-sql/**`），不改现有 CDC 任务、批次 S/ETL 的接口与模型。
 首期规格见 [ETL-FLINK-SQL-STREAMING-SPEC](ETL-FLINK-SQL-STREAMING-SPEC.md)（Issue #11）。
@@ -624,7 +631,7 @@ SQL 模式（批次 S）下：
 **开关**：`dataark.flink-sql.enabled` 默认 `false`；关闭时前端入口隐藏，下列接口返回
 `403 FLINK_SQL_DISABLED`（语义是“本环境未启用该能力”，不是参数错误）。与 `dataark.etl.enabled` 独立。
 
-当前切片（R3-T01 + R3-T02）提供能力/校验与独立任务/不可变版本接口；**不提交作业**：
+当前切片（R3-T01–R3-T03）提供能力/校验、独立任务/不可变版本与最小运行闭环：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -634,10 +641,14 @@ SQL 模式（批次 S）下：
 | GET | `/api/v1/flink-sql/tasks` | 任务列表（含当前版本快照） |
 | GET | `/api/v1/flink-sql/tasks/{id}` | 任务详情（当前版本） |
 | PUT | `/api/v1/flink-sql/tasks/{id}` | 更新任务：服务端重验，追加新版本，历史版本只读 |
-| DELETE | `/api/v1/flink-sql/tasks/{id}` | 删除任务（存在活跃运行时拒绝；本票无运行表，护栏预留） |
+| DELETE | `/api/v1/flink-sql/tasks/{id}` | 删除任务（存在活跃运行时拒绝；级联版本与运行记录） |
 | GET | `/api/v1/flink-sql/tasks/{id}/versions` | 不可变版本列表（倒序） |
 | GET | `/api/v1/flink-sql/tasks/{id}/versions/{version}` | 指定版本快照 |
 | POST | `/api/v1/flink-sql/tasks/{id}/validate` | 以已保存当前版本复验；结构漂移追加 `F180` 并返回 `FAILED` |
+| POST | `/api/v1/flink-sql/tasks/{id}/runs` | 启动一次运行（重验 → 专属集群 → SQL Client 提交）；可能返回 `FAILED` 运行记录 |
+| GET | `/api/v1/flink-sql/tasks/{id}/runs` | 运行列表（刷新活跃运行的真实状态） |
+| GET | `/api/v1/flink-sql/runs/{runId}` | 运行详情（刷新活跃运行） |
+| POST | `/api/v1/flink-sql/runs/{runId}/stop` | 停止=取消（不生成保存点，回收集群）；终态重复调用幂等 |
 
 ### 5.6.1 能力清单
 
@@ -646,7 +657,7 @@ SQL 模式（批次 S）下：
 | 字段 | 说明 |
 |---|---|
 | `phase` | 当前阶段，R3-T01 为 `R3-T01` |
-| `types` | 当前已开放类型：`INT`、`DECIMAL(p,s)`、`VARCHAR(n)`（BIGINT 等未验证类型不在清单） |
+| `types` | 当前已开放类型：`INT`、`DECIMAL(p,s)`、`VARCHAR(n)`（BIGINT 等未验证类型不在清单）；Doris 元数据的 `decimalv3(p, s)` / `decimalv2(p, s)` 归一为 Flink `DECIMAL(p,s)`，不把存储引擎别名带进生成 SQL |
 | `functions` | 当前为空；函数逐项经 L4 + 真机证据后开放 |
 | `operators` | 当前为 `=` 与 `AND`（仅用于 ON 等值连接） |
 | `projections` | 当前为裸列与列别名 |
@@ -723,17 +734,77 @@ SQL 模式（批次 S）下：
 对象类型 `flink_sql_task`；已保存版本复验写 `FLINK_SQL_VALIDATE`，对象类型 `flink_sql_task` 并带任务/版本。
 审计明细只记录名称、版本、目标表/结论/问题码等，不写 SQL 原文与凭据。
 
-**删除护栏**：`FlinkSqlRunGuard` 独立可扩展；R3-T02 尚无 `flink_sql_run` 表，当前返回“无活跃运行”，
-R3-T03 引入运行表后在同一组件查询活跃态，任务服务无需改动。
+**删除护栏**：`FlinkSqlRunGuard` 查询独立的 `flink_sql_run` 活跃态（`SUBMITTING/RUNNING/STOPPING`）；
+存在活跃运行时删除返回 `409 FLINK_SQL_TASK_ACTIVE_RUN`。R3-T02 交付时尚无运行表，R3-T03 接入后任务服务未改接口。
 
 **前端**：`/tasks` 的 Flink SQL 页签内提供任务列表、新建、编辑、详情、版本历史与“重开历史版本重新编辑”；
 保存按钮仅在当前表单校验 `PASSED` 时可用；编辑/重开回填不会被表单 watcher 误清空；
 复验或保存冲突的错误原因直接展示（含冲突任务名）。功能关闭时页签与入口隐藏。
 
-**当前边界**：R3-T02 只保存与复验，**不启动/不提交任何作业**，也没有运行/启停/恢复接口。
+**T02 交付时边界**（已由 R3-T03 运行接口扩展，见 §5.6.4）：当时只保存与复验，不启动/不提交作业。
 `POST /api/v1/flink-sql/validate` 草稿的 `previewSql` 仍使用占位 server-id/label-prefix；
-保存版本的 `spec.previewSql` 使用该版本分配的真实值（口令仍固定 `******`）。
-目标 Doris 表不会被自动创建或修改。真实 MySQL→Flink SQL→Doris 数据结果与运行期行为尚未验证。
+保存版本的 `spec.previewSql` 使用该版本分配的真实值（口令仍固定 `******`）。目标 Doris 表始终由人工预建，
+平台不会自动创建或修改目标表结构。
+
+### 5.6.4 运行与生命周期（R3-T03）
+
+独立持久化 `flink_sql_run`（迁移 `V039`）绑定任务与不可变版本；状态沿用
+`SUBMITTING/RUNNING/STOPPING/STOPPED/CANCELED/FAILED/FINISHED`，**不使用 `QUEUED`**。
+同一任务同时最多一个活跃运行，由部分唯一索引兜底；已有活跃运行时启动返回 `409 FLINK_SQL_TASK_ACTIVE_RUN`，
+不排队、不占共享集群。
+
+**启动（`POST /tasks/{id}/runs`）**：
+
+1. 只读取当前保存版本；先用 `FlinkSqlTaskService.prepareStart` 重新读取元数据、重新解析/静态校验/L4，
+   比对源/目标结构指纹，并复核目标表独占与 server-id 唯一性。未通过分别返回
+   `FLINK_SQL_VALIDATION_FAILED` / `FLINK_SQL_L4_UNAVAILABLE` / `FLINK_SQL_UNVERIFIED` /
+   `FLINK_SQL_STRUCTURE_CHANGED` / `FLINK_SQL_TARGET_CONFLICT` / `FLINK_SQL_SERVER_ID_CONFLICT`（均 409），
+   且不创建运行、不申请集群。
+2. 专属集群未启用返回 `409 FLINK_SQL_DEDICATED_DISABLED`；运行器配置缺失返回
+   `409 FLINK_SQL_ENGINE_NOT_CONFIGURED`。两者均在申请前拒绝。
+3. 创建 `SUBMITTING` 运行记录，按运行申请专属 Flink 集群（并行度固定 1，不排队）。容量/集群申请失败时
+   运行记录收敛为 `FAILED` 并返回 409，不会出现假 `RUNNING`。
+4. 仅在提交路径解密源/目标数据源口令；按保存版本与本次运行生成完整初始化 SQL：
+   两条 `mysql-cdc` DDL（保存版本的 server-id）→ Doris UNIQUE KEY sink（`sink.enable-delete=true`）→ INSERT。
+   Doris label-prefix 增加运行级后缀，避免跨运行冲突。
+5. 运行器为本套专属集群准备独立 `lib`（Flink home/lib 全部 jar + CDC 的 mysql/doris pipeline connector
+   与 mysql-connector-j，符号链接不可用时复制），通过 `FLINK_LIB_DIR` 使用，不改共享 Flink lib。
+6. SQL Client 提交时写仅属主可读写的临时 SQL 文件（POSIX 0600，不支持时退化并记录），使用该运行专属集群的
+   `FLINK_CONF_DIR`（`execution.target=remote`、REST/RPC 端口、并行度 1、作业名）与锁定版本
+   `sql-client.sh embedded -f`；从输出或该集群 REST 按作业名取 Job ID；提交后无论成功失败都删除临时目录。
+7. 提交成功后记录 `jobId`、`startedAt`、平台状态 `RUNNING` 与 `flink_state` 初始值，写审计
+   `FLINK_SQL_RUN_START`。提交失败则记录 `FAILED`、脱敏原因，回收集群并写失败审计；接口仍返回 201 +
+   该 `FAILED` 记录（不把失败伪装成成功）。
+
+**作业名**可追踪到任务/版本/运行：`dataark-flink-sql-<taskId>-v<version>-<runId>`；SQL 内
+`SET 'pipeline.name'` 与专属集群作业名一致。**checkpoint**：作业级设置沿用平台 `checkpointInterval`
+（默认 30s；显式 `0/off/none` 时不注入）、`EXACTLY_ONCE` 与保留数；目录由专属集群 `flink-conf` 的
+`state.checkpoints.dir` 继承，重启策略沿用专属集群配置。启动时不覆盖为共享集群。
+
+**状态刷新**：列表/详情会刷新活跃运行，使用其专属集群同一 REST/RPC 端点；映射口径为
+`FINISHED→(STOPPING?STOPPED:FINISHED)`、`CANCELED→CANCELED`、`FAILED→FAILED`、`CANCELLING→STOPPING`、
+`CREATED/INITIALIZING/RESTARTING/RUNNING/RECONCILING→(STOPPING?STOPPING:RUNNING)`。
+RESTARTING/FAILED 的根因来自该集群异常接口并脱敏；作业在 Flink 中 404 时收敛为 FAILED（STOPPING 时
+收敛为 CANCELED）并回收。终态更新 `endedAt` 并释放专属集群；STOPPING 超过 10 分钟未收敛判 FAILED 并回收。
+
+**停止（`POST /runs/{runId}/stop`）**：等于取消，**不生成保存点、不提供恢复**；调用同一专属集群的
+Flink cancel。运行尚无 jobId 时返回 409；终态重复调用返回当前记录（幂等）。取消后状态
+`STOPPING`→`CANCELED/STOPPED` 并释放专属集群，写 `FLINK_SQL_RUN_STOP`。取消时作业已不存在则直接收敛
+`CANCELED`。平台状态为 RUNNING/FAILED 变化时写失败审计。
+
+**凭据边界**：真实口令只存在于提交路径的内存与 0600 临时 SQL；版本、运行记录、API、UI、审计、日志、
+运行消息、异常文本均不出现口令或 SQL 原文。运行视图只含脱敏摘要、jobId、jobName、时间、专属集群实例 ID、
+基本失败原因，不返回专属集群 REST/RPC 端点。运行/集群申请失败消息经统一脱敏（已知口令、SQL password
+字面量、JSON password 字段与 password=... 片段）并截断。
+
+**前端**：任务列表“运行”打开独立运行弹窗，提供运行列表、详情（jobId/作业名/版本/时间/集群/失败原因）、
+启动/停止与活跃运行自动刷新；不提供补流、核对、编排、保存点、切换双跑等 CDC 专属入口。功能关闭时入口隐藏。
+
+**真机 E2E**：新增 [tests/e2e-flink-sql/run.sh](../tests/e2e-flink-sql/run.sh) 与 `verify.py`，在隔离平台实例
+（独立卷/管理员/主密钥、显式 Flink SQL 与专属集群）上验证真实 MySQL→Flink SQL→Doris 的快照、
+增量 INSERT/UPDATE/DELETE、维表更新/删除、JOIN 键变化、checkpoint 实际落盘、临时 SQL 清理、审计脱敏、
+停止后运行终态与专属集群 `DESTROYED`/无残留 Flink JVM。该脚本不是 R3-T04 的故障恢复与治理验收，
+也不是 R3-T05 的表达式/WHERE 验收。
 
 ---
 

@@ -4199,6 +4199,65 @@ Flink SQL 任务类型，仍不提交任何运行作业。
   `tests/ci/check-ui-guardrails.sh`、`tests/ci/check-spring-constructors.sh` 全部通过。
 - OpenAPI YAML 解析与 `OpenApiContractTest` 通过；文档链接/敏感信息扫描与 `git diff --check` 通过。
 
-**仍未实现/未验证**：R3-T03 运行器（专属集群申请/提交/生命周期/停止）、R3-T04 恢复与治理、R3-T05 表达式与 WHERE、
+**T02 交付时仍未实现/未验证**（其中 R3-T03 已由下一节完成）：R3-T03 运行器（专属集群申请/提交/生命周期/停止）、R3-T04 恢复与治理、R3-T05 表达式与 WHERE、
 R3-T06 生产门禁与真机全量验收；真实 MySQL→Flink SQL→Doris 数据结果、目标表真实数据语义、运行期凭据注入与
 checkpoint 恢复均未验证。T02 的测试不替代真机语义证明，也未启动/提交任何作业。
+
+---
+
+## 2026-12-29（路线 3 子票：R3-T03 最小运行闭环）
+
+按依赖完成 **R3-T03（[#14](https://github.com/Astronaut224/DataArk/issues/14)）**：让保存后的直通列
+Flink SQL 任务在**运行专属** Flink 集群上提交、查看、停止并回收；不启用共享集群、不排队、不提供保存点/恢复。
+
+- **独立运行模型**：迁移 `V039__flink_sql_run.sql` 新增 `flink_sql_run`（状态 `SUBMITTING/RUNNING/STOPPING/STOPPED/CANCELED/FAILED/FINISHED`，
+  无 `QUEUED`；任务外键级联；同任务活跃运行由部分唯一索引兜底）；运行表只存脱敏摘要、jobId、jobName 与专属集群实例 ID，
+  不存 SQL/凭据/管理端点。`FlinkSqlRunGuard` 接入真实活跃运行查询，删除任务/启动重复均 409。
+- **启动门禁与提交**：`FlinkSqlTaskService.prepareStart` 以当前不可变版本重验静态/L4、结构指纹、目标表独占与
+  server-id；`FlinkSqlRunService` 先检查活跃运行、专属集群开关与运行器配置，再申请集群（并行度 1）、写入
+  `SUBMITTING`。只有全部通过才解密源/目标凭据，按保存版本 + 本次运行 label 后缀渲染两条 mysql-cdc DDL +
+  Doris `sink.enable-delete=true` sink + INSERT；提交成功记录 jobId/运行中，提交失败保留 `FAILED`、脱敏原因并回收资源。
+  专属集群关闭（`FLINK_SQL_DEDICATED_DISABLED`）、引擎未配置（`FLINK_SQL_ENGINE_NOT_CONFIGURED`）、校验/漂移/
+  冲突/容量拒绝均不会产生假 `RUNNING`。
+- **SQL Client 运行器**：`SqlClientFlinkSqlJobRunner` 写入 POSIX 0600 临时 SQL（不支持时退化并记录）、为本次
+  运行生成独立 `FLINK_CONF_DIR`（`execution.target=remote` + 专属 REST/RPC + 并行度 1 + 可追踪作业名），通过
+  `FLINK_LIB_DIR` 使用该集群独立 lib，执行锁定版本 `sql-client.sh embedded -f`；解析 Job ID（缺失时按作业名回查
+  该专属 REST）；`finally` 删除临时目录。`ProcessClusterProvisioner` 为每套集群建立独立 `lib`（Flink home/lib 全部
+  jar + CDC mysql/doris pipeline connector + mysql-connector-j，符号链接不可用则复制），不改共享 Flink lib；释放时一并删除 lib。
+- **checkpoint / 生命周期**：作业级设置沿用平台 `checkpointInterval`（默认 30s；显式关闭时不注入）、
+  `EXACTLY_ONCE`、保留数；checkpoint 目录与重启策略由专属集群 `flink-conf` 继承。列表/详情刷新活跃运行并只查
+  该运行的专属端点；Flink 状态按既有口径投影，RESTARTING/FAILED 根因脱敏，作业 404 收敛并回收，STOPPING 10 分钟
+  超时收敛；终态写 `endedAt` 并释放集群。停止 = 取消（不生成保存点），仅取消、不提供恢复；终态重复调用幂等，
+  无 jobId 拒绝。审计 `FLINK_SQL_RUN_START` / `FLINK_SQL_RUN_STOP` / `FLINK_SQL_RUN_FAILED` 不含 SQL 原文/凭据。
+- **凭据边界**：`FlinkSqlRenderer.renderExecutableStatements` 是唯一接收真实口令的运行期入口；预览/L4 仍固定
+  `******`。统一 `FlinkSqlSecretRedactor` 处理已知口令、SQL/JSON password 与 `password=...` 文本；运行消息、
+  响应、版本、审计、日志和异常均不出现真实口令。
+- **前端**：任务列表新增“运行”入口，打开独立 `FlinkSqlRunsDialog`：运行列表、详情（jobId/作业名/版本/时间/集群/
+  失败原因）、启动/停止与活跃运行自动刷新；不提供补流、核对、编排、保存点、切换双跑等 CDC 专属入口；
+  功能关闭时入口隐藏，服务端关闭时运行接口全部 403 + `FLINK_SQL_DISABLED`。
+- **真机修复**：真实 Doris 3.1 元数据返回 `decimalv3(12, 2)`，首期 `FlinkSqlType` 只解析 `decimal(p,s)`，导致
+  真实 DECIMAL 目标列被拒。现已接受 `decimal` / `decimalv2` / `decimalv3` 并统一渲染为 Flink `DECIMAL(p,s)`；
+  首期能力白名单仍为 `INT / DECIMAL(p,s) / VARCHAR(n)`，E2E 使用 INT 键（BIGINT 仍未开放）。
+- **真机 E2E**：新增 `tests/e2e-flink-sql/`（`run.sh` + `verify.py` + README），在隔离平台实例上真实完成：
+  L4、启动提交、RUNNING/jobId、专属集群 RUNNING、临时 SQL 清理、checkpoint 实际落盘、快照 3 行、增量
+  INSERT/UPDATE/DELETE、维表更新传播、维表删除、JOIN 键变化、停止后运行终态、集群 `DESTROYED`、无残留 Flink
+  进程、lib 清理和审计/响应不含口令。证据见 [T03 真机证据](evidence/T03-flink-sql-e2e-2026-12-29.md) 与
+  [原始输出](evidence/t03-flink-sql-e2e-2026-12-29.txt)。
+- **文档/契约**：OpenAPI 与 `docs/API.md` 新增 4 个运行操作、`FlinkSqlRunView` 与 7 个稳定错误码；
+  规格/ADR-0065/后续计划/测试索引同步。
+
+**验证证据（2026-12-29，均本机真实执行）**：
+
+- 后端全量 `mvn test`（JDK 21）：`dataark-engine`、`dataark-migrator`、`dataark-server` 全部 SUCCESS；
+  `dataark-server` 聚合 **860** 个测试通过（T02 后新增 16 个：`FlinkSqlRunApiTest` 9、`SqlClientFlinkSqlJobRunnerTest` 3、
+  `FlinkSqlSecretRedactorTest` 2、`ProcessClusterProvisionerTest` +2）；引擎新增执行版渲染 2 个与 `decimalv3` 解析 2 个
+  通过；迁移指纹同步为 39 个脚本 / `039`。
+- 前端：`pnpm run typecheck`、`pnpm test`（**38 个测试文件 / 349 个测试**）、`pnpm run build`、
+  `tests/ci/check-ui-guardrails.sh`、`tests/ci/check-spring-constructors.sh` 全部通过。
+- OpenAPI YAML 解析与 `OpenApiContractTest`（2 个）通过。
+- 真机：`tests/e2e-flink-sql` 最终一次完整执行 `EXIT=0`，**101 PASS / 0 FAIL**（120 行，日志 SHA-256
+  `0A3A3712F49678776CB599AB86D796380E45CE0612E85B9BBDBCD8A5700B7C8C`）；环境与实际 jar 哈希见证据文件。
+
+**仍未实现/未验证**：R3-T04 的 TM/JobManager 故障后 checkpoint 恢复、运行可靠性治理与冲突/容量错误矩阵；
+R3-T05 的表达式与 WHERE；复合键、并行度 > 1、长稳/吞吐、exactly-once 承诺、保存点恢复（首期不做）与
+R3-T06 的生产门禁/既有全量链路回归。T03 的真机 E2E 不替代这些后续验收。

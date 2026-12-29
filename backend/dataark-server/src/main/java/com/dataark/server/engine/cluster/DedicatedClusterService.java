@@ -223,6 +223,8 @@ public class DedicatedClusterService {
         killResidual(instance);
         deleteQuietly(Path.of(instance.stateDir()).resolve("conf"));
         deleteQuietly(Path.of(instance.stateDir()).resolve("pid"));
+        // 每套专属集群的 lib 是独立目录（符号链接/复制），随实例释放一并清理。
+        deleteRecursively(Path.of(instance.stateDir()).resolve("lib"));
     }
 
     /** 兜底：按命令行匹配把残留进程杀掉（平台重启后没有 Process 句柄，只能这样找）。 */

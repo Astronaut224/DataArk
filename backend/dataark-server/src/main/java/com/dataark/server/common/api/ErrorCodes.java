@@ -35,6 +35,20 @@ public final class ErrorCodes {
     public static final String FLINK_SQL_SERVER_ID_CONFLICT = "FLINK_SQL_SERVER_ID_CONFLICT";
     /** 删除 Flink SQL 任务时存在活跃运行（R3-T03 起可触发）。 */
     public static final String FLINK_SQL_TASK_ACTIVE_RUN = "FLINK_SQL_TASK_ACTIVE_RUN";
+    /** 启动 Flink SQL 运行前静态/L4 校验未通过。 */
+    public static final String FLINK_SQL_VALIDATION_FAILED = "FLINK_SQL_VALIDATION_FAILED";
+    /** 启动时 L4 离线编译依赖不可用（未验证，不得启动）。 */
+    public static final String FLINK_SQL_L4_UNAVAILABLE = "FLINK_SQL_L4_UNAVAILABLE";
+    /** 启动时元数据/校验输入不可用（未验证，不得启动）。 */
+    public static final String FLINK_SQL_UNVERIFIED = "FLINK_SQL_UNVERIFIED";
+    /** 启动时结构指纹与保存时不一致（结构漂移，需重新保存版本）。 */
+    public static final String FLINK_SQL_STRUCTURE_CHANGED = "FLINK_SQL_STRUCTURE_CHANGED";
+    /** Flink SQL 运行必须走专属集群，但专属集群能力未启用。 */
+    public static final String FLINK_SQL_DEDICATED_DISABLED = "FLINK_SQL_DEDICATED_DISABLED";
+    /** SQL Client / Flink home / 连接器 jar 配置缺失，无法提交运行。 */
+    public static final String FLINK_SQL_ENGINE_NOT_CONFIGURED = "FLINK_SQL_ENGINE_NOT_CONFIGURED";
+    /** SQL Client 提交失败（运行记录保留 FAILED，专属集群与临时文件已清理）。 */
+    public static final String FLINK_SQL_SUBMIT_FAILED = "FLINK_SQL_SUBMIT_FAILED";
     public static final String INTERNAL_ERROR = "INTERNAL_ERROR";
 
     /* ---------- 统一登录（SSO，docs/SSO-INTEGRATION-PLAN.md） ---------- */

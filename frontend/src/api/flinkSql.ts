@@ -3,6 +3,7 @@ import { unwrap } from './envelope'
 import type { ApiEnvelope } from '@/types/api'
 import type {
   FlinkSqlCapabilities,
+  FlinkSqlRun,
   FlinkSqlSaveTaskPayload,
   FlinkSqlTask,
   FlinkSqlTaskVersion,
@@ -91,5 +92,43 @@ export function validateStoredFlinkSqlTask(id: string): Promise<FlinkSqlValidate
     http.post<ApiEnvelope<FlinkSqlValidateResult>>(`${TASKS}/${encodeURIComponent(id)}/validate`, null, {
       timeout: 45000,
     }),
+  )
+}
+
+/** 启动一次运行：服务端重验、申请专属集群并用 SQL Client 提交；可能等待较久。 */
+export function startFlinkSqlRun(taskId: string): Promise<FlinkSqlRun> {
+  return unwrap(
+    http.post<ApiEnvelope<FlinkSqlRun>>(
+      `${TASKS}/${encodeURIComponent(taskId)}/runs`,
+      null,
+      { timeout: 200_000 },
+    ),
+  )
+}
+
+export function listFlinkSqlRuns(taskId: string): Promise<FlinkSqlRun[]> {
+  return unwrap(
+    http.get<ApiEnvelope<FlinkSqlRun[]>>(`${TASKS}/${encodeURIComponent(taskId)}/runs`, {
+      timeout: 20_000,
+    }),
+  )
+}
+
+export function getFlinkSqlRun(runId: string): Promise<FlinkSqlRun> {
+  return unwrap(
+    http.get<ApiEnvelope<FlinkSqlRun>>(`${BASE}/runs/${encodeURIComponent(runId)}`, {
+      timeout: 20_000,
+    }),
+  )
+}
+
+/** 停止 = 取消（不生成保存点）；服务端取消后回收专属集群。 */
+export function stopFlinkSqlRun(runId: string): Promise<FlinkSqlRun> {
+  return unwrap(
+    http.post<ApiEnvelope<FlinkSqlRun>>(
+      `${BASE}/runs/${encodeURIComponent(runId)}/stop`,
+      null,
+      { timeout: 30_000 },
+    ),
   )
 }

@@ -106,6 +106,52 @@ public class FlinkSqlTaskService {
     public FlinkSqlValidateResponse validateStored(String id) {
         FlinkSqlTaskRecord task = requireTask(id);
         FlinkSqlTaskVersionRecord current = requireVersion(id, task.currentVersion());
+        StoredCheck check = checkStored(task, current);
+        FlinkSqlValidateResponse response = validateService.response(check.effective());
+        String codes = response.problems().stream()
+                .map(FlinkSqlValidateResponse.Problem::code).distinct().limit(12)
+                .collect(Collectors.joining(","));
+        auditLogRepository.record("FLINK_SQL_VALIDATE", "flink_sql_task", id,
+                "task=" + id + ",version=" + task.currentVersion()
+                        + ",status=" + response.status()
+                        + (codes.isEmpty() ? "" : ",problems=" + codes));
+        return response;
+    }
+
+    /**
+     * 启动前门禁：按已保存当前版本重新校验（含 L4）、比对结构指纹、目标表独占与 server-id 唯一性。
+     *
+     * <p>通过后返回当前元数据与引擎评估，运行服务据此在提交时用真实凭据重新渲染 SQL；
+     * 任何一项不通过都以 409 + 稳定错误码拒绝，不产生 RUNNING 运行。
+     */
+    public StartableVersion prepareStart(String id) {
+        FlinkSqlTaskRecord task = requireTask(id);
+        FlinkSqlTaskVersionRecord current = requireVersion(id, task.currentVersion());
+        StoredCheck check = checkStored(task, current);
+        if (check.drift()) {
+            throw startRejected(ErrorCodes.FLINK_SQL_STRUCTURE_CHANGED,
+                    "已保存版本的结构指纹与当前元数据不一致，不能启动", check);
+        }
+        FlinkSqlStatus status = check.evaluation().result().status();
+        if (status == FlinkSqlStatus.L4_UNAVAILABLE) {
+            throw startRejected(ErrorCodes.FLINK_SQL_L4_UNAVAILABLE,
+                    "L4 离线编译不可用（未验证），不能启动", check);
+        }
+        if (status == FlinkSqlStatus.UNVERIFIED) {
+            throw startRejected(ErrorCodes.FLINK_SQL_UNVERIFIED,
+                    "必需元数据或校验输入不可用（未验证），不能启动", check);
+        }
+        if (status != FlinkSqlStatus.PASSED || !check.evaluation().passed()) {
+            throw startRejected(ErrorCodes.FLINK_SQL_VALIDATION_FAILED,
+                    "Flink SQL 校验未通过，不能启动", check);
+        }
+        ensureTargetExclusive(id, check.spec());
+        serverIdAllocator.ensureAvailable(id, check.spec().leftServerId(),
+                check.spec().rightServerId());
+        return new StartableVersion(task, current, check.spec(), check.evaluation());
+    }
+
+    private StoredCheck checkStored(FlinkSqlTaskRecord task, FlinkSqlTaskVersionRecord current) {
         FlinkSqlTaskSpecDocument spec = readSpec(current);
         FlinkSqlValidateRequest request = new FlinkSqlValidateRequest(
                 spec.sourceDatasourceId(), spec.leftTable(), spec.rightTable(),
@@ -128,22 +174,22 @@ public class FlinkSqlTaskService {
             FlinkSqlValidationResult changed = new FlinkSqlValidationResult(
                     FlinkSqlStatus.FAILED, List.copyOf(problems), null, null,
                     evaluation.result().l4());
-            effective = new Evaluation(evaluation.request(), evaluation.source(),
+            effective = new Evaluation(evaluation.request(), evaluation.input(), evaluation.source(),
                     evaluation.sink(), evaluation.leftSchema(), evaluation.rightSchema(),
                     evaluation.sinkSchema(), evaluation.leftTable(), evaluation.rightTable(),
                     evaluation.sinkTable(), changed, evaluation.metadataComplete(),
                     evaluation.leftFingerprint(), evaluation.rightFingerprint(),
                     evaluation.targetFingerprint());
         }
-        FlinkSqlValidateResponse response = validateService.response(effective);
-        String codes = response.problems().stream()
-                .map(FlinkSqlValidateResponse.Problem::code).distinct().limit(12)
-                .collect(Collectors.joining(","));
-        auditLogRepository.record("FLINK_SQL_VALIDATE", "flink_sql_task", id,
-                "task=" + id + ",version=" + task.currentVersion()
-                        + ",status=" + response.status()
-                        + (codes.isEmpty() ? "" : ",problems=" + codes));
-        return response;
+        return new StoredCheck(spec, evaluation, effective, drift);
+    }
+
+    private static ApiException startRejected(String code, String head, StoredCheck check) {
+        String problems = check.effective().result().problems().stream()
+                .map(problem -> problem.code() + " " + problem.message())
+                .distinct().limit(8).collect(Collectors.joining("；"));
+        return new ApiException(HttpStatus.CONFLICT, code,
+                head + (problems.isEmpty() ? "" : "：" + problems));
     }
 
     // ------------------------------------------------------------------ 写
@@ -403,5 +449,15 @@ public class FlinkSqlTaskService {
 
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    /** 已保存版本的复验视图（同时保留原始评估与结构漂移后的失败结果）。 */
+    private record StoredCheck(FlinkSqlTaskSpecDocument spec, Evaluation evaluation,
+                               Evaluation effective, boolean drift) {
+    }
+
+    /** 启动门禁通过上下文：运行服务只在此基础上提交，不能绕过 T02/T03 的校验与独占检查。 */
+    public record StartableVersion(FlinkSqlTaskRecord task, FlinkSqlTaskVersionRecord version,
+                                   FlinkSqlTaskSpecDocument spec, Evaluation evaluation) {
     }
 }

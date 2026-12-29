@@ -3397,8 +3397,8 @@ paths:
       operationId: deleteFlinkSqlTask
       summary: 删除 Flink SQL 任务（无活跃运行时才允许）
       description: |
-        本票（R3-T02）没有运行表，活跃运行检查由 FlinkSqlRunGuard 提供；
-        存在活跃运行时 409 + FLINK_SQL_TASK_ACTIVE_RUN。删除任务会级联删除其不可变版本。
+        存在活跃运行时 409 + FLINK_SQL_TASK_ACTIVE_RUN（SUBMITTING/RUNNING/STOPPING）。
+        删除任务会级联删除其不可变版本与运行记录。
       responses:
         '200':
           description: 已删除
@@ -3511,6 +3511,145 @@ paths:
           $ref: '#/components/responses/FlinkSqlDisabled'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /v1/flink-sql/tasks/{id}/runs:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [flink-sql]
+      operationId: startFlinkSqlRun
+      summary: 启动 Flink SQL 运行（专属集群 + 锁定版本 SQL Client 提交）
+      description: |
+        只使用任务当前保存的不可变版本；启动前重新执行全部静态校验/L4、结构指纹、目标表独占
+        与 server-id 唯一性检查。申请每运行专属 Flink 集群（并行度固定 1，不占共享集群、不排队），
+        提交时解密数据源密码，生成完整 Flink SQL（两条 mysql-cdc DDL + Doris UNIQUE KEY sink
+        （sink.enable-delete=true）+ INSERT），写入仅属主可读写的 0600 临时文件并交给
+        锁定版本 Flink SQL Client；临时文件在提交后删除。作业开启 checkpoint（间隔/保留数沿用平台，
+        目录沿用专属集群 conf 与重启策略）。
+
+        提交失败时运行记录保留 FAILED、消息脱敏，专属集群与临时文件均清理；不会伪造 RUNNING。
+        运行不提供补流、核对、编排、保存点或恢复接口。审计 FLINK_SQL_RUN_START，不含 SQL 原文/凭据。
+        功能关闭时 403 + FLINK_SQL_DISABLED。
+      responses:
+        '201':
+          description: 已创建运行记录（提交成功为 RUNNING/SUBMITTING；提交失败也保留 FAILED 记录）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  data:
+                    $ref: '#/components/schemas/FlinkSqlRunView'
+        '403':
+          $ref: '#/components/responses/FlinkSqlDisabled'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: |
+            已有活跃运行（FLINK_SQL_TASK_ACTIVE_RUN）、启动前校验失败（FLINK_SQL_VALIDATION_FAILED /
+            FLINK_SQL_L4_UNAVAILABLE / FLINK_SQL_UNVERIFIED）、结构漂移（FLINK_SQL_STRUCTURE_CHANGED）、
+            目标表/server-id 冲突、专属集群未启用（FLINK_SQL_DEDICATED_DISABLED）、引擎未配置
+            （FLINK_SQL_ENGINE_NOT_CONFIGURED）或容量不足；不会产生假 RUNNING。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    get:
+      tags: [flink-sql]
+      operationId: listFlinkSqlRuns
+      summary: Flink SQL 运行列表（刷新活跃运行的真实 Flink 状态）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 按创建时间倒序的运行列表；活跃运行按专属集群同一 RPC/REST 端点刷新
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FlinkSqlRunView'
+        '403':
+          $ref: '#/components/responses/FlinkSqlDisabled'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/flink-sql/runs/{runId}:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [flink-sql]
+      operationId: getFlinkSqlRun
+      summary: Flink SQL 运行详情（刷新活跃运行状态）
+      responses:
+        '200':
+          description: 脱敏运行摘要（不含 SQL、口令或专属集群管理端点）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  data:
+                    $ref: '#/components/schemas/FlinkSqlRunView'
+        '403':
+          $ref: '#/components/responses/FlinkSqlDisabled'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/flink-sql/runs/{runId}/stop:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [flink-sql]
+      operationId: stopFlinkSqlRun
+      summary: 停止 Flink SQL 运行（取消，不生成保存点；回收专属集群）
+      description: |
+        通过该运行专属集群的同一端点发送 Flink cancel（不提供 savepoint/优雅停止）。
+        取消成功后状态收敛为 CANCELED/STOPPED 并释放专属集群；终态重复调用幂等返回当前记录。
+        运行尚未拿到 jobId 时拒绝（409）。审计 FLINK_SQL_RUN_STOP，不含 SQL 原文/凭据。
+      responses:
+        '200':
+          description: 已请求取消；返回当前运行状态（可能仍为 STOPPING，由列表/详情刷新收敛）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  data:
+                    $ref: '#/components/schemas/FlinkSqlRunView'
+        '403':
+          $ref: '#/components/responses/FlinkSqlDisabled'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 尚未提交成功（无 jobId）或缺少专属集群端点等不可停止状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
 
 components:
   securitySchemes:
@@ -6827,3 +6966,28 @@ components:
         createdBy: { type: string }
         sqlPreviewMasked: { type: string, nullable: true }
         spec: { $ref: '#/components/schemas/FlinkSqlTaskSpec' }
+
+    FlinkSqlRunView:
+      type: object
+      description: 一次 Flink SQL 运行的脱敏摘要（不含 SQL、口令或专属集群管理端点）
+      properties:
+        id: { type: string, example: fsqlrun_0123456789abcdef }
+        taskId: { type: string }
+        taskName: { type: string }
+        taskVersion: { type: integer }
+        jobId: { type: string, nullable: true, example: 0123456789abcdef0123456789abcdef }
+        jobName: { type: string, description: 可追踪到任务/版本/运行 }
+        status:
+          type: string
+          enum: [SUBMITTING, RUNNING, STOPPING, STOPPED, CANCELED, FAILED, FINISHED]
+          description: 不使用 QUEUED；同一任务同一时刻最多一个活跃运行
+        trigger: { type: string, example: SUBMIT }
+        parallelism: { type: integer, example: 1 }
+        message: { type: string, nullable: true, description: 脱敏后的状态说明/基本失败原因 }
+        flinkState: { type: string, nullable: true, description: Flink 原始状态 }
+        clusterId: { type: string, nullable: true, description: 本次运行的专属集群实例 ID }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        startedAt: { type: string, format: date-time, nullable: true }
+        endedAt: { type: string, format: date-time, nullable: true }
+        updatedAt: { type: string, format: date-time }

@@ -98,6 +98,7 @@ public class FlinkSqlValidateService {
         TableSchema leftSchema = null;
         TableSchema rightSchema = null;
         TableSchema sinkSchema = null;
+        FlinkSqlDraftInput draftInput = null;
         String leftTable = bareTable(request.leftTable());
         String rightTable = bareTable(request.rightTable());
         String sinkTable = bareTable(request.sinkTable());
@@ -134,7 +135,7 @@ public class FlinkSqlValidateService {
                 leftTable = effectiveTable(leftSchema, leftTable);
                 rightTable = effectiveTable(rightSchema, rightTable);
                 sinkTable = effectiveTable(sinkSchema, sinkTable);
-                FlinkSqlDraftInput input = new FlinkSqlDraftInput(
+                draftInput = new FlinkSqlDraftInput(
                         request.sqlText(),
                         sourceTable(leftSchema, leftTable, source.get()),
                         sourceTable(rightSchema, rightTable, source.get()),
@@ -146,7 +147,7 @@ public class FlinkSqlValidateService {
                                 sink.get().httpPort(), sink.get().database(),
                                 sink.get().username()),
                         leftServerId, rightServerId, labelPrefix);
-                result = new FlinkSqlDraftCompiler(offlineCompiler, capabilities).validate(input);
+                result = new FlinkSqlDraftCompiler(offlineCompiler, capabilities).validate(draftInput);
             }
         }
 
@@ -159,7 +160,7 @@ public class FlinkSqlValidateService {
         String targetFingerprint = sinkSchema == null ? null
                 : FlinkSqlStructureFingerprint.target(sinkSchema,
                 sink.map(DataSourceRecord::database).orElse(""));
-        return new Evaluation(request, source.orElse(null), sink.orElse(null),
+        return new Evaluation(request, draftInput, source.orElse(null), sink.orElse(null),
                 leftSchema, rightSchema, sinkSchema, leftTable, rightTable, sinkTable,
                 result, metadataComplete, leftFingerprint, rightFingerprint, targetFingerprint);
     }
@@ -350,6 +351,7 @@ public class FlinkSqlValidateService {
      * 一次完整评估的中间结果（不直接序列化给客户端）。
      *
      * @param request         校验输入（保存时来自服务端请求 / 已保存快照）
+     * @param input           引擎渲染输入（元数据不完整时为 null；不含凭据）
      * @param source          源数据源非敏感记录（不存在为 null）
      * @param sink            目标数据源非敏感记录
      * @param leftSchema      左表结构（未读到为 null）
@@ -366,6 +368,7 @@ public class FlinkSqlValidateService {
      */
     public record Evaluation(
             FlinkSqlValidateRequest request,
+            FlinkSqlDraftInput input,
             DataSourceRecord source,
             DataSourceRecord sink,
             TableSchema leftSchema,

@@ -25,6 +25,10 @@ vi.mock('@/api/flinkSql', () => ({
   listFlinkSqlTaskVersions: vi.fn(),
   getFlinkSqlTaskVersion: vi.fn(),
   validateStoredFlinkSqlTask: vi.fn(),
+  startFlinkSqlRun: vi.fn(),
+  listFlinkSqlRuns: vi.fn(),
+  getFlinkSqlRun: vi.fn(),
+  stopFlinkSqlRun: vi.fn(),
   isFlinkSqlDisabled: vi.fn(() => false),
 }))
 
@@ -175,6 +179,7 @@ const updateMock = vi.mocked(flinkSqlApi.updateFlinkSqlTask)
 const deleteMock = vi.mocked(flinkSqlApi.deleteFlinkSqlTask)
 const listVersionsMock = vi.mocked(flinkSqlApi.listFlinkSqlTaskVersions)
 const getVersionMock = vi.mocked(flinkSqlApi.getFlinkSqlTaskVersion)
+const listRunsMock = vi.mocked(flinkSqlApi.listFlinkSqlRuns)
 const listTablesMock = vi.mocked(metadataApi.listTables)
 const readSchemaMock = vi.mocked(metadataApi.readTableSchema)
 const confirmMock = vi.mocked(confirmDanger)
@@ -233,6 +238,7 @@ beforeEach(() => {
   deleteMock.mockResolvedValue(undefined)
   listVersionsMock.mockResolvedValue([version(2), version(1)])
   getVersionMock.mockResolvedValue(version(1))
+  listRunsMock.mockResolvedValue([])
   listTablesMock.mockImplementation(async (datasourceId: string) =>
     datasourceId === 'src'
       ? [{ name: 'orders' }, { name: 'customers' }]
@@ -336,6 +342,18 @@ describe('FlinkSqlTasksPanel', () => {
     expect(wrapper.find('[data-test="flink-sql-snapshot-preview"]').text()).toContain("'password' = '******'")
     expect(wrapper.find('[data-test="flink-sql-snapshot-model"]').text()).toContain('o.customer_id = c.id')
     expect(wrapper.find('[data-test="flink-sql-snapshot-fingerprints"]').text()).toContain('b'.repeat(64))
+    wrapper.unmount()
+  })
+
+  it('运行入口：打开独立运行记录弹窗并读取该任务运行列表', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+    await wrapper.find('[data-test="flink-sql-runs-fsql_1"]').trigger('click')
+    await flushPromises()
+
+    expect(listRunsMock).toHaveBeenCalledWith('fsql_1')
+    expect(wrapper.find('[data-test="flink-sql-runs-dialog"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="flink-sql-runs-table"]').text()).toContain('暂无运行记录')
     wrapper.unmount()
   })
 

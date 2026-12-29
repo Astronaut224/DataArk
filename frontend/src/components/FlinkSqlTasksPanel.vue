@@ -8,6 +8,7 @@ import {
 } from '@/api/flinkSql'
 import FlinkSqlTaskDetailDialog from '@/components/FlinkSqlTaskDetailDialog.vue'
 import FlinkSqlTaskEditorDialog from '@/components/FlinkSqlTaskEditorDialog.vue'
+import FlinkSqlRunsDialog from '@/components/FlinkSqlRunsDialog.vue'
 import FlinkSqlVersionsDialog from '@/components/FlinkSqlVersionsDialog.vue'
 import { confirmDanger, errorMessage, notifyError, notifySuccess } from '@/utils/feedback'
 import type { DataSource } from '@/types/datasource'
@@ -31,6 +32,9 @@ const detailLoadingId = ref('')
 
 const versionsVisible = ref(false)
 const versionsTask = ref<FlinkSqlTask | null>(null)
+
+const runsVisible = ref(false)
+const runsTask = ref<FlinkSqlTask | null>(null)
 
 const deletingId = ref('')
 
@@ -76,6 +80,11 @@ async function openDetail(task: FlinkSqlTask): Promise<void> {
 function openVersions(task: FlinkSqlTask): void {
   versionsTask.value = task
   versionsVisible.value = true
+}
+
+function openRuns(task: FlinkSqlTask): void {
+  runsTask.value = task
+  runsVisible.value = true
 }
 
 function openFromVersion(version: FlinkSqlTaskVersion): void {
@@ -139,7 +148,7 @@ onMounted(() => {
         </div>
         <p class="da-page-sub">
           独立任务模型与不可变版本：修改产生新版本，历史版本只读；保存前必须通过静态校验与 L4 离线编译。
-          当前阶段只保存与复验，不提交运行作业。
+          启动使用保存版本并申请专属集群，停止即取消（不生成保存点）。
         </p>
       </div>
       <div class="da-page-actions">
@@ -188,7 +197,7 @@ onMounted(() => {
         <el-table-column label="更新时间" min-width="170">
           <template #default="{ row }">{{ formatTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="300">
+        <el-table-column label="操作" width="380">
           <template #default="{ row }">
             <div class="table-actions">
               <el-button
@@ -218,6 +227,14 @@ onMounted(() => {
               </el-button>
               <el-button
                 link
+                type="primary"
+                :data-test="`flink-sql-runs-${row.id}`"
+                @click="openRuns(row)"
+              >
+                运行
+              </el-button>
+              <el-button
+                link
                 type="danger"
                 :loading="deletingId === row.id"
                 :data-test="`flink-sql-delete-${row.id}`"
@@ -244,6 +261,7 @@ onMounted(() => {
       :task="versionsTask"
       @reopen="openFromVersion"
     />
+    <FlinkSqlRunsDialog v-model="runsVisible" :task="runsTask" />
   </section>
 </template>
 

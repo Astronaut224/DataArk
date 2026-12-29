@@ -19,7 +19,12 @@ public record FlinkSqlType(Kind kind, int precision, int scale, int length) {
 
     private static final Pattern INT = Pattern.compile("^(?:int|integer)(?:\\(\\d+\\))?$");
     private static final Pattern BIGINT = Pattern.compile("^bigint(?:\\(\\d+\\))?$");
-    private static final Pattern DECIMAL = Pattern.compile("^decimal\\((\\d+),(\\d+)\\)$");
+    /**
+     * MySQL 报 decimal(p,s)；Doris 3.x 报 decimalv3(p, s)（旧版为 decimalv2）。
+     * 三者对首期类型矩阵等价，渲染时统一输出 Flink 的 DECIMAL(p,s)，不把存储引擎别名带进 Flink DDL。
+     */
+    private static final Pattern DECIMAL =
+            Pattern.compile("^decimal(?:v[23])?\\((\\d+),(\\d+)\\)$");
     private static final Pattern VARCHAR = Pattern.compile("^varchar\\((\\d+)\\)$");
 
     public static FlinkSqlType ofInt() {

@@ -3,10 +3,13 @@ package com.dataark.server.engine.cluster;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.dataark.server.config.EngineProperties;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * 专属集群配置生成与就绪判定的纯单元测试（不需要真的起 JVM）。
@@ -21,6 +24,9 @@ import org.junit.jupiter.api.Test;
  */
 class ProcessClusterProvisionerTest {
 
+    @TempDir
+    private Path temp;
+
     private final ProcessClusterProvisioner provisioner = new ProcessClusterProvisioner(
             new DedicatedClusterProperties(true, 2, 4096, 1024, 1024, 512, 512,
                     18500, 18510, 19000, 19010, 30, 5, 7, "./target/clusters-test"),
@@ -32,6 +38,18 @@ class ProcessClusterProvisionerTest {
         return new ClusterSpec("cl_test", "task_1", 3, "run_1", 2, 1024, 1024, 512, 512,
                 18500, 19000, Path.of("./target/clusters-test/clusters/cl_test"),
                 "file:///tmp/checkpoints/cl_test", savepointDir);
+    }
+
+    private ClusterSpec specAt(Path baseDir) {
+        return new ClusterSpec("cl_test", "task_1", 3, "run_1", 2, 1024, 1024, 512, 512,
+                18500, 19000, baseDir, "file:///tmp/checkpoints/cl_test",
+                "file:///tmp/savepoints");
+    }
+
+    private static List<String> names(Path dir) throws IOException {
+        try (var stream = Files.list(dir)) {
+            return stream.map(path -> path.getFileName().toString()).sorted().toList();
+        }
     }
 
     @Test
@@ -85,5 +103,64 @@ class ProcessClusterProvisionerTest {
         assertThat(ProcessClusterProvisioner.slotsAvailable(json)).isEqualTo(1);
         assertThat(ProcessClusterProvisioner.slotsAvailable("{}")).isEqualTo(-1);
         assertThat(ProcessClusterProvisioner.slotsAvailable(null)).isEqualTo(-1);
+    }
+
+    @Test
+    @DisplayName("每套专属集群 lib：链接 Flink 发行包与 mysql/doris 连接器，不修改共享 lib")
+    void prepareLibBuildsPrivateClasspath() throws IOException {
+        Path flinkHome = temp.resolve("flink");
+        Path flinkLib = Files.createDirectories(flinkHome.resolve("lib"));
+        Files.writeString(flinkLib.resolve("flink-dist-1.20.1.jar"), "x");
+        Files.writeString(flinkLib.resolve("flink-table-runtime-1.20.1.jar"), "x");
+        Path cdcHome = temp.resolve("flink-cdc");
+        Path cdcLib = Files.createDirectories(cdcHome.resolve("lib"));
+        Files.writeString(cdcLib.resolve("flink-cdc-pipeline-connector-mysql-3.7.0.jar"), "x");
+        Files.writeString(cdcLib.resolve("flink-cdc-pipeline-connector-doris-3.7.0.jar"), "x");
+        Files.writeString(cdcLib.resolve("mysql-connector-j-8.0.33.jar"), "x");
+        Files.writeString(cdcLib.resolve("flink-cdc-dist-3.7.0.jar"), "x");
+
+        ProcessClusterProvisioner privateProvisioner = new ProcessClusterProvisioner(
+                new DedicatedClusterProperties(true, 2, 4096, 1024, 1024, 512, 512,
+                        18500, 18510, 19000, 19010, 30, 5, 7, temp.resolve("state").toString()),
+                new EngineProperties(cdcHome.toString(), flinkHome.toString(),
+                        "http://flink-jm:8081", List.of(), List.of(), 60,
+                        "file:///tmp/savepoints", 15, 512, 3600, 30, true, true, 20, 0, 64,
+                        null, null, null, 3));
+        ClusterSpec spec = specAt(temp.resolve("cluster"));
+
+        Path lib = privateProvisioner.prepareLib(spec);
+
+        assertThat(lib).isEqualTo(spec.baseDir().resolve("lib"));
+        assertThat(lib.getParent()).isEqualTo(spec.baseDir());
+        assertThat(names(lib))
+                .containsExactlyInAnyOrder("flink-dist-1.20.1.jar",
+                        "flink-table-runtime-1.20.1.jar",
+                        "flink-cdc-pipeline-connector-mysql-3.7.0.jar",
+                        "flink-cdc-pipeline-connector-doris-3.7.0.jar",
+                        "mysql-connector-j-8.0.33.jar");
+        assertThat(names(flinkLib)).hasSize(2);
+        assertThat(names(cdcLib)).hasSize(4);
+    }
+
+    @Test
+    @DisplayName("连接器缺失：启动前明确失败，不悄悄起一个跑不了 SQL 的集群")
+    void prepareLibRejectsMissingConnectors() throws IOException {
+        Path flinkHome = temp.resolve("flink");
+        Path flinkLib = Files.createDirectories(flinkHome.resolve("lib"));
+        Files.writeString(flinkLib.resolve("flink-dist-1.20.1.jar"), "x");
+        Path cdcHome = temp.resolve("flink-cdc");
+        Files.createDirectories(cdcHome.resolve("lib"));
+        ProcessClusterProvisioner privateProvisioner = new ProcessClusterProvisioner(
+                new DedicatedClusterProperties(true, 2, 4096, 1024, 1024, 512, 512,
+                        18500, 18510, 19000, 19010, 30, 5, 7, temp.resolve("state").toString()),
+                new EngineProperties(cdcHome.toString(), flinkHome.toString(),
+                        "http://flink-jm:8081", List.of(), List.of(), 60,
+                        "file:///tmp/savepoints", 15, 512, 3600, 30, true, true, 20, 0, 64,
+                        null, null, null, 3));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> privateProvisioner.prepareLib(specAt(temp.resolve("missing"))))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("Flink CDC lib 缺少 mysql/doris connector");
     }
 }

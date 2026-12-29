@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
@@ -65,16 +66,19 @@ public class ProcessClusterProvisioner implements ClusterProvisioner {
                     "flink-home 下找不到可执行的 bin/jobmanager.sh：" + flinkHome);
         }
         try {
+            Path lib = prepareLib(spec);
             Path conf = Files.createDirectories(spec.baseDir().resolve("conf"));
             Path logs = Files.createDirectories(spec.baseDir().resolve("log"));
             Path pids = Files.createDirectories(spec.baseDir().resolve("pid"));
             Files.writeString(conf.resolve("flink-conf.yaml"), confYaml(spec), StandardCharsets.UTF_8);
 
-            long jmPid = launch(bin.resolve("jobmanager.sh"), conf, logs, pids, "jobmanager.out");
+            long jmPid = launch(bin.resolve("jobmanager.sh"), conf, logs, pids, lib,
+                    "jobmanager.out");
             ClusterEndpoint endpoint = spec.endpoint();
             awaitJm(endpoint, logs.resolve("jobmanager.out"), jmPid);
 
-            long tmPid = launch(bin.resolve("taskmanager.sh"), conf, logs, pids, "taskmanager.out");
+            long tmPid = launch(bin.resolve("taskmanager.sh"), conf, logs, pids, lib,
+                    "taskmanager.out");
             awaitTm(endpoint, logs.resolve("taskmanager.out"), tmPid, spec.slots());
             log.info("专属集群已就绪 cluster={} task={} v{} rest={} slots={} memory={}MiB",
                     spec.clusterId(), spec.taskId(), spec.taskVersion(), endpoint.restUrl(),
@@ -86,10 +90,11 @@ public class ProcessClusterProvisioner implements ClusterProvisioner {
     }
 
     /** 起一个 Flink 进程（start-foreground，PID 就是 JVM 本身）。 */
-    private long launch(Path script, Path conf, Path logs, Path pids, String outFile)
+    private long launch(Path script, Path conf, Path logs, Path pids, Path lib, String outFile)
             throws IOException {
         ProcessBuilder builder = new ProcessBuilder(List.of(script.toString(), "start-foreground"));
         builder.environment().put("FLINK_CONF_DIR", conf.toString());
+        builder.environment().put("FLINK_LIB_DIR", lib.toString());
         builder.environment().put("FLINK_LOG_DIR", logs.toString());
         builder.environment().put("FLINK_PID_DIR", pids.toString());
         // 日志按实例落盘：销毁前必须能把"为什么起不来/为什么挂"留下来（要求里的一条）
@@ -97,6 +102,72 @@ public class ProcessClusterProvisioner implements ClusterProvisioner {
         builder.redirectOutput(ProcessBuilder.Redirect.appendTo(logs.resolve(outFile).toFile()));
         Process process = builder.start();
         return process.pid();
+    }
+
+    /**
+     * 为这一套专属集群准备独立 lib：Flink home/lib 的全部 jar + Flink CDC lib 中
+     * mysql/doris pipeline connector 与 mysql-connector-j。不修改共享 FLINK_HOME/lib。
+     *
+     * <p>使用符号链接（不可用时退回复制）；连接器 jar 也供 SQL Client 进程通过
+     * {@code FLINK_LIB_DIR} 加载。缺少 Flink 发行包或连接器时启动前明确失败。
+     */
+    Path prepareLib(ClusterSpec spec) throws IOException {
+        Path flinkHome = Path.of(engine.flinkHome());
+        Path flinkLib = flinkHome.resolve("lib");
+        if (engine.flinkCdcHome() == null || engine.flinkCdcHome().isBlank()) {
+            throw new IOException("未配置 dataark.engine.flink-cdc-home，无法准备 Flink SQL 连接器");
+        }
+        Path cdcHome = Path.of(engine.flinkCdcHome());
+        Path cdcLib = cdcHome.resolve("lib");
+        if (!Files.isDirectory(flinkLib)) {
+            throw new IOException("Flink home 缺少 lib 目录：" + flinkHome);
+        }
+        if (!Files.isDirectory(cdcLib)) {
+            throw new IOException("Flink CDC home 缺少 lib 目录：" + cdcHome);
+        }
+        List<Path> flinkJars;
+        List<Path> cdcJars;
+        try (var stream = Files.list(flinkLib)) {
+            flinkJars = stream.filter(path -> path.getFileName().toString().endsWith(".jar"))
+                    .sorted().toList();
+        }
+        try (var stream = Files.list(cdcLib)) {
+            cdcJars = stream.filter(path -> {
+                String name = path.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+                return name.endsWith(".jar") && (name.startsWith("flink-cdc-pipeline-connector-mysql")
+                        || name.startsWith("flink-cdc-pipeline-connector-doris")
+                        || name.startsWith("mysql-connector-j"));
+            }).sorted().toList();
+        }
+        if (flinkJars.stream().noneMatch(path -> path.getFileName().toString()
+                .startsWith("flink-dist"))) {
+            throw new IOException("Flink lib 缺少 flink-dist jar：" + flinkLib);
+        }
+        boolean mysql = cdcJars.stream().anyMatch(path -> path.getFileName().toString()
+                .startsWith("flink-cdc-pipeline-connector-mysql"));
+        boolean doris = cdcJars.stream().anyMatch(path -> path.getFileName().toString()
+                .startsWith("flink-cdc-pipeline-connector-doris"));
+        boolean driver = cdcJars.stream().anyMatch(path -> path.getFileName().toString()
+                .startsWith("mysql-connector-j"));
+        if (!mysql || !doris || !driver) {
+            throw new IOException("Flink CDC lib 缺少 mysql/doris connector 或 mysql-connector-j："
+                    + cdcLib);
+        }
+        Path target = Files.createDirectories(spec.baseDir().resolve("lib"));
+        List<Path> all = new ArrayList<>(flinkJars);
+        all.addAll(cdcJars);
+        for (Path source : all) {
+            Path link = target.resolve(source.getFileName().toString());
+            if (Files.exists(link)) {
+                continue;
+            }
+            try {
+                Files.createSymbolicLink(link, source.toAbsolutePath());
+            } catch (UnsupportedOperationException | IOException | SecurityException e) {
+                Files.copy(source, link);
+            }
+        }
+        return target;
     }
 
     private void awaitJm(ClusterEndpoint endpoint, Path logFile, long pid) {

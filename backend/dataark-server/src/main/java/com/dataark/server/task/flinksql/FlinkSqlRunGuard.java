@@ -12,10 +12,16 @@ import org.springframework.stereotype.Component;
 @Component
 public class FlinkSqlRunGuard {
 
+    private final FlinkSqlRunRepository runRepository;
+
+    public FlinkSqlRunGuard(FlinkSqlRunRepository runRepository) {
+        this.runRepository = runRepository;
+    }
+
     /**
      * @return true 表示该任务存在活跃运行，删除必须被拒绝
      */
     public boolean hasActiveRun(String taskId) {
-        return false;
+        return runRepository.findActive(taskId).isPresent();
     }
 }

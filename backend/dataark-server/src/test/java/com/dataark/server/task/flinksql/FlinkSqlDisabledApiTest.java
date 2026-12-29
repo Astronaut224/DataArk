@@ -48,7 +48,7 @@ class FlinkSqlDisabledApiTest {
     }
 
     @Test
-    @DisplayName("R3-T02 任务/版本/复验接口：功能关闭全部 403")
+    @DisplayName("R3-T02/R3-T03 任务/版本/复验/运行接口：功能关闭全部 403")
     void taskEndpointsForbiddenByDefault() throws Exception {
         String body = "{\"name\":\"任务\",\"sourceDatasourceId\":\"s\",\"leftTable\":\"a\","
                 + "\"rightTable\":\"b\",\"sinkDatasourceId\":\"t\",\"sinkTable\":\"c\","
@@ -77,6 +77,18 @@ class FlinkSqlDisabledApiTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
         mvc.perform(post(base + "/fsql_x/validate"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
+        mvc.perform(post(base + "/fsql_x/runs"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
+        mvc.perform(get(base + "/fsql_x/runs"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
+        mvc.perform(get("/api/v1/flink-sql/runs/fsqlrun_x"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
+        mvc.perform(post("/api/v1/flink-sql/runs/fsqlrun_x/stop"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
     }

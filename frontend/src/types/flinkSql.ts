@@ -125,6 +125,36 @@ export interface FlinkSqlTask {
   spec: FlinkSqlTaskSpec
 }
 
+export type FlinkSqlRunStatus =
+  | 'SUBMITTING'
+  | 'RUNNING'
+  | 'STOPPING'
+  | 'STOPPED'
+  | 'CANCELED'
+  | 'FAILED'
+  | 'FINISHED'
+
+/** 一次 Flink SQL 运行（脱敏摘要，不含 SQL/口令/专属集群管理端点）。 */
+export interface FlinkSqlRun {
+  id: string
+  taskId: string
+  taskName: string
+  taskVersion: number
+  jobId?: string | null
+  jobName: string
+  status: FlinkSqlRunStatus
+  trigger: string
+  parallelism: number
+  message?: string | null
+  flinkState?: string | null
+  clusterId?: string | null
+  createdBy: string
+  createdAt: string
+  startedAt?: string | null
+  endedAt?: string | null
+  updatedAt: string
+}
+
 export interface FlinkSqlTaskVersion {
   version: number
   checksum: string
