@@ -235,6 +235,8 @@ PUT  /api/v1/auth/sso/setting     # 保存，立即生效，不需要重启
 | `NOT_FOUND` | 404 | 数据源/接口不存在 |
 | `CONFLICT` | 409 | 名称重复等唯一性冲突 |
 | `FORBIDDEN` | 403 | 主机不在白名单内 |
+| `ETL_DISABLED` | 403 | 实时 ETL 能力未启用（`dataark.etl.enabled=false`） |
+| `FLINK_SQL_DISABLED` | 403 | Flink SQL 流式任务未启用（`dataark.flink-sql.enabled=false`） |
 | `MASTER_KEY_MISSING` | 500 | 未配置 `DATAARK_MASTER_KEY`，无法保存/读取密码 |
 | `SECRET_DECRYPT_FAILED` | 500 | 密文被篡改、AAD 不匹配或密钥版本变化 |
 | `METADATA_READ_FAILED` | 502 | 远端读取元数据失败（连接/权限/表不存在于远端），原因已脱敏 |
@@ -608,6 +610,83 @@ SQL 模式（批次 S）下：
 构建器 → SQL 仅生成候选，不保证保存通过；SQL 模式仍要求目标写入列全覆盖。
 
 **不会提交 Flink 作业**：静态与 L4 都在服务端离线完成，因此前端频繁校验不会在集群堆作业。
+
+---
+
+## 5.6 Flink SQL 流式任务校验（路线 3 / R3-T01）
+
+独立任务类型与命名空间（`/api/v1/flink-sql/**`），不改现有 CDC 任务、批次 S/ETL 的接口与模型。
+首期规格见 [ETL-FLINK-SQL-STREAMING-SPEC](ETL-FLINK-SQL-STREAMING-SPEC.md)（Issue #11）。
+
+**开关**：`dataark.flink-sql.enabled` 默认 `false`；关闭时前端入口隐藏，下列接口返回
+`403 FLINK_SQL_DISABLED`（语义是“本环境未启用该能力”，不是参数错误）。与 `dataark.etl.enabled` 独立。
+
+当前切片（R3-T01）只提供两个接口，**不保存任务、不提交作业**：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/flink-sql/capabilities` | 能力清单：类型/函数/运算符/投影形态/禁止项/限制/引擎版本 |
+| POST | `/api/v1/flink-sql/validate` | 草稿校验：只读元数据 → 静态校验 → L4 离线编译 → 四态结论/问题/脱敏 SQL 预览 |
+
+### 5.6.1 能力清单
+
+`GET /api/v1/flink-sql/capabilities` 返回服务端唯一真源（前端只展示/守卫，后端强制校验）：
+
+| 字段 | 说明 |
+|---|---|
+| `phase` | 当前阶段，R3-T01 为 `R3-T01` |
+| `types` | 当前已开放类型：`INT`、`DECIMAL(p,s)`、`VARCHAR(n)`（BIGINT 等未验证类型不在清单） |
+| `functions` | 当前为空；函数逐项经 L4 + 真机证据后开放 |
+| `operators` | 当前为 `=` 与 `AND`（仅用于 ON 等值连接） |
+| `projections` | 当前为裸列与列别名 |
+| `forbidden` | 当前拒绝的 JOIN/子查询/聚合/窗口/*/函数/注释/多语句等 |
+| `limits` | SQL ≤ 8000 字符、恰好两表、并行度固定 1 等 |
+| `engine` | Flink / Flink CDC / Doris connector 版本 |
+| `expressionsSupported` / `whereSupported` | R3-T01 均为 `false`（R3-T05 开放） |
+
+### 5.6.2 草稿校验
+
+`POST /api/v1/flink-sql/validate`，请求字段：
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `sourceDatasourceId` | 是 | 源 MySQL 数据源（两张源表必须同源） |
+| `leftTable` | 是 | FROM 表（左表，决定目标键） |
+| `rightTable` | 是 | INNER JOIN 表（右表，必须唯一） |
+| `sinkDatasourceId` | 是 | 目标 Doris 数据源 |
+| `sinkTable` | 是 | 人工预建的 Doris UNIQUE KEY 表 |
+| `sqlText` | 否 | 受控 SELECT 原文；空/超长/非法由校验返回结构化问题（不是 400） |
+
+响应 `data`：
+
+- `status`：`PASSED` / `FAILED` / `L4_UNAVAILABLE` / `UNVERIFIED`，**四态不可折叠**；
+- `stages`：`static` 与 `l4` 各自 `executed/passed/detail`；
+- `problems`：`code`（稳定问题码，`F1xx`）、`field`、`message`、`suggestion`、`position`（可空）；
+- `capabilities`：与能力清单同结构；
+- `previewSql`：仅静态校验通过时返回的**脱敏**生成 SQL（口令固定 `******`）；
+- `l4`：`available` / `compiled` / `detail`。
+
+**静态校验范围（R3-T01）**：单条 SELECT、恰好两张同源 MySQL 表、`FROM` 必须为左表、`INNER JOIN` 必须为右表；
+每表必须起别名、列必须别名限定；ON 只支持两表列之间的 `=` 与 `AND`；右表 ON 列集合必须包含右表主键/唯一键；
+投影只支持直通列/列别名，不支持 `*`；输出列按名称必须覆盖目标表全部列（顺序可不同）；
+目标 Doris 表必须是已存在的 UNIQUE KEY 表，目标 Unique Key 必须由左表主键直通映射；
+源/目标列类型只支持能力清单中的 `INT / DECIMAL(p,s) / VARCHAR(n)`（且必须类型兼容）。
+
+**拒绝示例**：表达式与 WHERE 在当前切片返回 `F113 / F114`（“暂未开放”，R3-T05 完整支持）；
+`LEFT/RIGHT/FULL/CROSS JOIN` 返回 `F130`；右表连接键不唯一返回 `F132`；目标键不来自左表主键返回 `F134`；
+投影缺列/多列返回 `F140 / F141`；未声明类型返回 `F150 / F151 / F153`。
+
+**L4 离线编译**：服务端用锁定版本 Flink 1.20.1 + Flink CDC 3.7.0-1.20 连接器 classpath，在进程级复用的独立类加载器中
+注册两张 `mysql-cdc` 源表与 Doris sink 的逻辑表 DDL，再用 `explainSql(INSERT)` 生成执行计划；**不提交作业、不连接源/目标库**。
+`L4_UNAVAILABLE` 表示依赖不可用（显示“未验证”），不得保存/启动。实现上，因 Doris connector 在
+`sink.enable-delete=true` 时会于规划期访问 FE 获取 Key 模型，离线编译使用同一 DDL 但临时将该选项覆盖为 `false`；
+真实预览仍保留 `sink.enable-delete=true`、`sink.enable-2pc=false`。
+
+**凭据与审计**：校验只读取元数据（服务端内部只读解密），请求/响应/预览/审计不含口令；预览口令固定掩码。
+校验动作写审计 `FLINK_SQL_VALIDATE`（操作者、两张源表与目标表、结论与问题码；不记录 SQL 原文）。
+
+**当前边界**：T01 不保存任务、不建版本、不提交运行；`previewSql` 中的两个 `server-id` 为占位区间、
+`sink.label-prefix` 为固定预览值，保存时由后续版本分配真实值。目标 Doris 表不会被自动创建或修改。
 
 ---
 

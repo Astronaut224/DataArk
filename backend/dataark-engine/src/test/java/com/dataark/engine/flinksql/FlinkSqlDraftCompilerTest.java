@@ -1,0 +1,315 @@
+package com.dataark.engine.flinksql;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+class FlinkSqlDraftCompilerTest {
+
+    private static final String VALID_SQL = """
+            SELECT c.name AS customer_name, o.id AS order_id, o.customer_id,
+                   o.amount, o.status
+            FROM orders o INNER JOIN customers c ON o.customer_id = c.id
+            """;
+
+    private static FlinkSqlOfflineCompiler passed(AtomicReference<List<String>> captured) {
+        return statements -> {
+            if (captured != null) {
+                captured.set(List.copyOf(statements));
+            }
+            return FlinkSqlCompileResult.passed();
+        };
+    }
+
+    private static FlinkSqlSourceTable left() {
+        return new FlinkSqlSourceTable("demo", "orders", List.of(
+                new FlinkSqlColumnSpec("id", "int", false),
+                new FlinkSqlColumnSpec("customer_id", "int", false),
+                new FlinkSqlColumnSpec("amount", "decimal(10,2)", false),
+                new FlinkSqlColumnSpec("status", "varchar(16)", true)),
+                List.of("id"), List.of(List.of("id")), false);
+    }
+
+    private static FlinkSqlSourceTable right() {
+        return new FlinkSqlSourceTable("demo", "customers", List.of(
+                new FlinkSqlColumnSpec("id", "int", false),
+                new FlinkSqlColumnSpec("name", "varchar(64)", false),
+                new FlinkSqlColumnSpec("tier", "varchar(8)", true)),
+                List.of("id"), List.of(List.of("id")), false);
+    }
+
+    private static FlinkSqlTargetTable target() {
+        return new FlinkSqlTargetTable("demo", "order_wide", "UNIQUE", List.of("order_id"), List.of(
+                new FlinkSqlColumnSpec("order_id", "int", false),
+                new FlinkSqlColumnSpec("customer_id", "int", false),
+                new FlinkSqlColumnSpec("amount", "decimal(12,2)", false),
+                new FlinkSqlColumnSpec("customer_name", "varchar(64)", false),
+                new FlinkSqlColumnSpec("status", "varchar(16)", true)), false);
+    }
+
+    private static FlinkSqlDraftInput input() {
+        return input(VALID_SQL, left(), right(), target());
+    }
+
+    private static FlinkSqlDraftInput input(String sql, FlinkSqlSourceTable left,
+                                            FlinkSqlSourceTable right, FlinkSqlTargetTable target) {
+        return new FlinkSqlDraftInput(sql, left, right, target,
+                new FlinkSqlDatasource("mysql.local", 3306, null, "demo", "ark"),
+                new FlinkSqlDatasource("doris.local", 9030, 8030, "demo", "ark"),
+                "5401-5402", "5403-5404", "dataark-flink-sql-preview");
+    }
+
+    @Test
+    @DisplayName("直通列双表 INNER JOIN：PASSED、查询模型按目标列顺序归一、预览脱敏")
+    void validDraftPasses() {
+        AtomicReference<List<String>> offline = new AtomicReference<>();
+        FlinkSqlValidationResult result = new FlinkSqlDraftCompiler(passed(offline))
+                .validate(input());
+
+        assertThat(result.status()).isEqualTo(FlinkSqlStatus.PASSED);
+        assertThat(result.problems()).isEmpty();
+        assertThat(result.query()).isNotNull();
+        assertThat(result.query().projections()).extracting(FlinkSqlQuery.Projection::targetColumn)
+                .containsExactly("order_id", "customer_id", "amount", "customer_name", "status");
+        assertThat(result.query().projections().get(0).sourceAlias()).isEqualTo("o");
+        assertThat(result.query().projections().get(0).sourceColumn()).isEqualTo("id");
+        assertThat(result.query().joinConditions())
+                .containsExactly(new FlinkSqlQuery.JoinCondition("customer_id", "id"));
+        assertThat(result.previewSql())
+                .contains("'password' = '******'")
+                .contains("'sink.enable-delete' = 'true'")
+                .contains("'sink.enable-2pc' = 'false'")
+                .contains("'server-id' = '5401-5402'")
+                .contains("'server-id' = '5403-5404'")
+                .contains("'table.identifier' = 'demo.order_wide'")
+                .doesNotContain("'sink.enable-delete' = 'false'");
+        assertThat(offline.get()).hasSize(4);
+        assertThat(offline.get().get(2)).contains("'sink.enable-delete' = 'false'");
+        assertThat(result.l4().compiled()).isTrue();
+    }
+
+    @Test
+    @DisplayName("裸 JOIN 等价 INNER JOIN；反引号、大小写与空白不影响结果")
+    void bareJoinAndBackticksAreEquivalent() {
+        String sql = """
+                select `o`.`id` as `order_id`, `o`.`customer_id`, `o`.`amount`,
+                       `o`.`status`, `c`.`name` as `customer_name`
+                from `orders` `o`
+                join `customers` `c` on `o`.`customer_id` = `c`.`id`
+                """;
+        FlinkSqlValidationResult result = new FlinkSqlDraftCompiler(passed(null))
+                .validate(input(sql, left(), right(), target()));
+        assertThat(result.status()).isEqualTo(FlinkSqlStatus.PASSED);
+        assertThat(result.query().projections()).extracting(FlinkSqlQuery.Projection::targetColumn)
+                .containsExactly("order_id", "customer_id", "amount", "customer_name", "status");
+    }
+
+    @Test
+    @DisplayName("空白占位与预览确定性：同输入渲染完全一致")
+    void previewIsDeterministic() {
+        FlinkSqlDraftCompiler compiler = new FlinkSqlDraftCompiler(passed(null));
+        String first = compiler.validate(input()).previewSql();
+        String second = compiler.validate(input()).previewSql();
+        assertThat(first).isEqualTo(second);
+    }
+
+    @Test
+    @DisplayName("表达式与 WHERE 在当前切片给出稳定问题码，不执行 L4")
+    void expressionsAndWhereRejectedInCurrentSlice() {
+        AtomicReference<List<String>> offline = new AtomicReference<>();
+        FlinkSqlDraftCompiler compiler = new FlinkSqlDraftCompiler(passed(offline));
+
+        FlinkSqlValidationResult expression = compiler.validate(input(VALID_SQL.replace(
+                "o.amount, o.status", "o.amount + 1 AS amount, o.status"), left(), right(), target()));
+        assertThat(expression.status()).isEqualTo(FlinkSqlStatus.FAILED);
+        assertThat(expression.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.UNSUPPORTED_EXPRESSION);
+        assertThat(offline.get()).isNull();
+
+        FlinkSqlValidationResult where = compiler.validate(input(VALID_SQL + " WHERE o.id > 0",
+                left(), right(), target()));
+        assertThat(where.status()).isEqualTo(FlinkSqlStatus.FAILED);
+        assertThat(where.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.WHERE_UNSUPPORTED);
+    }
+
+    @Test
+    @DisplayName("语法/边界：注释、多语句、超长、星号、未限定列、非 INNER JOIN")
+    void lexicalAndClauseRejections() {
+        FlinkSqlDraftCompiler compiler = new FlinkSqlDraftCompiler(passed(null));
+        assertCode(compiler, "SELECT o.id FROM orders o -- x\n INNER JOIN customers c ON o.customer_id=c.id",
+                FlinkSqlProblemCodes.SQL_COMMENT);
+        assertCode(compiler, "SELECT o.id FROM orders o; SELECT 1;", FlinkSqlProblemCodes.MULTI_STATEMENT);
+        assertCode(compiler, "SELECT * FROM orders o INNER JOIN customers c ON o.customer_id=c.id",
+                FlinkSqlProblemCodes.STAR_NOT_ALLOWED);
+        assertCode(compiler, "SELECT o.* FROM orders o INNER JOIN customers c ON o.customer_id=c.id",
+                FlinkSqlProblemCodes.STAR_NOT_ALLOWED);
+        assertCode(compiler, "SELECT id FROM orders o INNER JOIN customers c ON o.customer_id=c.id",
+                FlinkSqlProblemCodes.BARE_COLUMN);
+        assertCode(compiler, "SELECT o.id FROM orders o LEFT JOIN customers c ON o.customer_id=c.id",
+                FlinkSqlProblemCodes.JOIN_TYPE_UNSUPPORTED);
+        assertCode(compiler, "SELECT o.id FROM orders o INNER JOIN customers c ON o.customer_id=c.id "
+                        + "INNER JOIN customers d ON c.id=d.id",
+                FlinkSqlProblemCodes.JOIN_TYPE_UNSUPPORTED);
+        String tooLong = "SELECT o.id FROM orders o INNER JOIN customers c ON o.customer_id=c.id AND "
+                + "o.id=c.id AND ".repeat(2000);
+        assertCode(compiler, tooLong, FlinkSqlProblemCodes.SQL_TOO_LONG);
+    }
+
+    @Test
+    @DisplayName("别名限定与表顺序：未知别名、同别名、反序、错表")
+    void aliasAndTableReferenceRejections() {
+        FlinkSqlDraftCompiler compiler = new FlinkSqlDraftCompiler(passed(null));
+        FlinkSqlValidationResult unknownAlias = compiler.validate(input("""
+                SELECT x.id AS order_id, o.customer_id, o.amount, o.status, c.name AS customer_name
+                FROM orders o INNER JOIN customers c ON o.customer_id=c.id
+                """, left(), right(), target()));
+        assertThat(unknownAlias.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.UNKNOWN_ALIAS);
+
+        FlinkSqlValidationResult swapped = compiler.validate(input("""
+                SELECT c.id AS order_id, o.customer_id, o.amount, o.status, c.name AS customer_name
+                FROM customers c INNER JOIN orders o ON c.id=o.customer_id
+                """, left(), right(), target()));
+        assertThat(swapped.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.TABLE_MISMATCH);
+
+        FlinkSqlValidationResult wrongRight = compiler.validate(input(VALID_SQL.replace(
+                "customers c", "customers c INNER JOIN customers d ON c.id=d.id"), left(), right(), target()));
+        assertThat(wrongRight.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.JOIN_TYPE_UNSUPPORTED);
+    }
+
+    @Test
+    @DisplayName("JOIN 安全：右表 ON 列不含唯一键、同表比较、非等值")
+    void joinSafetyRejections() {
+        FlinkSqlDraftCompiler compiler = new FlinkSqlDraftCompiler(passed(null));
+        FlinkSqlValidationResult notUnique = compiler.validate(input(
+                VALID_SQL.replace("c.id\n", "c.tier\n"), left(), right(), target()));
+        assertThat(notUnique.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.RIGHT_KEY_NOT_UNIQUE);
+
+        FlinkSqlValidationResult sameTable = compiler.validate(input(
+                VALID_SQL.replace("o.customer_id = c.id", "o.customer_id = o.id"), left(), right(), target()));
+        assertThat(sameTable.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.JOIN_CONDITION_UNSUPPORTED);
+
+        FlinkSqlValidationResult nonEquality = compiler.validate(input(
+                VALID_SQL.replace("o.customer_id = c.id", "o.customer_id > c.id"), left(), right(), target()));
+        assertThat(nonEquality.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.JOIN_CONDITION_UNSUPPORTED);
+    }
+
+    @Test
+    @DisplayName("输出覆盖与目标键：缺列、多列、目标键来自右表、目标非 UNIQUE")
+    void coverageAndTargetKeyRejections() {
+        FlinkSqlDraftCompiler compiler = new FlinkSqlDraftCompiler(passed(null));
+
+        FlinkSqlValidationResult missing = compiler.validate(input("""
+                SELECT o.id AS order_id, o.customer_id, o.amount, o.status
+                FROM orders o INNER JOIN customers c ON o.customer_id=c.id
+                """, left(), right(), target()));
+        assertThat(missing.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.TARGET_COLUMN_MISSING);
+
+        FlinkSqlValidationResult extra = compiler.validate(input("""
+                SELECT o.id AS order_id, o.customer_id, o.amount, o.status,
+                       c.name AS customer_name, c.tier AS extra_col
+                FROM orders o INNER JOIN customers c ON o.customer_id=c.id
+                """, left(), right(), target()));
+        assertThat(extra.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.OUTPUT_NOT_IN_TARGET);
+
+        FlinkSqlValidationResult keyFromRight = compiler.validate(input("""
+                SELECT c.id AS order_id, o.customer_id, o.amount, o.status, c.name AS customer_name
+                FROM orders o INNER JOIN customers c ON o.customer_id=c.id
+                """, left(), right(), target()));
+        assertThat(keyFromRight.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.TARGET_KEY_NOT_FROM_LEFT_PK);
+
+        FlinkSqlTargetTable nonUnique = new FlinkSqlTargetTable("demo", "order_wide", "DUPLICATE",
+                List.of(), target().columns(), false);
+        FlinkSqlValidationResult targetNotUnique = compiler.validate(input(VALID_SQL, left(), right(), nonUnique));
+        assertThat(targetNotUnique.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.TARGET_NOT_UNIQUE_KEY);
+    }
+
+    @Test
+    @DisplayName("类型：不安全缩小拒绝；BIGINT 未进能力清单；未声明类型拒绝")
+    void typeRejections() {
+        FlinkSqlDraftCompiler compiler = new FlinkSqlDraftCompiler(passed(null));
+        FlinkSqlSourceTable narrower = new FlinkSqlSourceTable("demo", "orders", List.of(
+                new FlinkSqlColumnSpec("id", "int", false),
+                new FlinkSqlColumnSpec("customer_id", "int", false),
+                new FlinkSqlColumnSpec("amount", "decimal(20,2)", false),
+                new FlinkSqlColumnSpec("status", "varchar(16)", true)),
+                List.of("id"), List.of(List.of("id")), false);
+        FlinkSqlValidationResult mismatch = compiler.validate(input(VALID_SQL, narrower, right(), target()));
+        assertThat(mismatch.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.TYPE_INCOMPATIBLE);
+
+        FlinkSqlSourceTable withBigint = new FlinkSqlSourceTable("demo", "orders", List.of(
+                new FlinkSqlColumnSpec("id", "int", false),
+                new FlinkSqlColumnSpec("customer_id", "int", false),
+                new FlinkSqlColumnSpec("amount", "decimal(10,2)", false),
+                new FlinkSqlColumnSpec("status", "varchar(16)", true),
+                new FlinkSqlColumnSpec("big_id", "bigint", false)),
+                List.of("id"), List.of(List.of("id")), false);
+        FlinkSqlValidationResult bigint = compiler.validate(input(VALID_SQL, withBigint, right(), target()));
+        assertThat(bigint.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.TYPE_NOT_AVAILABLE);
+
+        FlinkSqlSourceTable withDateTime = new FlinkSqlSourceTable("demo", "orders", List.of(
+                new FlinkSqlColumnSpec("id", "int", false),
+                new FlinkSqlColumnSpec("customer_id", "int", false),
+                new FlinkSqlColumnSpec("amount", "decimal(10,2)", false),
+                new FlinkSqlColumnSpec("status", "varchar(16)", true),
+                new FlinkSqlColumnSpec("created_at", "datetime", false)),
+                List.of("id"), List.of(List.of("id")), false);
+        FlinkSqlValidationResult dateTime = compiler.validate(input(VALID_SQL, withDateTime, right(), target()));
+        assertThat(dateTime.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.SOURCE_TYPE_UNSUPPORTED);
+    }
+
+    @Test
+    @DisplayName("四态：元数据被截断=UNVERIFIED；L4 不可用=L4_UNAVAILABLE；L4 编译失败=FAILED")
+    void fourStatesAndL4Problems() {
+        FlinkSqlDraftCompiler compiler = new FlinkSqlDraftCompiler(passed(null));
+        FlinkSqlSourceTable truncated = new FlinkSqlSourceTable("demo", "orders", left().columns(),
+                left().primaryKey(), left().uniqueKeys(), true);
+        FlinkSqlValidationResult unverified = compiler.validate(input(VALID_SQL, truncated, right(), target()));
+        assertThat(unverified.status()).isEqualTo(FlinkSqlStatus.UNVERIFIED);
+        assertThat(unverified.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.METADATA_UNAVAILABLE);
+        assertThat(unverified.previewSql()).isNull();
+
+        FlinkSqlValidationResult l4Unavailable = new FlinkSqlDraftCompiler(
+                FlinkSqlOfflineCompiler.unavailable("测试环境缺少 Flink")).validate(input());
+        assertThat(l4Unavailable.status()).isEqualTo(FlinkSqlStatus.L4_UNAVAILABLE);
+        assertThat(l4Unavailable.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.L4_UNAVAILABLE);
+        assertThat(l4Unavailable.query()).isNotNull();
+        assertThat(l4Unavailable.previewSql()).contains("'sink.enable-delete' = 'true'");
+
+        AtomicReference<List<String>> offline = new AtomicReference<>();
+        FlinkSqlValidationResult l4Failed = new FlinkSqlDraftCompiler(statements -> {
+            offline.set(List.copyOf(statements));
+            return FlinkSqlCompileResult.rejected("模拟离线编译失败");
+        }).validate(input());
+        assertThat(l4Failed.status()).isEqualTo(FlinkSqlStatus.FAILED);
+        assertThat(l4Failed.problems()).extracting(FlinkSqlProblem::code)
+                .contains(FlinkSqlProblemCodes.L4_COMPILE_FAILED);
+        assertThat(offline.get().get(2)).contains("'sink.enable-delete' = 'false'");
+    }
+
+    private static void assertCode(FlinkSqlDraftCompiler compiler, String sql, String expectedCode) {
+        FlinkSqlValidationResult result = compiler.validate(
+                input(sql, FlinkSqlDraftCompilerTest.left(), right(), target()));
+        assertThat(result.status()).isEqualTo(FlinkSqlStatus.FAILED);
+        assertThat(result.problems()).extracting(FlinkSqlProblem::code).contains(expectedCode);
+    }
+}

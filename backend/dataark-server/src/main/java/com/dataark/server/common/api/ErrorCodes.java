@@ -27,6 +27,8 @@ public final class ErrorCodes {
     public static final String ENGINE_CALL_FAILED = "ENGINE_CALL_FAILED";
     /** ETL 能力未启用（服务端开关关闭）；不是用户配置错误。 */
     public static final String ETL_DISABLED = "ETL_DISABLED";
+    /** Flink SQL 流式任务未启用（dataark.flink-sql.enabled=false）；不是用户配置错误。 */
+    public static final String FLINK_SQL_DISABLED = "FLINK_SQL_DISABLED";
     public static final String INTERNAL_ERROR = "INTERNAL_ERROR";
 
     /* ---------- 统一登录（SSO，docs/SSO-INTEGRATION-PLAN.md） ---------- */

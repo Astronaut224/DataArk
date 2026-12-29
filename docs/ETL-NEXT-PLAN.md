@@ -1,7 +1,7 @@
 # 载数方舟 ETL 后续开发计划（V1.2 起）
 
 - 日期：2026-12-29
-- 状态：**执行中（批次 S 已完成 T01–T09；路线 3 首期正式规格已定稿，生产化待排期）**；每批开工前需确认排期与预算，`dataark.etl.enabled` 生产仍为 `false`
+- 状态：**执行中（批次 S 已完成 T01–T09；路线 3 首期正式规格已定稿，R3-T01 校验工作台已完成，R3-T02–R3-T06 待开发）**；每批开工前需确认排期与预算，`dataark.etl.enabled` 生产仍为 `false`
 - 依据：[ETL-PLAN](ETL-PLAN.md)（P0–P5 已验收）、[ETL-V1.1-FINAL-ACCEPTANCE](ETL-V1.1-FINAL-ACCEPTANCE.md)、
   [ETL-RELEASE-READINESS](ETL-RELEASE-READINESS.md)、[ETL-FUNCTION-WHITELIST](ETL-FUNCTION-WHITELIST.md)、
   [ADR-0061](ADR/ADR-0061-etl-constrained-expressions.md)（受限表达式）、
@@ -149,12 +149,14 @@ V1.1 的 ETL 是**受限表达式引擎**，不是"SQL 转换"：目前只开放
 
 - **路线 3（原 P6，Flink SQL 流式任务）——已独立立项**：[ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md)；
   首期正式规格：[ETL-FLINK-SQL-STREAMING-SPEC](ETL-FLINK-SQL-STREAMING-SPEC.md)（双表 INNER JOIN → Doris）；
-  已发布 Issue [#11](https://github.com/Astronaut224/DataArk/issues/11)（标签 `ready-for-agent`）。
+  已发布 Issue [#11](https://github.com/Astronaut224/DataArk/issues/11)（标签 `ready-for-agent`）及其子票
+  [#12–#17](https://github.com/Astronaut224/DataArk/issues/12)。
   首期建成的是独立执行通道（新任务类型/表/API/运行器/版本模型），不与 S 共用解析器；平台生成 Flink 逻辑 DDL、
   用户受控 SELECT；物理 Doris 表人工预建（不自动建表/改列/TRUNCATE）；只在专属集群运行；
-  聚合/窗口与批式回填/核对不在首期，后续切片另定。**首期尚无生产代码，开发待排期与授权**。
+  聚合/窗口与批式回填/核对不在首期，后续切片另定。**R3-T01 校验工作台已完成（[#12](https://github.com/Astronaut224/DataArk/issues/12)）；R3-T02–R3-T06（#13–#17）仍待开发**。
   首期最小 PoC（双表 INNER JOIN → Doris：快照、增量增删改、维表更新传播、一次 checkpoint 恢复）
-  已于 2026-12-29 在专属栈上用合成数据验证；exactly-once/吞吐/长稳与平台化实现未开始。
+  已于 2026-12-29 在专属栈上用合成数据验证；exactly-once/吞吐/长稳与运行期平台化实现仍未开始
+  （保存/版本/运行器/前端运行页待后续票）。
 - 双表 JOIN / 维表关联（原 P6 预研边界）—— 涉及执行架构，不是表达式扩展（首期 JOIN 范围见 ADR-0065）。
 - 聚合 / 窗口（实时 CDC 场景语义需评估；可能只适合补数侧）。
 - UDF（ADR-0061 之外的新信任边界，**不建议开放**）。

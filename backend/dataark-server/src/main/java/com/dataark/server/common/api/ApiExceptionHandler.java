@@ -46,6 +46,13 @@ public class ApiExceptionHandler {
                 .body(ApiResponse.failure(ErrorCodes.ETL_DISABLED, ex.getMessage(), traceId(), null));
     }
 
+    @ExceptionHandler(com.dataark.server.task.flinksql.FlinkSqlGate.DisabledException.class)
+    public ResponseEntity<ApiResponse<Void>> handleFlinkSqlDisabled(
+            com.dataark.server.task.flinksql.FlinkSqlGate.DisabledException ex) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(ApiResponse.failure(ErrorCodes.FLINK_SQL_DISABLED, ex.getMessage(), traceId(), null));
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResponse<Void>> handleValidation(MethodArgumentNotValidException ex) {
         Map<String, String> errors = new LinkedHashMap<>();

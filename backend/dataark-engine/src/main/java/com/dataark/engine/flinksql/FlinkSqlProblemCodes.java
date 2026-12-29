@@ -1,0 +1,44 @@
+package com.dataark.engine.flinksql;
+
+/** 首期 Flink SQL 的稳定问题码。 */
+public final class FlinkSqlProblemCodes {
+
+    public static final String SQL_EMPTY = "F100";
+    public static final String SQL_TOO_LONG = "F101";
+    public static final String SQL_COMMENT = "F102";
+    public static final String MULTI_STATEMENT = "F103";
+    public static final String STAR_NOT_ALLOWED = "F108";
+    public static final String SQL_SYNTAX = "F110";
+    public static final String UNSUPPORTED_STATEMENT = "F111";
+    public static final String UNSUPPORTED_CLAUSE = "F112";
+    public static final String UNSUPPORTED_EXPRESSION = "F113";
+    public static final String WHERE_UNSUPPORTED = "F114";
+    public static final String TABLE_MISMATCH = "F120";
+    public static final String ALIAS_REQUIRED = "F121";
+    public static final String ALIAS_CONFLICT = "F122";
+    public static final String UNKNOWN_ALIAS = "F123";
+    public static final String BARE_COLUMN = "F124";
+    public static final String UNKNOWN_COLUMN = "F125";
+    public static final String DUPLICATE_TARGET = "F126";
+    public static final String JOIN_TYPE_UNSUPPORTED = "F130";
+    public static final String JOIN_CONDITION_UNSUPPORTED = "F131";
+    public static final String RIGHT_KEY_NOT_UNIQUE = "F132";
+    public static final String PRIMARY_KEY_MISSING = "F133";
+    public static final String TARGET_KEY_NOT_FROM_LEFT_PK = "F134";
+    public static final String TARGET_NOT_UNIQUE_KEY = "F136";
+    public static final String TARGET_COLUMN_MISSING = "F140";
+    public static final String OUTPUT_NOT_IN_TARGET = "F141";
+    public static final String SOURCE_TYPE_UNSUPPORTED = "F150";
+    public static final String TYPE_NOT_AVAILABLE = "F151";
+    public static final String TYPE_INCOMPATIBLE = "F152";
+    public static final String TARGET_TYPE_UNSUPPORTED = "F153";
+    public static final String METADATA_UNAVAILABLE = "F160";
+    public static final String SOURCE_DATASOURCE_UNSUPPORTED = "F161";
+    public static final String SINK_DATASOURCE_UNSUPPORTED = "F162";
+    public static final String L4_UNAVAILABLE = "F170";
+    public static final String L4_COMPILE_FAILED = "F171";
+    public static final String RENDER_FAILED = "F172";
+
+    private FlinkSqlProblemCodes() {
+    }
+}

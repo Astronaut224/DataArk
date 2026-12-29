@@ -6,12 +6,14 @@ import * as taskApi from '@/api/task'
 import * as datasourceApi from '@/api/datasources'
 import * as backfillApi from '@/api/backfill'
 import * as reconcileApi from '@/api/reconcile'
+import * as flinkSqlApi from '@/api/flinkSql'
 import { listTables, readTableSchema } from '@/api/metadata'
 import { confirmDanger, notifyError, notifyInfo, notifySuccess } from '@/utils/feedback'
 import { ApiError } from '@/api/errors'
 import TaskListView from '@/views/TaskListView.vue'
 import type { DataSource } from '@/types/datasource'
 import type { RunView, SyncTask } from '@/types/task'
+import type { FlinkSqlCapabilities } from '@/types/flinkSql'
 
 // B04：运行弹窗内嵌切换区块，这里显式 mock，避免测试里悄悄发真实 HTTP
 vi.mock('@/api/switchover', () => ({
@@ -88,6 +90,12 @@ vi.mock('@/api/metadata', () => ({
   readTableSchema: vi.fn(),
 }))
 
+vi.mock('@/api/flinkSql', () => ({
+  getFlinkSqlCapabilities: vi.fn(),
+  validateFlinkSql: vi.fn(),
+  isFlinkSqlDisabled: vi.fn(() => false),
+}))
+
 vi.mock('@/utils/feedback', () => ({
   confirmDanger: vi.fn(),
   notifySuccess: vi.fn(),
@@ -136,6 +144,22 @@ const confirmMock = vi.mocked(confirmDanger)
 const notifyErrorMock = vi.mocked(notifyError)
 const notifyInfoMock = vi.mocked(notifyInfo)
 const notifySuccessMock = vi.mocked(notifySuccess)
+const getFlinkSqlCapabilitiesMock = vi.mocked(flinkSqlApi.getFlinkSqlCapabilities)
+
+function flinkCapabilities(): FlinkSqlCapabilities {
+  return {
+    phase: 'R3-T01',
+    types: ['INT', 'DECIMAL(p,s)', 'VARCHAR(n)'],
+    functions: [],
+    operators: ['=', 'AND'],
+    projections: ['裸列', '列别名'],
+    forbidden: ['LEFT / RIGHT / FULL / CROSS JOIN'],
+    limits: { maxSqlLength: 8000, tableCount: 2, parallelism: 1, projectionItems: 100 },
+    engine: { flink: '1.20.1', flinkCdc: '3.7.0-1.20', dorisConnector: '1.20-25.1.0' },
+    expressionsSupported: false,
+    whereSupported: false,
+  }
+}
 
 function ds(overrides: Partial<DataSource> = {}): DataSource {
   return {
@@ -226,6 +250,8 @@ async function openMore(wrapper: ReturnType<typeof render>, taskId: string): Pro
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // 默认功能关闭：既有 CDC 任务页测试不应看到 Flink SQL 页签
+  getFlinkSqlCapabilitiesMock.mockRejectedValue(new Error('FLINK_SQL_DISABLED'))
   listDsMock.mockResolvedValue([ds(), ds({ id: 'ds_doris', name: '分析库', type: 'DORIS', port: 9030, httpPort: 8030, database: 'ods' })])
   listTasksMock.mockResolvedValue([task()])
   listTablesMock.mockResolvedValue([{ name: 'orders', type: 'BASE TABLE' }])
@@ -1718,5 +1744,26 @@ describe('任务 → 数据浏览入口', () => {
     expect(current.params.id).toBe('ds_mysql')
     // 关键：要落到具体那张表，而不是浏览页默认的第一张
     expect(current.query).toEqual({ table: 'orders', tab: 'data' })
+  })
+
+  it('Flink SQL 功能关闭时任务类型页签不显示', async () => {
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="task-kind-tab-flink-sql"]').exists()).toBe(false)
+  })
+
+  it('Flink SQL 功能开启时可切换页签进入校验工作台（不新增顶部导航）', async () => {
+    getFlinkSqlCapabilitiesMock.mockResolvedValue(flinkCapabilities())
+    const wrapper = render()
+    await flushPromises()
+
+    const tab = wrapper.find('[data-test="task-kind-tab-flink-sql"]')
+    expect(tab.exists()).toBe(true)
+    await tab.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="flink-sql-workbench"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="task-table"]').exists()).toBe(false)
   })
 })

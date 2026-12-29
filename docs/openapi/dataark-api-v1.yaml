@@ -3201,6 +3201,79 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /v1/flink-sql/capabilities:
+    get:
+      tags: [flink-sql]
+      operationId: getFlinkSqlCapabilities
+      summary: Flink SQL 流式任务能力清单（首期 R3-T01）
+      description: |
+        Flink SQL 流式任务的能力真源：类型、函数、运算符、投影形态、禁止项、限制与引擎版本。
+
+        R3-T01 只开放直通列/列别名与两表等值 INNER JOIN；表达式与 WHERE 在 R3-T05 开放。
+        受服务端开关 `dataark.flink-sql.enabled` 控制（默认 false）：关闭时 403 + FLINK_SQL_DISABLED。
+      responses:
+        '200':
+          description: 能力清单
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  data:
+                    $ref: '#/components/schemas/FlinkSqlCapabilities'
+        '403':
+          description: 功能开关关闭（FLINK_SQL_DISABLED）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string, example: FLINK_SQL_DISABLED }
+                  message: { type: string }
+
+  /v1/flink-sql/validate:
+    post:
+      tags: [flink-sql]
+      operationId: validateFlinkSqlDraft
+      summary: Flink SQL 草稿校验（不保存、不提交作业）
+      description: |
+        服务端只读读取源/目标元数据后重新解析、静态校验并做 L4 离线编译，返回四态结论、
+        结构化诊断、能力清单与脱敏生成 SQL 预览。`L4_UNAVAILABLE` 不等于通过，不能保存/启动。
+
+        预览与 L4 中的口令固定为 `******`；T01 的 server-id 为预览占位区间，
+        保存时由后续版本分配真实值。受 `dataark.flink-sql.enabled` 控制，关闭时 403。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlinkSqlValidateRequest'
+      responses:
+        '200':
+          description: 校验结论
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  data:
+                    $ref: '#/components/schemas/FlinkSqlValidateResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          description: 功能开关关闭（FLINK_SQL_DISABLED）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string, example: FLINK_SQL_DISABLED }
+                  message: { type: string }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -6325,3 +6398,88 @@ components:
           type: string
           description: 必须填写：审计要回答「为什么选择全量重扫」
           example: 表数据已全乱，接受重读整张表
+
+    FlinkSqlCapabilities:
+      type: object
+      properties:
+        phase: { type: string, example: R3-T01 }
+        types: { type: array, items: { type: string } }
+        functions: { type: array, items: { type: string } }
+        operators: { type: array, items: { type: string } }
+        projections: { type: array, items: { type: string } }
+        forbidden: { type: array, items: { type: string } }
+        limits:
+          type: object
+          properties:
+            maxSqlLength: { type: integer }
+            tableCount: { type: integer }
+            parallelism: { type: integer }
+            projectionItems: { type: integer }
+        engine:
+          type: object
+          properties:
+            flink: { type: string }
+            flinkCdc: { type: string }
+            dorisConnector: { type: string }
+        expressionsSupported: { type: boolean }
+        whereSupported: { type: boolean }
+
+    FlinkSqlValidateRequest:
+      type: object
+      required: [sourceDatasourceId, leftTable, rightTable, sinkDatasourceId, sinkTable]
+      properties:
+        sourceDatasourceId: { type: string }
+        leftTable: { type: string, description: FROM 表（数据源配置库下的表名） }
+        rightTable: { type: string, description: INNER JOIN 表（数据源配置库下的表名） }
+        sinkDatasourceId: { type: string }
+        sinkTable: { type: string, description: 人工预建的 Doris UNIQUE KEY 表 }
+        sqlText:
+          type: string
+          description: 受控 SELECT 原文，上限 8000 字符；T01 只接受直通列/列别名
+
+    FlinkSqlProblem:
+      type: object
+      properties:
+        code: { type: string, example: F130 }
+        field: { type: string }
+        message: { type: string }
+        suggestion: { type: string }
+        position: { type: integer, nullable: true }
+
+    FlinkSqlStage:
+      type: object
+      properties:
+        name: { type: string, enum: [static, l4] }
+        executed: { type: boolean }
+        passed: { type: boolean }
+        detail: { type: string }
+
+    FlinkSqlL4:
+      type: object
+      properties:
+        available: { type: boolean }
+        compiled: { type: boolean }
+        detail: { type: string }
+
+    FlinkSqlValidateResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [PASSED, FAILED, L4_UNAVAILABLE, UNVERIFIED]
+        stages:
+          type: array
+          items:
+            $ref: '#/components/schemas/FlinkSqlStage'
+        problems:
+          type: array
+          items:
+            $ref: '#/components/schemas/FlinkSqlProblem'
+        capabilities:
+          $ref: '#/components/schemas/FlinkSqlCapabilities'
+        previewSql:
+          type: string
+          nullable: true
+          description: 仅静态校验通过时返回；口令为固定掩码
+        l4:
+          $ref: '#/components/schemas/FlinkSqlL4'

@@ -2,7 +2,8 @@
 
 - 日期：2026-12-29
 - Issue：[#11](https://github.com/Astronaut224/DataArk/issues/11)（open；标签 `ready-for-agent`）
-- 状态：**正式规格（首期切片）**（需求与实现决策已定稿；生产化开发待排期与授权；新功能开关默认 `false`）
+- 实施进展：**R3-T01 校验工作台（[#12](https://github.com/Astronaut224/DataArk/issues/12)）已完成**；R3-T02–R3-T06（[#13–#17](https://github.com/Astronaut224/DataArk/issues/13)）待开发
+- 状态：**正式规格（首期切片）**（需求与实现决策已定稿；首期生产化开发进行中；新功能开关默认 `false`）
 - 范围：**首期 = 同一个 MySQL 数据源的两张表 INNER JOIN → 人工预建的 Doris UNIQUE KEY 表**；聚合 / 窗口 / LEFT JOIN / 多表 / 跨数据源 / 批式回填 / 核对不在本规格
 - 定位：**独立的新任务类型与执行通道**（`mysql-cdc` 源 + Flink SQL → Doris），不是批次 S 的扩展，也不是现有 CDC pipeline / YAML 通道的扩展
 - 依据：[ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md)（独立立项、首期 PoC 实测）、[ETL-PLAN](ETL-PLAN.md) §6.9 / §7.1（P6 预研）、[ETL-NEXT-PLAN](ETL-NEXT-PLAN.md) 批次 E、[ADR-0062](ADR/ADR-0062-s1-per-job-jm.md)、[ADR-0063](ADR/ADR-0063-checkpoint-for-all-cdc-jobs.md)
@@ -255,7 +256,15 @@ INNER JOIN <tableB> [AS] <aliasB>
 
 ### D12. 推进顺序与完成定义
 
-- **实施切片建议（未发布 GitHub issues；是否/如何拆票待用户确认）**：
+> 2026-12-29 更新：已按 `/to-tickets` 重新拆成 6 个垂直切片并发布（父规格仍为 [#11](https://github.com/Astronaut224/DataArk/issues/11)）：
+> [#12 R3-T01 校验工作台](https://github.com/Astronaut224/DataArk/issues/12)、
+> [#13 R3-T02 可保存任务与不可变版本](https://github.com/Astronaut224/DataArk/issues/13)、
+> [#14 R3-T03 最小运行闭环](https://github.com/Astronaut224/DataArk/issues/14)、
+> [#15 R3-T04 运行可靠性与治理](https://github.com/Astronaut224/DataArk/issues/15)、
+> [#16 R3-T05 表达式与 WHERE](https://github.com/Astronaut224/DataArk/issues/16)、
+> [#17 R3-T06 生产门禁与全量验收](https://github.com/Astronaut224/DataArk/issues/17)。实际依赖与验收以各 issue 为准。
+
+- **原分层建议（历史；实际垂直切片见上方 Issue）**：
   1. T01 引擎：Flink SQL 受限解析/查询模型/渲染、静态校验、能力清单、L4 离线编译（含引擎级测试）。
   2. T02 服务端：迁移（独立三表）、任务/版本/校验 API、OpenAPI、目标表独占/结构指纹/server-id/凭据脱敏（依赖 T01，可用 fake L4/元数据做接口测试）。
   3. T03 运行器：专属集群申请/释放、SQL Client 提交、运行生命周期/停止/状态/根因（依赖 T02；用 FakeRunner 做服务端测试，再接真集群）。
@@ -309,7 +318,7 @@ INNER JOIN <tableB> [AS] <aliasB>
   - 正向：通过 API（可含 UI 烟测）创建/校验/保存/启动；snapshot；增量 INSERT/UPDATE/DELETE；维表更新与删除；JOIN 键变更；WHERE 跨出后目标行删除；复合/多列键（如启用）；一次 TM kill 后从 checkpoint 恢复并继续追平；停止/取消后专属集群回收。
   - 负向：功能开关 off 403；专属集群 disabled；目标表被其它任务占用；结构漂移后启动被拒；右表非唯一/目标键不来自左表主键；非法 SQL 在保存前被拒；凭据不在版本/API/日志/临时文件残留中。
   - 回归：既有真实 MySQL→Doris CDC E2E、S 的真机 E2E、补数/核对/编排链路不回归（按仓库现有测试入口执行）。
-  - 当前状态：ADR-0065 已记录首期 PoC 真机证据（合成数据、单并行度、单 TM、一次 TM 丢失恢复）；**WHERE 跨边界、维表 DELETE、复合键、L4 离线编译、平台实现与全套 E2E 尚未验证/尚未实现**，须在实施阶段补齐后才算通过。
+  - 当前状态：ADR-0065 已记录首期 PoC 真机证据（合成数据、单并行度、单 TM、一次 TM 丢失恢复）；L4 离线编译与 R3-T01 校验工作台已实现并有测试证据（[#12](https://github.com/Astronaut224/DataArk/issues/12)）。**WHERE 跨边界、维表 DELETE、复合键、平台保存/版本/运行器/前端运行页与全套 E2E 仍未验证/未实现**，须在后续票补齐后才算通过。
 
 **既有测试先例（沿用风格，不另造体系）**：
 - 引擎：`SqlTableInputCompilerTest`、`ExpressionCompilerTest`、`CdcRenderer`/`MysqlRenderer` 相关测试、`CdcClassLoaderCacheTest`；
@@ -356,11 +365,13 @@ INNER JOIN <tableB> [AS] <aliasB>
 - 现有 CDC 任务、ETL、补数、核对、编排、保存点、切换双跑等被动复用能力（数据源、审计、鉴权、引擎设置、专属集群）保持原样，不新增回归风险面。
 - 本规格在既有“AST 是唯一真源、双引擎双渲染、三路一致”纪律之外开了一个**独立通道**；这是 ADR-0065 已确认的架构决定，不能反向用于放宽 S/CDC 的边界。
 
-### 本轮事实与未验证声明
+### 实施进展与未验证声明（2026-12-29 更新）
 
-- 本轮只做文档与代码核对，**未启动实例、未运行测试、未改代码、未发布 GitHub issue**；新增任务类型全部功能**未实现、未验证**。
+- 已发布父规格 [#11](https://github.com/Astronaut224/DataArk/issues/11) 与 6 个子票 [#12–#17](https://github.com/Astronaut224/DataArk/issues/12)；**R3-T01 校验工作台（#12）已完成**：引擎受限解析/渲染/四态校验/能力清单/L4、`/api/v1/flink-sql/capabilities` 与 `/validate`、任务页页签与校验工作台、对应引擎/服务端/前端测试均已落地。T02 保存/版本、T03 运行、T04 可靠性、T05 表达式/WHERE、T06 全量验收**仍未实现**。
+- 已实测（2026-12-29）：后端 `mvn test` 全模块 SUCCESS（`dataark-server` 聚合 833 个测试通过）；配置 Flink 1.20.1 + Flink CDC 3.7.0-1.20 connector 后，引擎 15 个 Flink SQL 测试全部通过（含真实 Flink Planner 对平台生成 DDL+INSERT 的离线编译；未提交作业、未连接真实数据库）。L4 离线渲染因 Doris connector 的规划期 FE Key 查询，临时将 `sink.enable-delete` 覆盖为 `false`，真实预览仍为 `true`。前端 typecheck、全量 332 个测试、构建、UI 门禁与 Spring 构造器门禁均通过。
+- 仍未验证：真实 MySQL→Flink SQL→Doris 运行时数据结果、保存/版本/运行器、TM 丢失 checkpoint 恢复、WHERE 跨出删除、维表 DELETE、复合键、TRUE 真机全链路与保存点（首期不做）；这些不得写成已验证。
 - ADR-0065 的 PoC 真机证据（Flink 1.20.1 + CDC 3.7.0-1.20 + MySQL 8.0.46 + Doris 3.1.4-rc02；Job `83ac58667b99eb23dacf0061e1d5eb24`）仅证明：双表 INNER JOIN 快照、合成数据下的增量 INSERT/UPDATE/DELETE、维表更新传播、JOIN 键变更、一次 TM 丢失后的 checkpoint 恢复；**未证明** WHERE 跨边界、维表删除、复合键、exactly-once、并行度>1、长稳、吞吐、平台集成与保存点恢复。
-- 文中 L4 离线编译、四态校验、能力清单、独立表/API、Flink SQL Client 运行器、凭据隔离与目标表独占是**实施要求/设计决策**，不是已验证结论；实施阶段必须用测试与真机证据逐项升级结论。
+- 文中独立表/API、Flink SQL Client 运行器、目标表独占与完整凭据隔离流程仍是**实施要求/设计决策**；其中 R3-T01 的静态校验、四态、能力清单与 L4 已按上述证据落地，其余须在后续票用测试与真机证据逐项升级结论。
 
 ### 相关文档
 

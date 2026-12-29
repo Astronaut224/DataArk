@@ -4121,3 +4121,41 @@ SQL 是平台生成形态的 Flink DDL（两个 `mysql-cdc` 源表 + `doris` sin
 ADR-0065 的 PoC 证据仍仅限其声明范围。已发布正式规格 Issue
 [`#11`](https://github.com/Astronaut224/DataArk/issues/11)（open，标签 `ready-for-agent`）；
 本轮未拆分子任务 issue。
+
+---
+
+## 2026-12-29（路线 3 子票拆分与 R3-T01 校验工作台）
+
+用户确认后按 `/to-tickets` 的 6 个垂直切片发布子票 [#12–#17](https://github.com/Astronaut224/DataArk/issues/12)
+（父规格 #11 保持 open，由用户决定关闭）。随后完成 **R3-T01（#12）校验工作台**：
+
+- **引擎**（`com.dataark.engine.flinksql`）：独立受限 SQL 解析（T01 仅直通列/列别名、两表等值 INNER JOIN；
+  表达式/WHERE 返回稳定的 `F113/F114` 暂未开放）、查询模型、能力清单（`INT / DECIMAL(p,s) / VARCHAR(n)`；
+  BIGINT 仍未进入清单）、确定性渲染器、四态静态校验（同源表、左/右表顺序、别名限定、ON 唯一键、目标键来自左表主键、
+  输出按名称全覆盖、类型兼容）与 Flink SQL L4 离线编译。
+- **L4**：使用进程级复用的独立类加载器（只加载 Flink lib 与 mysql/doris pipeline connector + mysql-connector-j），
+  用 Flink 1.20.1 Planner 注册三条 DDL 并对 INSERT 调用 `explainSql`；**不提交作业、不连接真实源/目标库**。
+  因 Doris connector 在 `sink.enable-delete=true` 时规划期会访问 FE 获取 Key 模型，离线渲染临时覆盖为 `false`
+  （预览/运行时仍为 `true`），并显式 `sink.enable-2pc=false`。
+- **服务端**：新开关 `dataark.flink-sql.enabled`（默认 false）、`GET /api/v1/flink-sql/capabilities`、
+  `POST /api/v1/flink-sql/validate`、403 `FLINK_SQL_DISABLED`、只读元数据→四态响应/脱敏预览、
+  审计 `FLINK_SQL_VALIDATE`（不含 SQL 原文/口令）；OpenAPI 与 `docs/API.md` 同步。
+- **前端**：在 `/tasks` 内新增任务类型页签（不新增顶部导航），Flink SQL 校验工作台支持同源两表与 Doris 目标表选择、
+  服务端能力/禁止项展示、复用现有 `SqlEditor`、四态结果/问题/脱敏 SQL 预览；功能关闭时页签隐藏。
+- **安全/边界**：T01 不保存任务、不建版本、不提交运行；预览口令固定 `******`，server-id/label-prefix 为占位值；
+  不创建/修改任何物理表。未改现有 CDC/S/ETL 接口与模型。
+
+**验证证据（2026-12-29，均本机真实执行）**：
+
+- 后端全量 `mvn test`（JDK 21）：`dataark-engine`、`dataark-migrator`、`dataark-server` 全部 SUCCESS；
+  `dataark-server` 聚合 833 个测试通过，含新增 2 个开关测试与 6 个校验 API 测试。
+- 引擎/真实 L4：配置 `DATAARK_ENGINE_FLINK_HOME`（本机解包的 Flink 1.20.1 lib）与
+  `DATAARK_ENGINE_FLINK_CDC_HOME=.loop/flink-cdc` 后，`mvn -pl dataark-engine test -Dtest='FlinkSql*Test'`：
+  15 个测试全部通过（含完整两表 CDC + Doris DDL + INSERT 的离线编译，未提交作业/未连真实数据库）。
+- 前端：`pnpm run typecheck`、`pnpm test`（36 个测试文件 / 332 个测试）、`pnpm run build`、
+  UI 门禁（`tests/ci/check-ui-guardrails.sh`）与 Spring 构造器门禁（`tests/ci/check-spring-constructors.sh`）通过。
+- `docs/openapi/dataark-api-v1.yaml` YAML 解析通过，`OpenApiContractTest` 通过（新增两个 path 与控制器一致）。
+
+**仍未实现/未验证**：R3-T02 保存/版本、R3-T03 运行器与专属集群提交、R3-T04 恢复/治理、R3-T05 表达式/WHERE、
+R3-T06 全量真机验收；真实 MySQL→Flink SQL→Doris 数据结果、TM 丢失 checkpoint 恢复、维表删除、WHERE 跨出删除、
+复合键与 exactly-once/吞吐/长稳均未验证。T01 的测试不替代真机语义证明。

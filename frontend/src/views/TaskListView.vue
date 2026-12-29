@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getMigration } from '@/api/migration'
+import { getFlinkSqlCapabilities } from '@/api/flinkSql'
 import { confirmDanger, errorMessage, notifyError, notifyInfo, notifySuccess } from '@/utils/feedback'
 import { isTimeoutError } from '@/api/errors'
 import { deleteTask, cancelRun, listActiveRuns, listCheckpointAlerts, listTasks, stopRun, submitTask, validateStored } from '@/api/task'
@@ -13,6 +14,7 @@ import BackfillDialog from '@/components/BackfillDialog.vue'
 import ReconcileDialog from '@/components/ReconcileDialog.vue'
 import EtlPublishDialog from '@/components/EtlPublishDialog.vue'
 import TaskBrowseDialog from '@/components/TaskBrowseDialog.vue'
+import FlinkSqlWorkbench from '@/components/FlinkSqlWorkbench.vue'
 import LiveBadge from '@/components/LiveBadge.vue'
 import { useAutoRefresh, type RefreshSource } from '@/composables/useAutoRefresh'
 import type { MigrationDraft, TableRouteSpec, TaskPrefill } from '@/types/task'
@@ -51,6 +53,8 @@ const browseVisible = ref(false)
 const browseTask = ref<SyncTask | null>(null)
 const activeRuns = ref<RunView[]>([])
 const submittingId = ref<string | null>(null)
+const taskMode = ref<'cdc' | 'flink-sql'>('cdc')
+const flinkSqlEnabled = ref(false)
 
 const canCreate = computed(
   () =>
@@ -554,10 +558,24 @@ onUnmounted(() => {
   document.removeEventListener('scroll', onDocumentScroll, true)
 })
 
+/**
+ * 探测 Flink SQL 功能开关：能力清单可用才显示任务类型页签，关闭时入口完全隐藏。
+ * 探测失败按“未启用”处理，不影响既有 CDC 任务列表。
+ */
+async function loadFlinkSqlAvailability() {
+  try {
+    await getFlinkSqlCapabilities()
+    flinkSqlEnabled.value = true
+  } catch {
+    flinkSqlEnabled.value = false
+  }
+}
+
 onMounted(async () => {
   document.addEventListener('click', onDocumentClick)
   document.addEventListener('keydown', onDocumentKeydown)
   document.addEventListener('scroll', onDocumentScroll, true)
+  void loadFlinkSqlAvailability()
   await load()
   await consumeDraftFromQuery()
 })
@@ -565,6 +583,32 @@ onMounted(async () => {
 
 <template>
   <section class="task-page da-fill">
+    <div v-if="flinkSqlEnabled" class="task-kind-tabs" role="tablist" aria-label="任务类型">
+      <button
+        type="button"
+        role="tab"
+        class="task-kind-tab"
+        :class="{ 'is-active': taskMode === 'cdc' }"
+        :aria-selected="taskMode === 'cdc'"
+        data-test="task-kind-tab-cdc"
+        @click="taskMode = 'cdc'"
+      >
+        CDC 同步
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="task-kind-tab"
+        :class="{ 'is-active': taskMode === 'flink-sql' }"
+        :aria-selected="taskMode === 'flink-sql'"
+        data-test="task-kind-tab-flink-sql"
+        @click="taskMode = 'flink-sql'"
+      >
+        Flink SQL 流式
+      </button>
+    </div>
+
+    <template v-if="taskMode === 'cdc'">
     <header class="da-page-head">
       <div class="head-text">
         <p class="da-eyebrow">同步任务 · Sync Tasks</p>
@@ -799,6 +843,8 @@ onMounted(async () => {
       @published="load"
     />
     <TaskBrowseDialog v-model="browseVisible" :task="browseTask" :datasources="datasources" />
+    </template>
+    <FlinkSqlWorkbench v-else :datasources="datasources" />
   </section>
 </template>
 
@@ -806,6 +852,41 @@ onMounted(async () => {
 .task-page {
   /* 内边距交给外壳统一负责：原来 app-main 24 + task-page 24 = 48px 双层留白 */
   padding: 0;
+}
+
+.task-kind-tabs {
+  display: inline-flex;
+  gap: var(--da-space-1);
+  margin-bottom: var(--da-space-3);
+  padding: var(--da-space-1);
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius);
+  background: var(--da-bg-sunken);
+}
+
+.task-kind-tab {
+  padding: 6px 14px;
+  border: 1px solid var(--da-border);
+  border-radius: var(--da-radius-sm);
+  background: var(--da-bg-sunken);
+  color: var(--da-text-muted);
+  font: inherit;
+  font-size: var(--da-font-base);
+  cursor: pointer;
+}
+
+.task-kind-tab:hover,
+.task-kind-tab:focus-visible {
+  color: var(--da-text-strong);
+  outline: 2px solid var(--da-accent-ink);
+  outline-offset: 1px;
+}
+
+.task-kind-tab.is-active {
+  border-color: var(--da-border-strong);
+  background: var(--da-surface);
+  color: var(--da-accent-ink);
+  font-weight: 600;
 }
 
 .head-text {
