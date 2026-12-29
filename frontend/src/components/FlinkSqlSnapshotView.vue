@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { FlinkSqlTaskSpec } from '@/types/flinkSql'
+import { formatFlinkSqlExpression } from '@/utils/flinkSqlExpression'
 
 /**
  * Flink SQL 不可变快照的只读视图。
@@ -30,7 +31,19 @@ const joinText = computed(() => {
     .join(' AND ')
 })
 
-const projections = computed(() => props.spec.queryModel?.projections ?? [])
+const projections = computed(() =>
+  (props.spec.queryModel?.projections ?? []).map((projection, index) => ({
+    key: `${projection.targetColumn}-${index}`,
+    source: projection.expression
+      ? formatFlinkSqlExpression(projection.expression)
+      : projection.sourceAlias && projection.sourceColumn
+        ? `${projection.sourceAlias}.${projection.sourceColumn}`
+        : '—',
+    target: projection.targetColumn,
+  })),
+)
+
+const whereText = computed(() => formatFlinkSqlExpression(props.spec.queryModel?.where))
 
 function formatTime(value?: string): string {
   if (!value) return '—'
@@ -95,10 +108,13 @@ function targetTable(): string {
         （别名 <code class="da-mono">{{ spec.queryModel?.right?.alias }}</code>）
       </p>
       <p class="snapshot-line">INNER JOIN：<code class="da-mono">{{ joinText }}</code></p>
+      <p v-if="spec.queryModel?.where" class="snapshot-line" data-test="flink-sql-snapshot-where">
+        WHERE：<code class="da-mono">{{ whereText }}</code>
+      </p>
       <ul class="projection-list">
-        <li v-for="(projection, index) in projections" :key="`${projection.targetColumn}-${index}`">
-          <code class="da-mono">{{ projection.sourceAlias }}.{{ projection.sourceColumn }}</code>
-          → <code class="da-mono">{{ projection.targetColumn }}</code>
+        <li v-for="projection in projections" :key="projection.key">
+          <code class="da-mono">{{ projection.source }}</code>
+           → <code class="da-mono">{{ projection.target }}</code>
         </li>
       </ul>
     </div>

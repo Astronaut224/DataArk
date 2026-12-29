@@ -161,16 +161,17 @@ const listFlinkSqlTasksMock = vi.mocked(flinkSqlApi.listFlinkSqlTasks)
 
 function flinkCapabilities(): FlinkSqlCapabilities {
   return {
-    phase: 'R3-T01',
-    types: ['INT', 'DECIMAL(p,s)', 'VARCHAR(n)'],
+    phase: 'R3-T05',
+    types: ['INT', 'BIGINT', 'DECIMAL(p,s)', 'VARCHAR(n)'],
     functions: [],
-    operators: ['=', 'AND'],
-    projections: ['裸列', '列别名'],
+    operators: ['+', '-', '*', '/', '=', '<>', '!=', '<', '<=', '>', '>=', 'AND', 'OR', 'NOT',
+      'IS NULL', 'IS NOT NULL', 'CASE WHEN', 'CAST'],
+    projections: ['裸列', '列别名', '算术 + - * /', 'CASE WHEN ... THEN ... ELSE ... END', 'CAST(expr AS <type>)'],
     forbidden: ['LEFT / RIGHT / FULL / CROSS JOIN'],
     limits: { maxSqlLength: 8000, tableCount: 2, parallelism: 1, projectionItems: 100 },
     engine: { flink: '1.20.1', flinkCdc: '3.7.0-1.20', dorisConnector: '1.20-25.1.0' },
-    expressionsSupported: false,
-    whereSupported: false,
+    expressionsSupported: true,
+    whereSupported: true,
   }
 }
 

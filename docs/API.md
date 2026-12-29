@@ -624,7 +624,7 @@ SQL 模式（批次 S）下：
 
 ---
 
-## 5.6 Flink SQL 流式任务（路线 3 / R3-T01–R3-T03）
+## 5.6 Flink SQL 流式任务（路线 3 / R3-T01–R3-T05）
 
 独立任务类型与命名空间（`/api/v1/flink-sql/**`），不改现有 CDC 任务、批次 S/ETL 的接口与模型。
 首期规格见 [ETL-FLINK-SQL-STREAMING-SPEC](ETL-FLINK-SQL-STREAMING-SPEC.md)（Issue #11）。
@@ -632,7 +632,8 @@ SQL 模式（批次 S）下：
 **开关**：`dataark.flink-sql.enabled` 默认 `false`；关闭时前端入口隐藏，下列接口返回
 `403 FLINK_SQL_DISABLED`（语义是“本环境未启用该能力”，不是参数错误）。与 `dataark.etl.enabled` 独立。
 
-当前切片（R3-T01–R3-T03）提供能力/校验、独立任务/不可变版本与最小运行闭环：
+当前切片（R3-T01–R3-T05）提供能力/校验、独立任务/不可变版本、最小运行闭环、运行可靠性与治理，
+以及受限投影表达式、可选 WHERE 与 BIGINT：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -657,15 +658,15 @@ SQL 模式（批次 S）下：
 
 | 字段 | 说明 |
 |---|---|
-| `phase` | 当前阶段，R3-T01 为 `R3-T01` |
-| `types` | 当前已开放类型：`INT`、`DECIMAL(p,s)`、`VARCHAR(n)`（BIGINT 等未验证类型不在清单）；Doris 元数据的 `decimalv3(p, s)` / `decimalv2(p, s)` 归一为 Flink `DECIMAL(p,s)`，不把存储引擎别名带进生成 SQL |
+| `phase` | 当前阶段，R3-T05 为 `R3-T05` |
+| `types` | 当前已开放类型：`INT`、`BIGINT`、`DECIMAL(p,s)`、`VARCHAR(n)`；Doris 元数据的 `decimalv3(p, s)` / `decimalv2(p, s)` 归一为 Flink `DECIMAL(p,s)`，不把存储引擎别名带进生成 SQL |
 | `functions` | 当前为空；函数逐项经 L4 + 真机证据后开放 |
-| `operators` | 当前为 `=` 与 `AND`（仅用于 ON 等值连接） |
-| `projections` | 当前为裸列与列别名 |
+| `operators` | 当前开放受限表达式的算术 `+ - * /`、比较 `= <> != < <= > >=`、逻辑 `AND OR NOT`、`IS NULL` / `IS NOT NULL`、`CASE WHEN`、`CAST` |
+| `projections` | 当前为裸列、列别名、数值/字符串/NULL 字面量、括号、算术/比较/逻辑、`CASE WHEN`、`CAST`、`IS [NOT] NULL` |
 | `forbidden` | 当前拒绝的 JOIN/子查询/聚合/窗口/*/函数/注释/多语句等 |
 | `limits` | SQL ≤ 8000 字符、恰好两表、并行度固定 1 等 |
 | `engine` | Flink / Flink CDC / Doris connector 版本 |
-| `expressionsSupported` / `whereSupported` | R3-T01 均为 `false`（R3-T05 开放） |
+| `expressionsSupported` / `whereSupported` | R3-T05 均为 `true`；前端按这两个布尔值展示能力边界，不硬编码阶段文案 |
 
 ### 5.6.2 草稿校验
 
@@ -689,13 +690,20 @@ SQL 模式（批次 S）下：
 - `previewSql`：仅静态校验通过时返回的**脱敏**生成 SQL（口令固定 `******`）；
 - `l4`：`available` / `compiled` / `detail`。
 
-**静态校验范围（R3-T01）**：单条 SELECT、恰好两张同源 MySQL 表、`FROM` 必须为左表、`INNER JOIN` 必须为右表；
+**静态校验范围（R3-T05）**：单条 SELECT、恰好两张同源 MySQL 表、`FROM` 必须为左表、`INNER JOIN` 必须为右表；
 每表必须起别名、列必须别名限定；ON 只支持两表列之间的 `=` 与 `AND`；右表 ON 列集合必须包含右表主键/唯一键；
-投影只支持直通列/列别名，不支持 `*`；输出列按名称必须覆盖目标表全部列（顺序可不同）；
-目标 Doris 表必须是已存在的 UNIQUE KEY 表，目标 Unique Key 必须由左表主键直通映射；
-源/目标列类型只支持能力清单中的 `INT / DECIMAL(p,s) / VARCHAR(n)`（且必须类型兼容）。
+投影支持直通列/列别名或首期受控表达式（列、数值/字符串/NULL/BOOLEAN 字面量、括号、算术 `+ - * /`、比较
+`= <> != < <= > >=`、逻辑 `AND OR NOT`、`IS [NOT] NULL`、搜索式 `CASE WHEN ... THEN ... ELSE ... END`、
+`CAST(expr AS <type>)`）；非裸列必须显式 `AS`，不支持 `*`；输出列按名称必须覆盖目标表全部列（顺序可不同）。
+可选 WHERE 作用于 JOIN 之后的结果集，只能引用两张源表别名列；WHERE、`CASE WHEN`、`AND/OR/NOT` 要求布尔表达式。
+函数白名单当前为空，所有函数调用（含聚合/窗口/UDF）在解析阶段拒绝；`IN`、`LIKE`、子查询等未受控表达式同样拒绝。
+表达式按保守静态规则推断类型；显式 `CAST` 可收窄到四种列类型，未显式转换的不兼容/收窄写入被拒绝；DECIMAL 运算超过 38 位预精度的结果拒绝。
+目标 Doris 表必须是已存在的 UNIQUE KEY 表，目标 Unique Key 仍必须由左表主键直通映射（不允许表达式变换键列）；
+源/目标列类型只支持能力清单中的 `INT / BIGINT / DECIMAL(p,s) / VARCHAR(n)`（且必须类型兼容）。
 
-**拒绝示例**：表达式与 WHERE 在当前切片返回 `F113 / F114`（“暂未开放”，R3-T05 完整支持）；
+**拒绝示例**：函数调用返回 `F115`；`CAST` 目标类型不在能力清单返回 `F116`；字面量越界返回 `F117`；
+DECIMAL 运算/CASE 公共类型超过 38 位返回 `F118`；WHERE/CASE WHEN/AND/OR/NOT 非布尔返回 `F119`；
+非裸列投影缺少 `AS` 返回 `F127`；`IN`、`LIKE`、子查询等未受控表达式返回 `F113`；
 `LEFT/RIGHT/FULL/CROSS JOIN` 返回 `F130`；右表连接键不唯一返回 `F132`；目标键不来自左表主键返回 `F134`；
 投影缺列/多列返回 `F140 / F141`；未声明类型返回 `F150 / F151 / F153`。
 
@@ -820,13 +828,18 @@ Flink cancel。运行尚无 jobId 时返回 409；终态重复调用返回当前
 启动/停止与活跃运行自动刷新；当 `flinkState=RESTARTING` 时在平台状态旁显示“Flink 重启中”并展示
 脱敏的最内层根因；不提供补流、核对、编排、保存点、切换双跑等 CDC 专属入口。功能关闭时入口隐藏。
 
-**真机 E2E**：新增 [tests/e2e-flink-sql/run.sh](../tests/e2e-flink-sql/run.sh) 与 `verify.py`，在隔离平台实例
+**真机 E2E**：[tests/e2e-flink-sql/run.sh](../tests/e2e-flink-sql/run.sh) 支持 `E2E_SCENARIO=t03|t05`（默认 `t03`）。
+`verify.py` 在隔离平台实例
 （独立卷/管理员/主密钥、显式 Flink SQL 与专属集群）上验证真实 MySQL→Flink SQL→Doris 的快照、
 增量 INSERT/UPDATE/DELETE、维表更新/删除、JOIN 键变化、checkpoint 实际落盘、临时 SQL 清理、审计脱敏、
 活跃运行重复启动 409、终态停止幂等、停止后运行终态与专属集群 `DESTROYED`/无残留 Flink JVM；
 并 `kill -9` 专属 TaskManager 进程，验证平台保持 `RUNNING`、保留 Flink `RESTARTING`、自动拉起新 TM、
-从 checkpoint 恢复为 `RUNNING` 且恢复后继续追平新增数据。该脚本不替代 R3-T05 的表达式/WHERE 验收，
-也不证明并行度 > 1、长稳/吞吐或 exactly-once。
+从 checkpoint 恢复为 `RUNNING` 且恢复后继续追平新增数据。`E2E_SCENARIO=t05` 使用独立库
+`t05_flink_sql` 与 `verify-t05.py`，在同样隔离环境中验证 CAST/CASE 表达式结果、BIGINT 写入、
+WHERE 对 INSERT/UPDATE 的跨边界过滤（被过滤行不出现、UPDATE 变 FALSE 后目标行删除）、维表更新/删除、
+JOIN key 变化、TM 丢失后的 checkpoint 恢复与继续追平；T05 证据见
+[T05 真机证据](evidence/T05-flink-sql-expressions-2026-12-29.md)。两个场景都不证明复合/多列键、并行度 > 1、
+长稳/吞吐或 exactly-once。
 
 ---
 

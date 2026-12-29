@@ -7,14 +7,14 @@ import java.util.regex.Pattern;
 /**
  * 首期 Flink SQL 类型映射与兼容性判断。
  *
- * <p>解析失败表示不在首期受限类型内（如 datetime、float、boolean、unsigned）；
+ * <p>解析失败表示不在首期受限列类型内（如 datetime、float、boolean、unsigned）；
  * 解析成功但 {@link #inCapabilityList(FlinkSqlCapabilities)} 为 false 表示类型本身已建模、
- * 但尚未通过真机证据进入能力清单（当前为 BIGINT）。
+ * 但尚未通过真机证据进入能力清单。BOOLEAN 只作为表达式内部谓词类型，不是可声明列类型。
  */
 public record FlinkSqlType(Kind kind, int precision, int scale, int length) {
 
     public enum Kind {
-        INT, BIGINT, DECIMAL, VARCHAR
+        INT, BIGINT, DECIMAL, VARCHAR, BOOLEAN
     }
 
     private static final Pattern INT = Pattern.compile("^(?:int|integer)(?:\\(\\d+\\))?$");
@@ -41,6 +41,10 @@ public record FlinkSqlType(Kind kind, int precision, int scale, int length) {
 
     public static FlinkSqlType ofVarchar(int length) {
         return new FlinkSqlType(Kind.VARCHAR, 0, 0, length);
+    }
+
+    public static FlinkSqlType ofBoolean() {
+        return new FlinkSqlType(Kind.BOOLEAN, 0, 0, 0);
     }
 
     /**
@@ -98,6 +102,7 @@ public record FlinkSqlType(Kind kind, int precision, int scale, int length) {
             case BIGINT -> "BIGINT";
             case DECIMAL -> "DECIMAL(" + precision + "," + scale + ")";
             case VARCHAR -> "VARCHAR(" + length + ")";
+            case BOOLEAN -> "BOOLEAN";
         };
     }
 
@@ -108,7 +113,20 @@ public record FlinkSqlType(Kind kind, int precision, int scale, int length) {
             case BIGINT -> capabilities.types().contains("BIGINT");
             case DECIMAL -> capabilities.types().contains("DECIMAL(p,s)");
             case VARCHAR -> capabilities.types().contains("VARCHAR(n)");
+            case BOOLEAN -> false;
         };
+    }
+
+    public boolean isNumeric() {
+        return kind == Kind.INT || kind == Kind.BIGINT || kind == Kind.DECIMAL;
+    }
+
+    public boolean isString() {
+        return kind == Kind.VARCHAR;
+    }
+
+    public boolean isBoolean() {
+        return kind == Kind.BOOLEAN;
     }
 
     /**
@@ -126,6 +144,7 @@ public record FlinkSqlType(Kind kind, int precision, int scale, int length) {
                     && scale <= target.scale
                     && (precision - scale) <= (target.precision - target.scale);
             case VARCHAR -> target.kind == Kind.VARCHAR && length <= target.length;
+            case BOOLEAN -> target.kind == Kind.BOOLEAN;
         };
     }
 

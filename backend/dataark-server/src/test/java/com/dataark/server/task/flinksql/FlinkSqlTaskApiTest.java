@@ -295,16 +295,45 @@ class FlinkSqlTaskApiTest {
     }
 
     @Test
+    @DisplayName("表达式与 WHERE 版本：保存后可读，查询模型含表达式/WHERE 且预览脱敏")
+    void savesExpressionAndWhereSnapshot() throws Exception {
+        String sql = """
+                SELECT CAST(o.amount * 2 AS DECIMAL(12,2)) AS amount,
+                       o.id AS order_id,
+                       CAST(CASE WHEN c.tier = 'gold' THEN c.name ELSE 'standard' END AS VARCHAR(64))
+                           AS customer_name,
+                       o.customer_id,
+                       CAST(CASE WHEN o.status = 'PAID' THEN 'PAID' ELSE 'OTHER' END AS VARCHAR(16))
+                           AS status
+                FROM orders o INNER JOIN customers c ON o.customer_id = c.id
+                WHERE o.status <> 'VOID' AND (o.amount >= 0 OR o.status = 'PAID')
+                """;
+        String id = createTask("表达式任务", sql);
+
+        mvc.perform(get("/api/v1/flink-sql/tasks/{id}", id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.spec.queryModel.where.kind").value("BINARY"))
+                .andExpect(jsonPath("$.data.spec.queryModel.projections[2].expression.kind").value("CAST"))
+                .andExpect(jsonPath("$.data.spec.previewSql", containsString("WHERE")))
+                .andExpect(jsonPath("$.data.spec.previewSql", containsString("CASE WHEN")));
+        mvc.perform(get("/api/v1/flink-sql/tasks/{id}/versions/{version}", id, 1))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value(1))
+                .andExpect(jsonPath("$.data.spec.queryModel.where.kind").value("BINARY"))
+                .andExpect(jsonPath("$.data.spec.queryModel.projections[3].expression.kind").value("CAST"));
+    }
+
+    @Test
     @DisplayName("保存必须 PASSED：未通过的 SQL 不落库，不信任客户端派生字段")
     void saveRejectsInvalidSqlAndDoesNotPersist() throws Exception {
-        String invalid = VALID_SQL + " WHERE o.status = 'PAID'";
+        String invalid = VALID_SQL + " WHERE o.amount";
         MvcResult result = mvc.perform(post("/api/v1/flink-sql/tasks")
                         .contentType(MediaType.APPLICATION_JSON).content(body("非法 SQL", invalid)))
                 .andExpect(status().isBadRequest())
                 .andReturn();
         String message = objectMapper.readTree(result.getResponse().getContentAsString())
                 .path("message").asText();
-        assertThat(message).contains("F114").contains("未通过");
+        assertThat(message).contains("F119").contains("未通过");
         assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task"), Integer.class)).isZero();
         assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task_version"), Integer.class))
                 .isZero();

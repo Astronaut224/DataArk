@@ -4317,3 +4317,58 @@ TM 进程看护与 checkpoint 自动恢复，并加固启动前复核、容量/�
 **仍未实现/未验证**：R3-T05 的表达式与 WHERE（含跨边界删除）；复合键、并行度 > 1、长稳/吞吐、
 exactly-once 承诺、JobManager 丢失恢复与保存点恢复（首期不做）；R3-T06 生产门禁与既有全量链路回归。
 T04 的真机 E2E 不替代这些后续验收。
+
+---
+
+## 2026-12-29（路线 3 子票：R3-T05 表达式与 WHERE）
+
+完成 **R3-T05（[#16](https://github.com/Astronaut224/DataArk/issues/16)）**：在不复用批次 S 表达式体系的
+独立 Flink SQL 受限路径中，开放投影受限表达式、可选 WHERE 与 `BIGINT`，并贯通解析/静态类型/渲染/L4/
+版本快照/运行/前端能力提示与快照展示。
+
+- **表达式 AST 与解析/渲染**：新增可序列化的 `FlinkSqlExpression`（`COLUMN / LITERAL / UNARY / BINARY /
+  IS_NULL / CASE / CAST`，record 节点便于 Jackson 往返保存到不可变版本）；解析器支持列、数值/字符串/NULL/
+  BOOLEAN 字面量、括号、算术 `+ - * /`、比较 `= <> != < <= > >=`、逻辑 `AND OR NOT`、`IS [NOT] NULL`、
+  搜索式 `CASE WHEN ... THEN ... ELSE ... END`、`CAST(expr AS <type>)`。非裸列投影缺少显式 `AS` 返回
+  `F127`；函数调用在解析阶段返回 `F115`；`CAST` 目标只接受四种列类型（`F116`）；数值/字符串越界返回
+  `F117`；`IN/LIKE/子查询` 等未受控表达式返回 `F113`；注释/多语句/其他子句继续按原稳定码拒绝。
+  渲染器对表达式统一加括号并转义标识符/字符串，WHERE 渲染在 INNER JOIN ON 之后；旧版本快照缺少
+  `expression`/`where` 时回落直通列路径，不破坏历史版本读取。
+- **静态类型推断与 WHERE**：新增 `FlinkSqlExpressionAnalyzer`，按保守规则推断列/字面量/一元/二元/比较/
+  逻辑/IS NULL/CASE/CAST 类型；DECIMAL 加减、乘、除按预精控制计算并拒绝超过 38 位的结果（`F118`）；
+  WHERE、CASE WHEN、AND/OR/NOT 要求布尔（`F119`）；未显式 CAST 的收窄/不兼容写入拒绝，显式 CAST 可
+  收窄到能力清单类型；WHERE 作用于 JOIN 后结果集、只可引用两表别名列；目标 Unique Key 仍必须来自左表
+  主键直通映射，不允许表达式变换键列。
+- **查询模型与版本快照**：`FlinkSqlQuery` 新增可选 `where`，`Projection` 新增可选 `expression`（构造重载
+  保持旧测试/旧快照兼容）；直通列仍填充 `sourceAlias/sourceColumn`，表达式投影这两个字段为 null。
+  服务端新增保存表达式 + WHERE 版本后读取的 API 测试；启动/运行继续从版本快照的查询模型渲染执行 SQL。
+- **能力清单与 UI**：`FlinkSqlCapabilities` 阶段更新为 `R3-T05`，类型清单增加 `BIGINT`（4 类），
+  operators 18 项、projections 10 项、函数白名单仍为空、`expressionsSupported/whereSupported=true`。
+  前端能力区改为消费服务端布尔值展示表达式/WHERE 是否开放，运算符标签改为“运算符”；快照页新增
+  `flinkSqlExpression` 纯展示格式化器，表达式投影与 WHERE 不再显示为 `null.null`；新增组件测试覆盖。
+- **测试**：引擎新增 `FlinkSqlExpressionTest` 8 个（表达式/WHERE 正向、类型拒绝、函数/CAST/字面量/别名/
+  布尔/溢出稳定码），`FlinkSqlDraftCompilerTest` 更新 T05 语义；服务端新增/调整 `FlinkSqlValidateApiTest`
+  （T05 能力清单、WHERE 支持、非布尔 WHERE 返回 F119）与 `FlinkSqlTaskApiTest`（保存表达式/WHERE 快照）。
+  全量结果见下方验证证据。
+
+**验证证据（2026-12-29，均本机真实执行）**：
+
+- 后端全量 `mvn test`（JDK 21）：`dataark-engine`（**206** 个测试）、`dataark-migrator`、`dataark-server`
+  全部 SUCCESS；`dataark-server` 聚合 **872** 个测试通过（R3-T05 新增 Task API 表达式/WHERE 版本 1 个、
+  Validate API 非布尔 WHERE 1 个）；引擎新增 `FlinkSqlExpressionTest` 8 个。迁移指纹保持 **39 个脚本 / V039**
+  （本票无新迁移）。
+- 前端：`pnpm run typecheck`、`pnpm test`（**38 个测试文件 / 351 个测试**）、`pnpm run build`、
+  `tests/ci/check-ui-guardrails.sh`、`tests/ci/check-spring-constructors.sh` 全部通过。
+- OpenAPI YAML 解析与 `OpenApiContractTest`（包含在 `dataark-server` 全量测试中）通过。
+- 真机（`E2E_SCENARIO=t05`）：隔离平台实例 + 运行专属 Flink 集群（MySQL 8.0.46 / Doris 3.1.4-rc02 /
+  Flink 1.20.1 / CDC 3.7.0-1.20）上最终一次完整执行 `EXIT=0`，**114 PASS / 0 FAIL**；覆盖 CAST/CASE/算术
+  表达式结果、BIGINT 键列/普通列/表达式结果、WHERE 对 INSERT 的过滤与 UPDATE 后目标行删除、维表更新/删除、
+  JOIN key 变化、TM 丢失后 checkpoint 自动恢复与继续追平、停止幂等与专属集群回收；环境与实际 jar 哈希见
+  [T05 真机证据](evidence/T05-flink-sql-expressions-2026-12-29.md) 与
+  [原始输出](evidence/t05-flink-sql-expressions-2026-12-29.txt)。
+  同一最终 jar 上默认 `t03` 场景也再次完整执行通过（`EXIT=0`；`verify.py` 断言集未变，仍为 T04 的
+  **116 PASS / 0 FAIL** 口径），确认 T05 的解析/类型/渲染改动未破坏既有直通列 JOIN 与 TM 恢复闭环。
+
+**仍未实现/未验证**：函数白名单开放（当前为空）、复合/多列键、并行度 > 1、长稳/吞吐、exactly-once 承诺、
+JobManager 丢失恢复与保存点恢复（首期不做）；R3-T06 生产门禁与既有全量链路回归。
+T05 的真机 E2E 不替代这些后续验收。

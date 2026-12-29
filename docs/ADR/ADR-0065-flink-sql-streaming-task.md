@@ -1,6 +1,6 @@
 # ADR-0065：路线 3（原 P6）——独立的 Flink SQL 流式任务通道立项
 
-- 状态：已采纳（2026-12-29；首期双表 INNER JOIN PoC 已完成，首期正式规格已定稿；R3-T01 校验工作台（#12）、R3-T02 可保存任务/不可变版本（#13）、R3-T03 最小运行闭环（#14）与 R3-T04 运行可靠性与治理（#15）已完成，R3-T05–R3-T06 待开发）
+- 状态：已采纳（2026-12-29；首期双表 INNER JOIN PoC 已完成，首期正式规格已定稿；R3-T01 校验工作台（#12）、R3-T02 可保存任务/不可变版本（#13）、R3-T03 最小运行闭环（#14）、R3-T04 运行可靠性与治理（#15）与 R3-T05 表达式与 WHERE（#16）已完成，R3-T06 生产门禁与全量验收待开发）
 - 日期：2026-12-29
 - 相关：[ADR-0061 受限 ETL 表达式](ADR-0061-etl-constrained-expressions.md)、
   [ADR-0062 S1 每作业专属集群](ADR-0062-s1-per-job-jm.md)、
@@ -180,12 +180,19 @@ SQL 是平台生成形态的 Flink DDL：两个 `mysql-cdc` 源表 + `doris` sin
 
 ## 平台实现进展（2026-12-29）
 
-- R3-T01（#12）、R3-T02（#13）、R3-T03（#14）已落地：独立任务/不可变版本、运行记录/专属集群提交/
-  停止回收、CLI SQL Client 运行器、凭据边界与前端校验/任务/运行界面。
+- R3-T01（#12）、R3-T02（#13）、R3-T03（#14）、R3-T04（#15）与 R3-T05（#16）已落地：独立任务/不可变版本、
+  运行记录/专属集群提交/停止回收、CLI SQL Client 运行器、凭据边界、前端校验/任务/运行界面、TM 看护与
+  checkpoint 自动恢复、受限投影表达式/WHERE/BIGINT 与快照展示。
 - R3-T03 真机 E2E（[证据](../evidence/T03-flink-sql-e2e-2026-12-29.md)，101 PASS / 0 FAIL）补充验证：
   平台可在专属集群上完成双表 INNER JOIN 的快照与增量增删改、维表更新/删除、JOIN 键变化、checkpoint
-  实际落盘、停止后集群 `DESTROYED` 与无残留进程。仍在后续票验证：TM/JobManager 故障后的 checkpoint
-  恢复、表达式/WHERE 语义、复合键、并行度>1、长稳/吞吐与全量生产门禁。
+  实际落盘、停止后集群 `DESTROYED` 与无残留进程。
+- R3-T04 真机 E2E（[证据](../evidence/T04-flink-sql-tm-recovery-2026-12-29.md)，116 PASS / 0 FAIL）补充验证：
+  `kill -9` 专属 TaskManager 后平台保持 `RUNNING`、保留 Flink `RESTARTING`、自动拉起新 TM 并从 checkpoint
+  恢复追平；重复启动 409、停止幂等与审计脱敏。
+- R3-T05 真机 E2E（[证据](../evidence/T05-flink-sql-expressions-2026-12-29.md)，114 PASS / 0 FAIL）补充验证：
+  CAST/CASE/算术结果、BIGINT 写入、WHERE 对 INSERT 的过滤与 UPDATE 后目标行删除、维表更新/删除、JOIN key
+  变化，以及 TM 丢失后的 checkpoint 恢复与继续追平。仍在后续票验证：函数白名单开放（当前为空）、复合键、
+  并行度>1、长稳/吞吐、JobManager 丢失恢复、保存点恢复（首期不做）与 R3-T06 全量生产门禁。
 
 ## 不在本期范围（明确不承诺）
 

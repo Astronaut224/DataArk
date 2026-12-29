@@ -128,19 +128,19 @@ class FlinkSqlValidateApiTest {
     }
 
     @Test
-    @DisplayName("能力清单：引擎版本/类型/禁止项来自服务端，表达式与 WHERE 当前未开放")
+    @DisplayName("能力清单：引擎版本/类型/表达式/WHERE/禁止项来自服务端")
     void capabilities() throws Exception {
         mvc.perform(get("/api/v1/flink-sql/capabilities"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.phase").value("R3-T01"))
-                .andExpect(jsonPath("$.data.types.length()").value(3))
+                .andExpect(jsonPath("$.data.phase").value("R3-T05"))
+                .andExpect(jsonPath("$.data.types.length()").value(4))
                 .andExpect(jsonPath("$.data.functions.length()").value(0))
-                .andExpect(jsonPath("$.data.operators.length()").value(2))
+                .andExpect(jsonPath("$.data.operators.length()").value(18))
                 .andExpect(jsonPath("$.data.limits.maxSqlLength").value(8000))
                 .andExpect(jsonPath("$.data.limits.parallelism").value(1))
                 .andExpect(jsonPath("$.data.engine.flink").value("1.20.1"))
-                .andExpect(jsonPath("$.data.expressionsSupported").value(false))
-                .andExpect(jsonPath("$.data.whereSupported").value(false))
+                .andExpect(jsonPath("$.data.expressionsSupported").value(true))
+                .andExpect(jsonPath("$.data.whereSupported").value(true))
                 .andExpect(jsonPath("$.data.forbidden.length()").value(11));
     }
 
@@ -182,13 +182,28 @@ class FlinkSqlValidateApiTest {
     }
 
     @Test
-    @DisplayName("静态失败：WHERE 返回 FAILED + F114，不执行 L4、无预览")
-    void whereRejectedByCurrentSlice() throws Exception {
+    @DisplayName("WHERE 已支持：校验 PASSED、预览含 WHERE 并执行 L4")
+    void whereSupported() throws Exception {
         mvc.perform(post("/api/v1/flink-sql/validate").contentType(MediaType.APPLICATION_JSON)
                         .content(body(VALID_SQL + " WHERE o.id > 0")))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PASSED"))
+                .andExpect(jsonPath("$.data.problems.length()").value(0))
+                .andExpect(jsonPath("$.data.previewSql", containsString("WHERE")))
+                .andExpect(jsonPath("$.data.previewSql", containsString("(`o`.`id` > 0)")))
+                .andExpect(jsonPath("$.data.l4.available").value(true))
+                .andExpect(jsonPath("$.data.l4.compiled").value(true));
+        verify(offlineCompiler).compile(anyList());
+    }
+
+    @Test
+    @DisplayName("WHERE 非布尔：返回 FAILED + F119，不执行 L4、无预览")
+    void whereNotBooleanRejected() throws Exception {
+        mvc.perform(post("/api/v1/flink-sql/validate").contentType(MediaType.APPLICATION_JSON)
+                        .content(body(VALID_SQL + " WHERE o.amount")))
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("FAILED"))
-                .andExpect(jsonPath("$.data.problems[0].code").value("F114"))
+                .andExpect(jsonPath("$.data.problems[0].code").value("F119"))
                 .andExpect(jsonPath("$.data.stages[1].executed").value(false))
                 .andExpect(jsonPath("$.data.previewSql").doesNotExist())
                 .andExpect(jsonPath("$.data.l4.available").value(false));

@@ -3205,11 +3205,12 @@ paths:
     get:
       tags: [flink-sql]
       operationId: getFlinkSqlCapabilities
-      summary: Flink SQL 流式任务能力清单（首期 R3-T01）
+      summary: Flink SQL 流式任务能力清单（首期 R3-T05）
       description: |
         Flink SQL 流式任务的能力真源：类型、函数、运算符、投影形态、禁止项、限制与引擎版本。
 
-        R3-T01 只开放直通列/列别名与两表等值 INNER JOIN；表达式与 WHERE 在 R3-T05 开放。
+        R3-T05 开放两表等值 INNER JOIN、直通列/列别名、受限投影表达式、可选 WHERE 与
+        INT/BIGINT/DECIMAL(p,s)/VARCHAR(n)；函数白名单仍为空。前端只展示/守卫该清单，后端强制校验。
         受服务端开关 `dataark.flink-sql.enabled` 控制（默认 false）：关闭时 403 + FLINK_SQL_DISABLED。
       responses:
         '200':
@@ -3281,7 +3282,7 @@ paths:
       summary: 创建 Flink SQL 任务（必须校验 PASSED，服务端重新派生）
       description: |
         只接收用户可编辑输入；服务端重新读取元数据、重新解析/校验/派生并分配两个
-        MySQL CDC server-id 区间。保存前必须通过 R3-T01 的全部静态校验与 L4，
+        MySQL CDC server-id 区间。保存前必须通过 R3-T05 的全部静态校验与 L4，
         目标 Doris 表必须未被其它 CDC/ETL/SQL/Flink SQL 任务占用。
         功能关闭时 403 + FLINK_SQL_DISABLED；本接口不提交任何作业。
       requestBody:
@@ -6793,9 +6794,15 @@ components:
     FlinkSqlCapabilities:
       type: object
       properties:
-        phase: { type: string, example: R3-T01 }
-        types: { type: array, items: { type: string } }
-        functions: { type: array, items: { type: string } }
+        phase: { type: string, example: R3-T05 }
+        types:
+          type: array
+          items: { type: string }
+          example: [INT, BIGINT, DECIMAL(p,s), VARCHAR(n)]
+        functions:
+          type: array
+          items: { type: string }
+          description: 当前为空；函数逐项经 L4 + 真机证据后开放
         operators: { type: array, items: { type: string } }
         projections: { type: array, items: { type: string } }
         forbidden: { type: array, items: { type: string } }
@@ -6812,8 +6819,8 @@ components:
             flink: { type: string }
             flinkCdc: { type: string }
             dorisConnector: { type: string }
-        expressionsSupported: { type: boolean }
-        whereSupported: { type: boolean }
+        expressionsSupported: { type: boolean, example: true }
+        whereSupported: { type: boolean, example: true }
 
     FlinkSqlValidateRequest:
       type: object
@@ -6826,7 +6833,9 @@ components:
         sinkTable: { type: string, description: 人工预建的 Doris UNIQUE KEY 表 }
         sqlText:
           type: string
-          description: 受控 SELECT 原文，上限 8000 字符；T01 只接受直通列/列别名
+          description: >-
+            受控 SELECT 原文，上限 8000 字符。支持直通列/列别名与首期受控投影表达式
+            （算术/比较/逻辑/CASE/CAST/IS [NOT] NULL），以及可选 WHERE；函数、子查询等拒绝。
 
     FlinkSqlProblem:
       type: object
@@ -6903,12 +6912,89 @@ components:
         leftColumn: { type: string }
         rightColumn: { type: string }
 
+    FlinkSqlExpressionType:
+      type: object
+      description: 表达式 CAST 目标或推断类型；BOOLEAN 仅作为内部谓词类型，不是可声明列类型
+      properties:
+        kind: { type: string, enum: [INT, BIGINT, DECIMAL, VARCHAR, BOOLEAN] }
+        precision: { type: integer }
+        scale: { type: integer }
+        length: { type: integer }
+
+    FlinkSqlExpressionWhen:
+      type: object
+      properties:
+        condition:
+          $ref: '#/components/schemas/FlinkSqlExpression'
+        result:
+          $ref: '#/components/schemas/FlinkSqlExpression'
+
+    FlinkSqlExpression:
+      type: object
+      description: >-
+        服务端保存并可重放的受限表达式 AST。函数调用在解析阶段拒绝，因此没有函数节点；
+        仅用于展示与按查询模型重新渲染，不把 AST 当作用户输入回放。
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [COLUMN, LITERAL, UNARY, BINARY, IS_NULL, CASE, CAST]
+        alias: { type: string, nullable: true }
+        column: { type: string, nullable: true }
+        literalKind:
+          type: string
+          enum: [NUMBER, STRING, NULL, BOOLEAN]
+          nullable: true
+        literalValue: { type: string, nullable: true }
+        unaryOp:
+          type: string
+          enum: [NEGATE, NOT]
+          nullable: true
+        binaryOp:
+          type: string
+          enum: [ADD, SUBTRACT, MULTIPLY, DIVIDE, EQ, NE, LT, LTE, GT, GTE, AND, OR]
+          nullable: true
+        left:
+          allOf:
+            - $ref: '#/components/schemas/FlinkSqlExpression'
+          nullable: true
+        right:
+          allOf:
+            - $ref: '#/components/schemas/FlinkSqlExpression'
+          nullable: true
+        negated: { type: boolean }
+        whens:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/FlinkSqlExpressionWhen'
+        elseExpression:
+          allOf:
+            - $ref: '#/components/schemas/FlinkSqlExpression'
+          nullable: true
+        castType:
+          allOf:
+            - $ref: '#/components/schemas/FlinkSqlExpressionType'
+          nullable: true
+        position: { type: integer, nullable: true }
+
     FlinkSqlProjection:
       type: object
       properties:
-        sourceAlias: { type: string }
-        sourceColumn: { type: string }
+        sourceAlias:
+          type: string
+          nullable: true
+          description: 直通列投影的源别名；表达式投影为 null
+        sourceColumn:
+          type: string
+          nullable: true
+          description: 直通列投影的源列；表达式投影为 null
         targetColumn: { type: string }
+        expression:
+          allOf:
+            - $ref: '#/components/schemas/FlinkSqlExpression'
+          nullable: true
+          description: 表达式投影的 AST；直通列投影与旧版本快照为 null/缺省
 
     FlinkSqlQuery:
       type: object
@@ -6922,6 +7008,11 @@ components:
         projections:
           type: array
           items: { $ref: '#/components/schemas/FlinkSqlProjection' }
+        where:
+          allOf:
+            - $ref: '#/components/schemas/FlinkSqlExpression'
+          nullable: true
+          description: 可选 WHERE（作用于 JOIN 后结果集）；旧版本快照为 null/缺省
 
     FlinkSqlTaskSpec:
       type: object

@@ -118,23 +118,37 @@ class FlinkSqlDraftCompilerTest {
     }
 
     @Test
-    @DisplayName("表达式与 WHERE 在当前切片给出稳定问题码，不执行 L4")
-    void expressionsAndWhereRejectedInCurrentSlice() {
+    @DisplayName("表达式与 WHERE 已支持：投影/WHERE 归一、脱敏预览并执行 L4")
+    void expressionsAndWhereSupported() {
         AtomicReference<List<String>> offline = new AtomicReference<>();
         FlinkSqlDraftCompiler compiler = new FlinkSqlDraftCompiler(passed(offline));
+        String expressionSql = """
+                SELECT CAST(o.amount * 2 AS DECIMAL(12,2)) AS amount,
+                       o.id AS order_id,
+                       CAST(CASE WHEN c.tier = 'gold' THEN c.name ELSE 'standard' END AS VARCHAR(64))
+                           AS customer_name,
+                       o.customer_id,
+                       CAST(CASE WHEN o.status = 'PAID' THEN 'PAID' ELSE 'OTHER' END AS VARCHAR(16))
+                           AS status
+                FROM orders o INNER JOIN customers c ON o.customer_id = c.id
+                WHERE o.status <> 'VOID' AND (o.amount >= 0 OR o.status = 'PAID')
+                """;
 
-        FlinkSqlValidationResult expression = compiler.validate(input(VALID_SQL.replace(
-                "o.amount, o.status", "o.amount + 1 AS amount, o.status"), left(), right(), target()));
-        assertThat(expression.status()).isEqualTo(FlinkSqlStatus.FAILED);
-        assertThat(expression.problems()).extracting(FlinkSqlProblem::code)
-                .contains(FlinkSqlProblemCodes.UNSUPPORTED_EXPRESSION);
-        assertThat(offline.get()).isNull();
+        FlinkSqlValidationResult result = compiler.validate(input(expressionSql, left(), right(), target()));
 
-        FlinkSqlValidationResult where = compiler.validate(input(VALID_SQL + " WHERE o.id > 0",
-                left(), right(), target()));
-        assertThat(where.status()).isEqualTo(FlinkSqlStatus.FAILED);
-        assertThat(where.problems()).extracting(FlinkSqlProblem::code)
-                .contains(FlinkSqlProblemCodes.WHERE_UNSUPPORTED);
+        assertThat(result.status()).isEqualTo(FlinkSqlStatus.PASSED);
+        assertThat(result.problems()).isEmpty();
+        assertThat(result.query().projections()).extracting(FlinkSqlQuery.Projection::targetColumn)
+                .containsExactly("order_id", "customer_id", "amount", "customer_name", "status");
+        assertThat(result.query().projections().get(2).expression()).isNotNull();
+        assertThat(result.query().where()).isNotNull();
+        assertThat(result.previewSql())
+                .contains("CAST((`o`.`amount` * 2) AS DECIMAL(12,2))")
+                .contains("CASE WHEN")
+                .contains("WHERE")
+                .contains("`o`.`status`", "VOID", "PAID");
+        assertThat(offline.get()).isNotNull();
+        assertThat(String.join("\n", offline.get())).contains("WHERE");
     }
 
     @Test
@@ -260,8 +274,7 @@ class FlinkSqlDraftCompilerTest {
                 new FlinkSqlColumnSpec("big_id", "bigint", false)),
                 List.of("id"), List.of(List.of("id")), false);
         FlinkSqlValidationResult bigint = compiler.validate(input(VALID_SQL, withBigint, right(), target()));
-        assertThat(bigint.problems()).extracting(FlinkSqlProblem::code)
-                .contains(FlinkSqlProblemCodes.TYPE_NOT_AVAILABLE);
+        assertThat(bigint.status()).isEqualTo(FlinkSqlStatus.PASSED);
 
         FlinkSqlSourceTable withDateTime = new FlinkSqlSourceTable("demo", "orders", List.of(
                 new FlinkSqlColumnSpec("id", "int", false),

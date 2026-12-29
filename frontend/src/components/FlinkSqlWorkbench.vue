@@ -106,6 +106,16 @@ const canSave = computed(
     !saving.value &&
     !validating.value,
 )
+const expressionScopeText = computed(() => {
+  const caps = capabilities.value
+  if (!caps) return ''
+  if (caps.expressionsSupported && caps.whereSupported) {
+    return '表达式与 WHERE 已开放；函数白名单与完整范围以服务端能力清单为准。'
+  }
+  if (caps.expressionsSupported) return '表达式已开放；WHERE 当前未开放。'
+  if (caps.whereSupported) return 'WHERE 已开放；表达式当前未开放。'
+  return '表达式与 WHERE 当前未开放，仅支持裸列与列别名。'
+})
 
 async function loadCapabilities() {
   loadingCapabilities.value = true
@@ -501,7 +511,7 @@ onMounted(() => {
             </el-tag>
           </div>
           <div class="cap-row">
-            <span class="cap-label">连接运算符</span>
+            <span class="cap-label">运算符</span>
             <el-tag v-for="op in capabilities.operators" :key="op" size="small" effect="plain">
               {{ op }}
             </el-tag>
@@ -529,7 +539,7 @@ onMounted(() => {
           </div>
           <div class="cap-row">
             <span class="cap-label">已声明禁止</span>
-            <span class="cap-text">表达式与 WHERE 当前暂未开放（R3-T05）；其它范围见下方禁止项。</span>
+            <span class="cap-text" data-test="flink-sql-expression-scope">{{ expressionScopeText }}</span>
           </div>
           <ul class="forbidden-list">
             <li v-for="item in capabilities.forbidden" :key="item">{{ item }}</li>

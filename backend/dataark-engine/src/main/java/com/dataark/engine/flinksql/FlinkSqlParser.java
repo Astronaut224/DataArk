@@ -8,9 +8,10 @@ import java.util.Set;
 /**
  * 首期受限 SQL 解析器（独立于批次 S 的 SQL 解析器）。
  *
- * <p>R3-T01 只接受：
- * {@code SELECT 列 [AS 目标列], ... FROM 表 [AS] 别名 INNER JOIN 表 [AS] 别名 ON 别名.列 = 别名.列 [AND ...]}。
- * 表达式、WHERE、注释、多语句等由解析阶段拒绝并给出稳定问题码。
+ * <p>R3-T05 接受：
+ * {@code SELECT 受控表达式 [AS 目标列], ... FROM 表 [AS] 别名 INNER JOIN 表 [AS] 别名 ON 等值条件 [WHERE 布尔表达式]}。
+ * 表达式只支持列、字面量、括号、算术/比较/逻辑、CASE、CAST、IS [NOT] NULL；函数调用与范围外子句
+ * 在解析阶段以稳定问题码拒绝。
  */
 final class FlinkSqlParser {
 
@@ -25,11 +26,11 @@ final class FlinkSqlParser {
     record RawJoin(RawColumn left, RawColumn right, int position) {
     }
 
-    record RawProjection(String alias, String column, String targetAlias, int position) {
+    record RawProjection(FlinkSqlExpression expression, String targetAlias, int position) {
     }
 
     record RawQuery(RawTable left, RawTable right, List<RawJoin> joins,
-                    List<RawProjection> projections) {
+                    List<RawProjection> projections, FlinkSqlExpression where) {
     }
 
     record Result(RawQuery query, List<FlinkSqlProblem> problems) {
@@ -330,13 +331,17 @@ final class FlinkSqlParser {
             }
             List<RawJoin> joins = new ArrayList<>();
             parseCondition(joins);
+            FlinkSqlExpression where = null;
             if (isWord("where")) {
-                Token where = next();
-                problems.add(problem(FlinkSqlProblemCodes.WHERE_UNSUPPORTED, "WHERE",
-                        "首期当前切片暂不支持 WHERE",
-                        "删除 WHERE；行过滤在 R3-T05 开放", where.position()));
-                skipToEnd();
-            } else if (isWord("inner") || isWord("join") || isWord("left")
+                Token whereToken = next();
+                if (atEnd()) {
+                    throw new SqlError(FlinkSqlProblemCodes.SQL_SYNTAX, "WHERE",
+                            "WHERE 后缺少布尔表达式", "写成 WHERE 列/表达式 比较/逻辑组合",
+                            whereToken.position());
+                }
+                where = parseExpression();
+            }
+            if (isWord("inner") || isWord("join") || isWord("left")
                     || isWord("right") || isWord("full") || isWord("cross")) {
                 throw new SqlError(FlinkSqlProblemCodes.JOIN_TYPE_UNSUPPORTED, "JOIN",
                         "首期只支持两张源表，不支持更多 JOIN",
@@ -347,7 +352,14 @@ final class FlinkSqlParser {
                 if (clause != null) {
                     problems.add(problem(FlinkSqlProblemCodes.UNSUPPORTED_CLAUSE,
                             clause.toUpperCase(Locale.ROOT), "首期不支持 " + clause,
-                            "删除该子句；当前只允许两表 INNER JOIN 与直通列投影", token.position()));
+                            "删除该子句；当前只允许两表 INNER JOIN、受控表达式投影与可选 WHERE",
+                            token.position()));
+                } else if (where != null) {
+                    problems.add(problem(FlinkSqlProblemCodes.UNSUPPORTED_EXPRESSION, "WHERE",
+                            "WHERE 只支持能力清单内的受控表达式，不支持：" + token.text(),
+                            "使用比较、逻辑 AND/OR/NOT、IS [NOT] NULL、CASE、CAST 或括号；"
+                                    + "首期不支持 IN/LIKE/BETWEEN/子查询/聚合/窗口",
+                            token.position()));
                 } else {
                     problems.add(problem(FlinkSqlProblemCodes.SQL_SYNTAX, "sqlText",
                             "无法识别的 SQL 片段：" + token.text(),
@@ -358,7 +370,8 @@ final class FlinkSqlParser {
             if (!problems.isEmpty()) {
                 return null;
             }
-            return new RawQuery(left, right, List.copyOf(joins), List.copyOf(projections));
+            return new RawQuery(left, right, List.copyOf(joins), List.copyOf(projections),
+                    where);
         }
 
         private List<RawProjection> parseProjectionList() {
@@ -372,94 +385,84 @@ final class FlinkSqlParser {
                             "投影列表中出现空项", "删除多余的逗号", peek().position());
                 }
                 int start = peek().position;
-                Token token = peek();
                 if (isSymbol("*")) {
                     next();
                     problems.add(problem(FlinkSqlProblemCodes.STAR_NOT_ALLOWED, "SELECT",
                             "首期不允许使用 * 或 t.*",
                             "逐列列出目标表的全部列", start));
                     skipToProjectionEnd();
-                } else if (token.kind == TokenKind.STRING || token.kind == TokenKind.NUMBER
-                        || token.kind == TokenKind.SYMBOL) {
-                    problems.add(problem(FlinkSqlProblemCodes.UNSUPPORTED_EXPRESSION, "SELECT",
-                            "首期当前切片只支持直通列与列别名，不支持表达式或字面量",
-                            "改成 a.列 [AS 目标列]；表达式在 R3-T05 开放", start));
+                } else if (isIdentifierToken(peek()) && peek(1).isSymbol(".") && peek(2).isSymbol("*")) {
+                    next();
+                    next();
+                    next();
+                    problems.add(problem(FlinkSqlProblemCodes.STAR_NOT_ALLOWED, "SELECT",
+                            "首期不允许使用 * 或 t.*",
+                            "逐列列出目标表的全部列", start));
                     skipToProjectionEnd();
-                } else if (token.kind == TokenKind.WORD
-                        && (token.isWord("case") || token.isWord("cast") || token.isWord("null")
-                        || token.isWord("true") || token.isWord("false"))) {
-                    problems.add(problem(FlinkSqlProblemCodes.UNSUPPORTED_EXPRESSION, "SELECT",
-                            "首期当前切片只支持直通列与列别名，不支持表达式或字面量",
-                            "改成 a.列 [AS 目标列]；表达式在 R3-T05 开放", start));
-                    skipToProjectionEnd();
-                } else if (token.kind == TokenKind.WORD || token.kind == TokenKind.QUOTED_IDENT) {
-                    if (peek(1).isSymbol(".") && peek(2).isSymbol("*")) {
-                        next();
-                        next();
-                        next();
-                        problems.add(problem(FlinkSqlProblemCodes.STAR_NOT_ALLOWED, "SELECT",
-                                "首期不允许使用 * 或 t.*",
-                                "逐列列出目标表的全部列", start));
-                        skipToProjectionEnd();
-                    } else if (peek(1).isSymbol("(")) {
-                        problems.add(problem(FlinkSqlProblemCodes.UNSUPPORTED_EXPRESSION, "SELECT",
-                                "首期当前切片只支持直通列与列别名，不支持函数调用",
-                                "改成 a.列 [AS 目标列]；函数在 R3-T05 开放", start));
-                        skipToProjectionEnd();
-                    } else if (token.kind == TokenKind.WORD && isReserved(token.lower())
-                            && !token.isWord("null") && !token.isWord("true")
-                            && !token.isWord("false")) {
-                        // 关键字不是合法列名（需用反引号包住）
-                        problems.add(problem(FlinkSqlProblemCodes.SQL_SYNTAX, "SELECT",
-                                "此处不能使用关键字 " + token.text(), "列名如与关键字冲突，请用反引号包住",
-                                start));
-                        skipToProjectionEnd();
-                    } else {
-                        Token first = next();
-                        if (matchSymbol(".")) {
-                            Token column = consumeIdentifier("列名");
-                            RawProjection projection = finishProjection(first, column, start);
-                            if (projection != null) {
-                                result.add(projection);
-                            }
-                        } else {
-                            problems.add(problem(FlinkSqlProblemCodes.BARE_COLUMN, "SELECT",
-                                    "列引用必须用表别名限定：" + first.text(),
-                                    "写成 左表别名." + first.text() + " 或 右表别名." + first.text(),
-                                    start));
-                            skipToProjectionEnd();
-                        }
-                    }
                 } else {
-                    problems.add(problem(FlinkSqlProblemCodes.UNSUPPORTED_EXPRESSION, "SELECT",
-                            "首期当前切片只支持直通列与列别名",
-                            "改成 a.列 [AS 目标列]", start));
-                    skipToProjectionEnd();
+                    FlinkSqlExpression expression;
+                    try {
+                        expression = parseExpression();
+                    } catch (SqlError error) {
+                        problems.add(error.toProblem());
+                        skipToProjectionEnd();
+                        if (matchSymbol(",")) {
+                            continue;
+                        }
+                        return result;
+                    }
+                    if (expression == null) {
+                        skipToProjectionEnd();
+                        if (matchSymbol(",")) {
+                            continue;
+                        }
+                        return result;
+                    }
+                    String targetAlias = null;
+                    if (matchWord("as")) {
+                        targetAlias = consumeIdentifier("目标列别名").text();
+                    } else if (atEnd() || isWord("from") || isSymbol(",")) {
+                        if (!isBareColumn(expression)) {
+                            problems.add(problem(FlinkSqlProblemCodes.EXPRESSION_ALIAS_REQUIRED, "SELECT",
+                                    "非裸列表达式必须使用 AS 指定目标列名",
+                                    "写成 <表达式> AS 目标列名", start));
+                            skipToProjectionEnd();
+                            if (matchSymbol(",")) {
+                                continue;
+                            }
+                            return result;
+                        }
+                    } else if (isIdentifierToken(peek())
+                            && !(peek().kind == TokenKind.WORD && isReserved(peek().lower()))) {
+                        if (isBareColumn(expression)) {
+                            targetAlias = next().text();
+                        } else {
+                            problems.add(problem(FlinkSqlProblemCodes.EXPRESSION_ALIAS_REQUIRED, "SELECT",
+                                    "非裸列表达式必须使用 AS 指定目标列名",
+                                    "写成 <表达式> AS 目标列名", start));
+                            skipToProjectionEnd();
+                            if (matchSymbol(",")) {
+                                continue;
+                            }
+                            return result;
+                        }
+                    } else {
+                        problems.add(problem(FlinkSqlProblemCodes.UNSUPPORTED_EXPRESSION, "SELECT",
+                                "无法识别的投影尾部：" + peek().text(),
+                                "列/表达式后用 AS 目标列名，或检查表达式语法", peek().position()));
+                        skipToProjectionEnd();
+                        if (matchSymbol(",")) {
+                            continue;
+                        }
+                        return result;
+                    }
+                    result.add(new RawProjection(expression, targetAlias, start));
                 }
                 if (matchSymbol(",")) {
                     continue;
                 }
                 return result;
             }
-        }
-
-        private RawProjection finishProjection(Token alias, Token column, int start) {
-            String targetAlias = null;
-            if (matchWord("as")) {
-                targetAlias = consumeIdentifier("目标列别名").text();
-            } else if (atEnd() || isWord("from") || isSymbol(",")) {
-                // 直通列可省略 AS，目标列名 = 源列名
-            } else if ((peek().kind == TokenKind.WORD || peek().kind == TokenKind.QUOTED_IDENT)
-                    && !(peek().kind == TokenKind.WORD && isReserved(peek().lower()))) {
-                targetAlias = next().text();
-            } else {
-                problems.add(problem(FlinkSqlProblemCodes.UNSUPPORTED_EXPRESSION, "SELECT",
-                        "首期当前切片只支持直通列与列别名，不支持表达式",
-                        "改成 a.列 [AS 目标列]；表达式在 R3-T05 开放", start));
-                skipToProjectionEnd();
-                return null;
-            }
-            return new RawProjection(alias.text(), column.text(), targetAlias, start);
         }
 
         private void skipToProjectionEnd() {
@@ -477,6 +480,294 @@ final class FlinkSqlParser {
                 }
                 next();
             }
+        }
+
+        // ------------------------------------------------------------ expressions
+
+        private FlinkSqlExpression parseExpression() {
+            return parseOr();
+        }
+
+        private FlinkSqlExpression parseOr() {
+            FlinkSqlExpression expression = parseAnd();
+            while (matchWord("or")) {
+                Token operator = tokens.get(pos - 1);
+                expression = FlinkSqlExpression.binary(FlinkSqlExpression.BinaryOp.OR,
+                        expression, parseAnd(), operator.position());
+            }
+            return expression;
+        }
+
+        private FlinkSqlExpression parseAnd() {
+            FlinkSqlExpression expression = parseNot();
+            while (matchWord("and")) {
+                Token operator = tokens.get(pos - 1);
+                expression = FlinkSqlExpression.binary(FlinkSqlExpression.BinaryOp.AND,
+                        expression, parseNot(), operator.position());
+            }
+            return expression;
+        }
+
+        private FlinkSqlExpression parseNot() {
+            if (matchWord("not")) {
+                Token operator = tokens.get(pos - 1);
+                return FlinkSqlExpression.unary(FlinkSqlExpression.UnaryOp.NOT,
+                        parseNot(), operator.position());
+            }
+            return parseComparison();
+        }
+
+        private FlinkSqlExpression parseComparison() {
+            FlinkSqlExpression expression = parseAdditive();
+            while (true) {
+                Token operator = peek();
+                FlinkSqlExpression.BinaryOp op = comparisonOperator(operator);
+                if (op == null) {
+                    return expression;
+                }
+                next();
+                expression = FlinkSqlExpression.binary(op, expression, parseAdditive(),
+                        operator.position());
+            }
+        }
+
+        private static FlinkSqlExpression.BinaryOp comparisonOperator(Token token) {
+            if (token.kind != TokenKind.SYMBOL) {
+                return null;
+            }
+            return switch (token.text()) {
+                case "=" -> FlinkSqlExpression.BinaryOp.EQ;
+                case "<>", "!=" -> FlinkSqlExpression.BinaryOp.NE;
+                case "<" -> FlinkSqlExpression.BinaryOp.LT;
+                case "<=" -> FlinkSqlExpression.BinaryOp.LTE;
+                case ">" -> FlinkSqlExpression.BinaryOp.GT;
+                case ">=" -> FlinkSqlExpression.BinaryOp.GTE;
+                default -> null;
+            };
+        }
+
+        private FlinkSqlExpression parseAdditive() {
+            FlinkSqlExpression expression = parseMultiplicative();
+            while (true) {
+                Token operator = peek();
+                if (!operator.isSymbol("+") && !operator.isSymbol("-")) {
+                    return expression;
+                }
+                next();
+                FlinkSqlExpression.BinaryOp op = operator.isSymbol("+")
+                        ? FlinkSqlExpression.BinaryOp.ADD
+                        : FlinkSqlExpression.BinaryOp.SUBTRACT;
+                expression = FlinkSqlExpression.binary(op, expression, parseMultiplicative(),
+                        operator.position());
+            }
+        }
+
+        private FlinkSqlExpression parseMultiplicative() {
+            FlinkSqlExpression expression = parseUnary();
+            while (true) {
+                Token operator = peek();
+                if (!operator.isSymbol("*") && !operator.isSymbol("/")) {
+                    return expression;
+                }
+                next();
+                FlinkSqlExpression.BinaryOp op = operator.isSymbol("*")
+                        ? FlinkSqlExpression.BinaryOp.MULTIPLY
+                        : FlinkSqlExpression.BinaryOp.DIVIDE;
+                expression = FlinkSqlExpression.binary(op, expression, parseUnary(),
+                        operator.position());
+            }
+        }
+
+        private FlinkSqlExpression parseUnary() {
+            if (matchSymbol("-")) {
+                Token operator = tokens.get(pos - 1);
+                return FlinkSqlExpression.unary(FlinkSqlExpression.UnaryOp.NEGATE,
+                        parseUnary(), operator.position());
+            }
+            if (matchSymbol("+")) {
+                return parseUnary();
+            }
+            return parsePostfix();
+        }
+
+        private FlinkSqlExpression parsePostfix() {
+            FlinkSqlExpression expression = parsePrimary();
+            while (matchWord("is")) {
+                Token operator = tokens.get(pos - 1);
+                boolean negated = matchWord("not");
+                if (!matchWord("null")) {
+                    throw new SqlError(FlinkSqlProblemCodes.SQL_SYNTAX, "表达式",
+                            "IS 后只支持 NULL 或 NOT NULL",
+                            "写成 <表达式> IS NULL 或 <表达式> IS NOT NULL", peek().position());
+                }
+                expression = FlinkSqlExpression.isNull(expression, negated, operator.position());
+            }
+            return expression;
+        }
+
+        private FlinkSqlExpression parsePrimary() {
+            Token token = peek();
+            if (token.isSymbol("(")) {
+                next();
+                FlinkSqlExpression expression = parseExpression();
+                if (!matchSymbol(")")) {
+                    throw new SqlError(FlinkSqlProblemCodes.SQL_SYNTAX, "表达式",
+                            "表达式括号未闭合", "检查括号是否成对", peek().position());
+                }
+                return expression;
+            }
+            if (token.kind == TokenKind.NUMBER) {
+                next();
+                return FlinkSqlExpression.literal(FlinkSqlExpression.LiteralKind.NUMBER,
+                        token.text(), token.position());
+            }
+            if (token.kind == TokenKind.STRING) {
+                next();
+                return FlinkSqlExpression.literal(FlinkSqlExpression.LiteralKind.STRING,
+                        token.text(), token.position());
+            }
+            if (token.isSymbol("*")) {
+                throw new SqlError(FlinkSqlProblemCodes.STAR_NOT_ALLOWED, "SELECT",
+                        "首期不允许使用 * 或 t.*", "逐列列出目标表的全部列", token.position());
+            }
+            if (token.kind == TokenKind.WORD) {
+                if (token.isWord("case")) {
+                    return parseCase();
+                }
+                if (token.isWord("cast")) {
+                    return parseCast();
+                }
+                if (token.isWord("null")) {
+                    next();
+                    return FlinkSqlExpression.literal(FlinkSqlExpression.LiteralKind.NULL,
+                            null, token.position());
+                }
+                if (token.isWord("true") || token.isWord("false")) {
+                    next();
+                    return FlinkSqlExpression.literal(FlinkSqlExpression.LiteralKind.BOOLEAN,
+                            token.text(), token.position());
+                }
+                if (isReserved(token.lower())) {
+                    throw new SqlError(FlinkSqlProblemCodes.SQL_SYNTAX, "表达式",
+                            "此处不能使用关键字 " + token.text(),
+                            "检查表达式是否完整；列名如与关键字冲突，请用反引号包住",
+                            token.position());
+                }
+            }
+            if (!isIdentifierToken(token)) {
+                throw new SqlError(FlinkSqlProblemCodes.UNSUPPORTED_EXPRESSION, "表达式",
+                        "无法识别的表达式片段：" + token.text(),
+                        "使用列、字面量、括号、算术/比较/逻辑、CASE、CAST 或 IS [NOT] NULL",
+                        token.position());
+            }
+            if (peek(1).isSymbol("(")) {
+                throw new SqlError(FlinkSqlProblemCodes.FUNCTION_NOT_ALLOWED, "函数",
+                        "函数调用不在服务端能力清单内：" + token.text(),
+                        "首期函数白名单为空；不要使用聚合/窗口/UDF/标量函数，改用受控表达式",
+                        token.position());
+            }
+            next();
+            if (matchSymbol(".")) {
+                Token column = consumeIdentifier("列名");
+                return FlinkSqlExpression.column(token.text(), column.text(), token.position());
+            }
+            throw new SqlError(FlinkSqlProblemCodes.BARE_COLUMN, "表达式",
+                    "列引用必须用表别名限定：" + token.text(),
+                    "写成 左表别名." + token.text() + " 或 右表别名." + token.text(),
+                    token.position());
+        }
+
+        private FlinkSqlExpression parseCase() {
+            Token start = next();
+            if (!isWord("when")) {
+                throw new SqlError(FlinkSqlProblemCodes.UNSUPPORTED_EXPRESSION, "CASE",
+                        "首期 CASE 只支持搜索式 CASE WHEN ... THEN ... ELSE ... END",
+                        "写成 CASE WHEN <布尔条件> THEN <值> [ELSE <值>] END", peek().position());
+            }
+            List<FlinkSqlExpression.When> whens = new ArrayList<>();
+            while (matchWord("when")) {
+                FlinkSqlExpression condition = parseExpression();
+                if (!matchWord("then")) {
+                    throw new SqlError(FlinkSqlProblemCodes.SQL_SYNTAX, "CASE",
+                            "CASE WHEN 后缺少 THEN", "写成 CASE WHEN <条件> THEN <值> END",
+                            peek().position());
+                }
+                FlinkSqlExpression result = parseExpression();
+                whens.add(new FlinkSqlExpression.When(condition, result));
+            }
+            FlinkSqlExpression otherwise = null;
+            if (matchWord("else")) {
+                otherwise = parseExpression();
+            }
+            if (!matchWord("end")) {
+                throw new SqlError(FlinkSqlProblemCodes.SQL_SYNTAX, "CASE",
+                        "CASE 表达式缺少 END", "写成 CASE WHEN ... THEN ... ELSE ... END",
+                        peek().position());
+            }
+            return FlinkSqlExpression.caseWhen(whens, otherwise, start.position());
+        }
+
+        private FlinkSqlExpression parseCast() {
+            Token start = next();
+            if (!matchSymbol("(")) {
+                throw new SqlError(FlinkSqlProblemCodes.SQL_SYNTAX, "CAST",
+                        "CAST 后缺少左括号", "写成 CAST(<表达式> AS <类型>)", peek().position());
+            }
+            FlinkSqlExpression operand = parseExpression();
+            if (!matchWord("as")) {
+                throw new SqlError(FlinkSqlProblemCodes.SQL_SYNTAX, "CAST",
+                        "CAST 缺少 AS 类型", "写成 CAST(<表达式> AS <类型>)", peek().position());
+            }
+            FlinkSqlType type = parseCastType();
+            if (!matchSymbol(")")) {
+                throw new SqlError(FlinkSqlProblemCodes.SQL_SYNTAX, "CAST",
+                        "CAST 缺少右括号", "写成 CAST(<表达式> AS <类型>)", peek().position());
+            }
+            return FlinkSqlExpression.cast(operand, type, start.position());
+        }
+
+        private FlinkSqlType parseCastType() {
+            Token name = peek();
+            if (name.kind != TokenKind.WORD && name.kind != TokenKind.QUOTED_IDENT) {
+                throw new SqlError(FlinkSqlProblemCodes.CAST_TYPE_UNSUPPORTED, "CAST",
+                        "CAST 需要目标类型", "使用 INT / BIGINT / DECIMAL(p,s) / VARCHAR(n)",
+                        name.position());
+            }
+            next();
+            StringBuilder raw = new StringBuilder(name.text());
+            if (matchSymbol("(")) {
+                raw.append('(');
+                while (!isSymbol(")") && !atEnd()) {
+                    Token part = next();
+                    if (part.kind != TokenKind.NUMBER && !part.isSymbol(",")) {
+                        throw new SqlError(FlinkSqlProblemCodes.CAST_TYPE_UNSUPPORTED, "CAST",
+                                "CAST 类型参数只支持数字与逗号：" + part.text(),
+                                "使用 DECIMAL(p,s) 或 VARCHAR(n)", part.position());
+                    }
+                    raw.append(part.text());
+                }
+                if (!matchSymbol(")")) {
+                    throw new SqlError(FlinkSqlProblemCodes.SQL_SYNTAX, "CAST",
+                            "CAST 类型括号未闭合", "写成 DECIMAL(p,s) 或 VARCHAR(n)", peek().position());
+                }
+                raw.append(')');
+            }
+            FlinkSqlType type = FlinkSqlType.parse(raw.toString());
+            if (type == null) {
+                throw new SqlError(FlinkSqlProblemCodes.CAST_TYPE_UNSUPPORTED, "CAST",
+                        "CAST 目标类型不在首期能力清单：" + raw,
+                        "使用 INT / BIGINT / DECIMAL(p,s) / VARCHAR(n)", name.position());
+            }
+            return type;
+        }
+
+        private static boolean isIdentifierToken(Token token) {
+            return token.kind == TokenKind.QUOTED_IDENT
+                    || (token.kind == TokenKind.WORD && !isReserved(token.lower()));
+        }
+
+        private static boolean isBareColumn(FlinkSqlExpression expression) {
+            return expression != null && expression.kind() == FlinkSqlExpression.Kind.COLUMN;
         }
 
         private RawTable parseTableRef() {

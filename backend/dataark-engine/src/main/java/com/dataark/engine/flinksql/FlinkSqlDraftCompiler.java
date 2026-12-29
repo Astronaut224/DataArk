@@ -121,8 +121,10 @@ public final class FlinkSqlDraftCompiler {
         LEFT, RIGHT, NONE
     }
 
-    private record ResolvedProjection(Side side, String sourceAlias, FlinkSqlColumnSpec sourceColumn,
-                                      String targetName, int position) {
+    private record ResolvedProjection(FlinkSqlExpression expression, Side side,
+                                      String sourceAlias, FlinkSqlColumnSpec sourceColumn,
+                                      String targetName, int position,
+                                      FlinkSqlExpressionAnalyzer.Inferred inferred) {
     }
 
     private FlinkSqlQuery analyze(FlinkSqlDraftInput input, FlinkSqlParser.RawQuery raw,
@@ -166,30 +168,38 @@ public final class FlinkSqlDraftCompiler {
                 FlinkSqlProblemCodes.SOURCE_TYPE_UNSUPPORTED, problems);
         Map<String, FlinkSqlType> targetTypes = verifyTypes(target.columns(), target.table(), "目标表",
                 FlinkSqlProblemCodes.TARGET_TYPE_UNSUPPORTED, problems);
+        FlinkSqlExpressionAnalyzer expressionAnalyzer = new FlinkSqlExpressionAnalyzer(
+                capabilities, leftAlias, rightAlias, leftColumns, leftTypes,
+                rightColumns, rightTypes, problems);
 
         List<ResolvedProjection> resolved = new ArrayList<>();
         for (FlinkSqlParser.RawProjection projection : raw.projections()) {
-            Side side = sideOf(projection.alias(), leftAlias, rightAlias);
-            if (side == Side.NONE) {
-                problems.add(problem(FlinkSqlProblemCodes.UNKNOWN_ALIAS, "SELECT",
-                        "未知的表别名：" + projection.alias(),
-                        "列引用必须使用 FROM/JOIN 中声明的表别名", projection.position()));
+            FlinkSqlExpression expression = projection.expression();
+            FlinkSqlExpressionAnalyzer.Inferred inferred = expressionAnalyzer.analyze(
+                    expression, "SELECT");
+            if (inferred == null) {
                 continue;
             }
-            Map<String, FlinkSqlColumnSpec> sourceColumns = side == Side.LEFT ? leftColumns : rightColumns;
-            FlinkSqlColumnSpec source = sourceColumns.get(lower(projection.column()));
-            if (source == null) {
-                problems.add(problem(FlinkSqlProblemCodes.UNKNOWN_COLUMN,
-                        projection.alias() + "." + projection.column(),
-                        "源列不存在：" + projection.alias() + "." + projection.column(),
-                        "从该源表的现有列中选择；列名区分大小写时请与元数据保持一致",
-                        projection.position()));
-                continue;
+            Side side = Side.NONE;
+            String sourceAlias = null;
+            String sourceColumnName = null;
+            FlinkSqlColumnSpec source = null;
+            if (expression.kind() == FlinkSqlExpression.Kind.COLUMN) {
+                sourceAlias = expression.alias();
+                sourceColumnName = expression.column();
+                side = sideOf(sourceAlias, leftAlias, rightAlias);
+                Map<String, FlinkSqlColumnSpec> sourceColumns =
+                        side == Side.LEFT ? leftColumns : rightColumns;
+                source = sourceColumns.get(lower(sourceColumnName));
             }
             String targetName = projection.targetAlias() != null
-                    ? projection.targetAlias() : source.name();
-            resolved.add(new ResolvedProjection(side, projection.alias(), source, targetName,
-                    projection.position()));
+                    ? projection.targetAlias() : sourceColumnName;
+            if (targetName == null) {
+                continue;
+            }
+            resolved.add(new ResolvedProjection(expression, side,
+                    side == Side.NONE ? null : sourceAlias, source, targetName,
+                    projection.position(), inferred));
         }
 
         // 输出列重名/目标覆盖
@@ -232,21 +242,20 @@ public final class FlinkSqlDraftCompiler {
             if (targetColumn == null) {
                 continue;
             }
-            FlinkSqlType sourceType = (projection.side() == Side.LEFT ? leftTypes : rightTypes)
-                    .get(lower(projection.sourceColumn().name()));
             FlinkSqlType targetType = targetTypes.get(lower(targetColumn.name()));
-            if (sourceType == null || targetType == null
-                    || !sourceType.inCapabilityList(capabilities)
+            if (targetType == null
                     || !targetType.inCapabilityList(capabilities)) {
                 continue;
             }
-            if (!sourceType.canAssignTo(targetType)) {
+            if (!projection.inferred().canAssignTo(targetType)) {
+                String field = projection.expression().kind() == FlinkSqlExpression.Kind.COLUMN
+                        ? projection.sourceAlias() + "." + projection.sourceColumn().name()
+                        : projection.targetName();
                 problems.add(problem(FlinkSqlProblemCodes.TYPE_INCOMPATIBLE,
-                        projection.sourceAlias() + "." + projection.sourceColumn().name()
-                                + " -> " + targetColumn.name(),
-                        "源列类型 " + sourceType.sqlType() + " 不能直接写入目标列类型 "
-                                + targetType.sqlType(),
-                        "选择类型兼容的目标列；当前切片不支持 CAST 或隐式截断",
+                        field + " -> " + targetColumn.name(),
+                        "表达式类型 " + projection.inferred().sqlType()
+                                + " 不能直接写入目标列类型 " + targetType.sqlType(),
+                        "选择类型兼容的目标列，或用 CAST 显式转换到目标列范围内（不静默截断）",
                         projection.position()));
             }
         }
@@ -344,19 +353,36 @@ public final class FlinkSqlDraftCompiler {
             }
         }
 
+        if (raw.where() != null) {
+            FlinkSqlExpressionAnalyzer.Inferred whereType = expressionAnalyzer.analyze(
+                    raw.where(), "WHERE");
+            if (whereType != null && !whereType.isBoolean()) {
+                problems.add(problem(FlinkSqlProblemCodes.BOOLEAN_EXPRESSION_REQUIRED, "WHERE",
+                        "WHERE 必须是布尔表达式，当前类型为 " + whereType.sqlType(),
+                        "使用比较/IS NULL/逻辑组合；不能直接放数值或字符串列",
+                        raw.where().position()));
+            }
+        }
+
         List<FlinkSqlQuery.Projection> projections = new ArrayList<>();
         for (FlinkSqlColumnSpec targetColumn : target.columns()) {
             ResolvedProjection projection = byTargetFirst.get(lower(targetColumn.name()));
             if (projection != null) {
-                projections.add(new FlinkSqlQuery.Projection(projection.sourceAlias(),
-                        projection.sourceColumn().name(), targetColumn.name()));
+                boolean direct = projection.expression().kind() == FlinkSqlExpression.Kind.COLUMN;
+                projections.add(new FlinkSqlQuery.Projection(
+                        direct ? projection.sourceAlias() : null,
+                        direct && projection.sourceColumn() != null
+                                ? projection.sourceColumn().name() : null,
+                        targetColumn.name(),
+                        direct ? null : projection.expression()));
             }
         }
         return new FlinkSqlQuery(
                 new FlinkSqlQuery.TableRef(left.database(), left.table(), leftAlias),
                 new FlinkSqlQuery.TableRef(right.database(), right.table(), rightAlias),
                 List.copyOf(joins),
-                List.copyOf(projections));
+                List.copyOf(projections),
+                raw.where());
     }
 
     private void verifyTargetKey(FlinkSqlTargetTable target, FlinkSqlSourceTable left,
@@ -375,7 +401,8 @@ public final class FlinkSqlDraftCompiler {
                         "目标 Unique Key 列必须直接来自左表主键列（可用 AS 改名）", null));
                 continue;
             }
-            if (projection.side() != Side.LEFT || !leftPk.contains(lower(projection.sourceColumn().name()))) {
+            if (projection.side() != Side.LEFT || projection.sourceColumn() == null
+                    || !leftPk.contains(lower(projection.sourceColumn().name()))) {
                 problems.add(problem(FlinkSqlProblemCodes.TARGET_KEY_NOT_FROM_LEFT_PK, targetKey,
                         "目标键列必须来自左表主键：" + targetKey,
                         "用 左表别名.主键列 AS " + targetKey + " 直接映射；不允许用右表列或表达式",
@@ -437,7 +464,7 @@ public final class FlinkSqlDraftCompiler {
                 problems.add(problem(unsupportedCode, tableName + "." + column.name(),
                         scope + "列 " + column.name() + " 的类型 " + column.dataType()
                                 + " 不在首期支持范围",
-                        "首期只支持 INT、DECIMAL(p,s)、VARCHAR(n)；不支持的类型请先剔除或更换表",
+                        "首期只支持 INT、BIGINT、DECIMAL(p,s)、VARCHAR(n)；不支持的类型请先剔除或更换表",
                         null));
                 continue;
             }
@@ -447,7 +474,7 @@ public final class FlinkSqlDraftCompiler {
                         tableName + "." + column.name(),
                         scope + "列 " + column.name() + " 的类型 " + type.sqlType()
                                 + " 尚未进入能力清单",
-                        "等待该类型的类型矩阵与真机 E2E 证据后再开放；首期当前只开放 INT、DECIMAL、VARCHAR",
+                        "等待该类型的类型矩阵与真机 E2E 证据后再开放；查看 /capabilities 的当前类型清单",
                         null));
             }
         }

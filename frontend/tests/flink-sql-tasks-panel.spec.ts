@@ -50,16 +50,17 @@ const SQL = 'SELECT c.name AS customer_name, o.id AS order_id, o.customer_id, o.
 const HISTORICAL_SQL = `${SQL}\n-- v1`
 
 const capabilities: FlinkSqlCapabilities = {
-  phase: 'R3-T01',
-  types: ['INT', 'DECIMAL(p,s)', 'VARCHAR(n)'],
+  phase: 'R3-T05',
+  types: ['INT', 'BIGINT', 'DECIMAL(p,s)', 'VARCHAR(n)'],
   functions: [],
-  operators: ['=', 'AND'],
-  projections: ['裸列', '列别名'],
+  operators: ['+', '-', '*', '/', '=', '<>', '!=', '<', '<=', '>', '>=', 'AND', 'OR', 'NOT',
+    'IS NULL', 'IS NOT NULL', 'CASE WHEN', 'CAST'],
+  projections: ['裸列', '列别名', '算术 + - * /', 'CASE WHEN ... THEN ... ELSE ... END', 'CAST(expr AS <type>)'],
   forbidden: ['LEFT / RIGHT / FULL / CROSS JOIN'],
   limits: { maxSqlLength: 8000, tableCount: 2, parallelism: 1, projectionItems: 100 },
   engine: { flink: '1.20.1', flinkCdc: '3.7.0-1.20', dorisConnector: '1.20-25.1.0' },
-  expressionsSupported: false,
-  whereSupported: false,
+  expressionsSupported: true,
+  whereSupported: true,
 }
 
 const sources: DataSource[] = [
@@ -342,6 +343,56 @@ describe('FlinkSqlTasksPanel', () => {
     expect(wrapper.find('[data-test="flink-sql-snapshot-preview"]').text()).toContain("'password' = '******'")
     expect(wrapper.find('[data-test="flink-sql-snapshot-model"]').text()).toContain('o.customer_id = c.id')
     expect(wrapper.find('[data-test="flink-sql-snapshot-fingerprints"]').text()).toContain('b'.repeat(64))
+    wrapper.unmount()
+  })
+
+  it('详情展示表达式投影与 WHERE，不把表达式投影渲染成 null.null', async () => {
+    getTaskMock.mockResolvedValue(task({
+      spec: {
+        ...task().spec,
+        queryModel: {
+          left: { database: 'demo', table: 'orders', alias: 'o' },
+          right: { database: 'demo', table: 'customers', alias: 'c' },
+          joinConditions: [{ leftColumn: 'customer_id', rightColumn: 'id' }],
+          projections: [
+            {
+              sourceAlias: null,
+              sourceColumn: null,
+              targetColumn: 'amount',
+              expression: {
+                kind: 'CAST',
+                left: {
+                  kind: 'BINARY',
+                  binaryOp: 'MULTIPLY',
+                  left: { kind: 'COLUMN', alias: 'o', column: 'amount' },
+                  right: { kind: 'LITERAL', literalKind: 'NUMBER', literalValue: '2' },
+                },
+                castType: { kind: 'DECIMAL', precision: 12, scale: 2, length: 0 },
+              },
+            },
+            { sourceAlias: 'o', sourceColumn: 'id', targetColumn: 'order_id' },
+          ],
+          where: {
+            kind: 'BINARY',
+            binaryOp: 'NE',
+            left: { kind: 'COLUMN', alias: 'o', column: 'status' },
+            right: { kind: 'LITERAL', literalKind: 'STRING', literalValue: 'VOID' },
+          },
+        },
+      },
+    }))
+    const wrapper = mountPanel()
+    await flushPromises()
+    await wrapper.find('[data-test="flink-sql-detail-fsql_1"]').trigger('click')
+    await flushPromises()
+
+    const model = wrapper.find('[data-test="flink-sql-snapshot-model"]')
+    expect(model.text()).toContain('CAST((`o`.`amount` * 2) AS DECIMAL(12,2))')
+    expect(model.text()).toContain('o.id → order_id')
+    expect(model.text()).not.toContain('null.null')
+    expect(wrapper.find('[data-test="flink-sql-snapshot-where"]').text()).toContain(
+      "(`o`.`status` <> 'VOID')",
+    )
     wrapper.unmount()
   })
 

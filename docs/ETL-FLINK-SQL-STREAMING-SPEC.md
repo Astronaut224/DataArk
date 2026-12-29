@@ -2,7 +2,7 @@
 
 - 日期：2026-12-29
 - Issue：[#11](https://github.com/Astronaut224/DataArk/issues/11)（open；标签 `ready-for-agent`）
-- 实施进展：**R3-T01 校验工作台（[#12](https://github.com/Astronaut224/DataArk/issues/12)）、R3-T02 可保存任务/不可变版本（[#13](https://github.com/Astronaut224/DataArk/issues/13)）、R3-T03 最小运行闭环（[#14](https://github.com/Astronaut224/DataArk/issues/14)）与 R3-T04 运行可靠性与治理（[#15](https://github.com/Astronaut224/DataArk/issues/15)）已完成**；R3-T05–R3-T06（[#16–#17](https://github.com/Astronaut224/DataArk/issues/16)）待开发
+- 实施进展：**R3-T01 校验工作台（[#12](https://github.com/Astronaut224/DataArk/issues/12)）、R3-T02 可保存任务/不可变版本（[#13](https://github.com/Astronaut224/DataArk/issues/13)）、R3-T03 最小运行闭环（[#14](https://github.com/Astronaut224/DataArk/issues/14)）、R3-T04 运行可靠性与治理（[#15](https://github.com/Astronaut224/DataArk/issues/15)）与 R3-T05 表达式与 WHERE（[#16](https://github.com/Astronaut224/DataArk/issues/16)）已完成**；R3-T06 生产门禁与全量验收（[#17](https://github.com/Astronaut224/DataArk/issues/17)）待开发
 - 状态：**正式规格（首期切片）**（需求与实现决策已定稿；首期生产化开发进行中；新功能开关默认 `false`）
 - 范围：**首期 = 同一个 MySQL 数据源的两张表 INNER JOIN → 人工预建的 Doris UNIQUE KEY 表**；聚合 / 窗口 / LEFT JOIN / 多表 / 跨数据源 / 批式回填 / 核对不在本规格
 - 定位：**独立的新任务类型与执行通道**（`mysql-cdc` 源 + Flink SQL → Doris），不是批次 S 的扩展，也不是现有 CDC pipeline / YAML 通道的扩展
@@ -151,7 +151,7 @@ INNER JOIN <tableB> [AS] <aliasB>
   - 输出表达式类型必须能按 Flink SQL 规则写入目标列类型；不确定/不兼容时要求显式 `CAST`，否则校验失败。
 - **表达式（首期受控集）**：列引用（别名限定）、数值/字符串/`NULL` 字面量、括号、算术 `+ - * /`、比较 `= <> != < <= > >=`、逻辑 `AND OR NOT`、`IS [NOT] NULL`、`CASE WHEN ... THEN ... ELSE ... END`、`CAST(expr AS <type>)`，以及**能力清单声明的标量函数**（函数调用必须来自服务端清单；不开放 UDF、聚合/窗口函数、非确定性函数如 `NOW/RAND/UUID`）。**初始函数清单可以为空**；任何函数开放前须有 L4 与真机语义证据。
 - **WHERE**：可选；必须为布尔表达式（结果不确定/可为 NULL 的处理按 Flink SQL 三值逻辑，只有 TRUE 通过）；只可引用两张源表的列（用别名限定）；不得引用投影别名/目标列、不得含子查询/聚合/窗口/未列入清单的函数。WHERE 作用于 JOIN 之后的结果集。
-- **类型（首期候选白名单，需逐项实测后进入能力清单）**：`INT`、`BIGINT`、`DECIMAL(p,s)`、`VARCHAR(n)`。PoC 已验证 `INT`、`DECIMAL(10,2)`、`VARCHAR(100)` 的列投影/连接/写入；`BIGINT` 及其余类型必须在实施阶段通过类型矩阵与真机 E2E 后才开放。日期时间、浮点、布尔、TEXT/JSON、枚举等首期**显式拒绝**。类型映射：MySQL → Flink SQL → Doris 必须在能力清单中写明并校验。
+- **类型（首期白名单，逐项实测后进入能力清单）**：`INT`、`BIGINT`、`DECIMAL(p,s)`、`VARCHAR(n)`。PoC 已验证 `INT`、`DECIMAL(10,2)`、`VARCHAR(100)` 的列投影/连接/写入；R3-T05 已通过引擎类型矩阵/L4 与 t05 真机 E2E 将 `BIGINT` 纳入能力清单（键列、普通列与表达式结果均实测，见 [T05 真机证据](evidence/T05-flink-sql-expressions-2026-12-29.md)）。日期时间、浮点、布尔、TEXT/JSON、枚举等首期**显式拒绝**；`BOOLEAN` 只作为表达式内部谓词类型，不是可声明列类型。类型映射：MySQL → Flink SQL → Doris 必须在能力清单中写明并校验。
 - **首期显式拒绝**（给出稳定问题码与原因/建议）：LEFT/RIGHT/FULL/CROSS JOIN、第三张表、跨数据源/跨库、子查询/派生表、CTE（WITH）、UNION/INTERSECT/EXCEPT、DISTINCT、GROUP BY/HAVING、聚合函数、窗口函数、ORDER BY、LIMIT/OFFSET、`*`、`t.*`、UDF、表函数、未知/未声明函数、DML/DDL/DCL、多语句、注释、表达式之外的未受控子句、未声明类型。
 - 表达式解析与渲染使用**独立于 S 的 Flink SQL 受限路径**；不复用批次 S 的单表 SQL 解析器/AST 作为契约，也不复用现有 CDC transform 渲染器作为执行真源。实现可在引擎内部复用通用工具，但行为与测试必须独立定义。
 - 运行时执行 SQL 由服务端从已校验的查询模型 + 元数据 + 凭据渲染；查询模型的规范化渲染与校验必须可重复、确定（同一版本 + 同一元数据 → 同一 SQL）。
@@ -318,7 +318,7 @@ INNER JOIN <tableB> [AS] <aliasB>
   - 正向：通过 API（可含 UI 烟测）创建/校验/保存/启动；snapshot；增量 INSERT/UPDATE/DELETE；维表更新与删除；JOIN 键变更；WHERE 跨出后目标行删除；复合/多列键（如启用）；一次 TM kill 后从 checkpoint 恢复并继续追平；停止/取消后专属集群回收。
   - 负向：功能开关 off 403；专属集群 disabled；目标表被其它任务占用；结构漂移后启动被拒；右表非唯一/目标键不来自左表主键；非法 SQL 在保存前被拒；凭据不在版本/API/日志/临时文件残留中。
   - 回归：既有真实 MySQL→Doris CDC E2E、S 的真机 E2E、补数/核对/编排链路不回归（按仓库现有测试入口执行）。
-  - 当前状态：ADR-0065 已记录首期 PoC 真机证据（合成数据、单并行度、单 TM、一次 TM 丢失恢复）；L4 离线编译、R3-T01 校验工作台、R3-T02 独立任务/不可变版本/结构指纹、R3-T03 运行器/专属集群提交/停止回收/前端运行页、R3-T04 TM 看护/checkpoint 自动恢复/拒绝审计/容量错误码/停止幂等已实现并有测试与真机证据（[#12](https://github.com/Astronaut224/DataArk/issues/12)、[#13](https://github.com/Astronaut224/DataArk/issues/13)、[#14](https://github.com/Astronaut224/DataArk/issues/14)、[#15](https://github.com/Astronaut224/DataArk/issues/15)、[T03 真机证据](evidence/T03-flink-sql-e2e-2026-12-29.md)、[T04 真机证据](evidence/T04-flink-sql-tm-recovery-2026-12-29.md)）。**R3-T05 的表达式与 WHERE、复合键、并行度>1、长稳/吞吐与 R3-T06 全量生产门禁仍未验证/未实现**，须在后续票补齐后才算通过。
+  - 当前状态：ADR-0065 已记录首期 PoC 真机证据（合成数据、单并行度、单 TM、一次 TM 丢失恢复）；L4 离线编译、R3-T01 校验工作台、R3-T02 独立任务/不可变版本/结构指纹、R3-T03 运行器/专属集群提交/停止回收/前端运行页、R3-T04 TM 看护/checkpoint 自动恢复/拒绝审计/容量错误码/停止幂等、R3-T05 表达式/WHERE/BIGINT/类型推断/渲染/能力清单/UI 展示已实现并有测试与真机证据（[#12](https://github.com/Astronaut224/DataArk/issues/12)、[#13](https://github.com/Astronaut224/DataArk/issues/13)、[#14](https://github.com/Astronaut224/DataArk/issues/14)、[#15](https://github.com/Astronaut224/DataArk/issues/15)、[#16](https://github.com/Astronaut224/DataArk/issues/16)、[T03 真机证据](evidence/T03-flink-sql-e2e-2026-12-29.md)、[T04 真机证据](evidence/T04-flink-sql-tm-recovery-2026-12-29.md)、[T05 真机证据](evidence/T05-flink-sql-expressions-2026-12-29.md)）。**复合键、并行度>1、长稳/吞吐、函数白名单开放与 R3-T06 全量生产门禁仍未验证/未实现**，须在后续票补齐后才算通过。
 
 **既有测试先例（沿用风格，不另造体系）**：
 - 引擎：`SqlTableInputCompilerTest`、`ExpressionCompilerTest`、`CdcRenderer`/`MysqlRenderer` 相关测试、`CdcClassLoaderCacheTest`；
@@ -353,7 +353,7 @@ INNER JOIN <tableB> [AS] <aliasB>
 1. 两张源表必须来自**同一个 MySQL 数据源**；不支持跨数据源/跨库。
 2. JOIN 安全约束：右表 ON 列集合须包含右表的 PRIMARY KEY/UNIQUE KEY；Doris 目标表 Unique Key 列集合须与左表 PRIMARY KEY 一一对应（列别名可映射，不允许表达式变换）；首期拒绝多对多/一对多展开。
 3. 投影不接受 `*`/`t.*`；列引用必须用表别名限定；非裸列必须用 `AS` 指定目标列名；输出列按名称全覆盖目标表列（顺序可不同）。
-4. 首期类型候选 `INT/BIGINT/DECIMAL(p,s)/VARCHAR(n)`（逐项实测进入能力清单；PoC 已验 INT/DECIMAL/VARCHAR）；首期函数白名单初始为空，按能力清单逐项实测后开放；不支持的类型/函数显式拒绝。
+4. 首期类型 `INT/BIGINT/DECIMAL(p,s)/VARCHAR(n)`（R3-T05 已全部进入能力清单：PoC 已验 INT/DECIMAL/VARCHAR，T05 补验 BIGINT）；首期函数白名单初始为空，按能力清单逐项实测后开放；不支持的类型/函数显式拒绝。
 5. 首期并行度固定 1（不开放 UI）；目标表必须由本任务独占；SQL 任务不排队、不走共享集群。
 6. 首期停止=取消（通过专属集群 REST cancel）；不提供保存点/从保存点恢复；checkpoint 只用于 Flink 自身故障重启。
 7. 新功能开关建议 `dataark.flink-sql.enabled`（默认 `false`），独立于 `dataark.etl.enabled`；新增独立命名空间 `/api/v1/flink-sql/**` 与独立三表（`flink_sql_task` / `_version` / `_run`），不改 `sync_task*`。
@@ -367,12 +367,13 @@ INNER JOIN <tableB> [AS] <aliasB>
 
 ### 实施进展与未验证声明（2026-12-29 更新）
 
-- 已发布父规格 [#11](https://github.com/Astronaut224/DataArk/issues/11) 与 6 个子票 [#12–#17](https://github.com/Astronaut224/DataArk/issues/12)；**R3-T01 校验工作台（#12）、R3-T02 可保存任务/不可变版本（#13）、R3-T03 最小运行闭环（#14）、R3-T04 运行可靠性与治理（#15）已完成**：引擎受限解析/渲染/四态校验/能力清单/L4、独立任务/不可变版本/结构指纹、运行记录/专属集群提交/停止回收、TM 看护与 checkpoint 自动恢复、容量/冲突/漂移启动前复核与审计、API/OpenAPI 与前端校验/任务/运行界面均已落地。T05 表达式/WHERE、T06 全量验收**仍未实现**。
-- 已实测（2026-12-29）：后端 `mvn test` 全模块 SUCCESS（`dataark-server` 聚合 **870** 个测试通过；R3-T04 新增运行 API 6 个、专属集群巡检 4 个，引擎新增最内层异常根因 1 个）；配置 Flink 1.20.1 + Flink CDC 3.7.0-1.20 connector 后，引擎 Flink SQL 测试全部通过（含真实 Flink Planner 离线编译）。前端 typecheck、全量 **38 个测试文件 / 350 个测试**、构建、UI 门禁与 Spring 构造器门禁均通过。OpenAPI/迁移指纹（V039，39 个脚本）通过。
+- 已发布父规格 [#11](https://github.com/Astronaut224/DataArk/issues/11) 与 6 个子票 [#12–#17](https://github.com/Astronaut224/DataArk/issues/12)；**R3-T01 校验工作台（#12）、R3-T02 可保存任务/不可变版本（#13）、R3-T03 最小运行闭环（#14）、R3-T04 运行可靠性与治理（#15）、R3-T05 表达式与 WHERE（#16）已完成**：引擎受限解析/渲染/四态校验/能力清单/L4、独立任务/不可变版本/结构指纹、运行记录/专属集群提交/停止回收、TM 看护与 checkpoint 自动恢复、容量/冲突/漂移启动前复核与审计、API/OpenAPI 与前端校验/任务/运行界面、受限表达式/WHERE/BIGINT 与前端快照展示均已落地。T06 全量验收**仍未实现**。
+- 已实测（2026-12-29）：后端 `mvn test` 全模块 SUCCESS（`dataark-server` 聚合 **872** 个测试通过；R3-T05 新增 Task API 表达式/WHERE 版本测试 1 个、Validate API 非布尔 WHERE 测试 1 个；`dataark-engine` **206** 个测试通过，新增 `FlinkSqlExpressionTest` 8 个）；配置 Flink 1.20.1 + Flink CDC 3.7.0-1.20 connector 后，引擎 Flink SQL 测试全部通过（含真实 Flink Planner 离线编译）。前端 typecheck、全量 **38 个测试文件 / 351 个测试**（R3-T05 新增 1 个快照表达式测试）、构建、UI 门禁与 Spring 构造器门禁均通过。OpenAPI/迁移指纹（V039，39 个脚本）通过。
 - 真机（2026-12-29）：[tests/e2e-flink-sql](../tests/e2e-flink-sql/README.md) 在隔离平台实例 + 运行专属 Flink 集群（MySQL 8.0.46 / Doris 3.1.4-rc02 / Flink 1.20.1 / CDC 3.7.0-1.20）上 **101 PASS / 0 FAIL**；覆盖 L4、真实提交、checkpoint 实际落盘、快照、增量 INSERT/UPDATE/DELETE、维表更新/删除、JOIN 键变化、停止后 `DESTROYED` 与无残留进程；证据见 [T03 真机证据](evidence/T03-flink-sql-e2e-2026-12-29.md) 与 [原始输出](evidence/t03-flink-sql-e2e-2026-12-29.txt)。本轮真机还发现并修复 Doris `decimalv3(p, s)` 元数据未归一的问题。
-- 仍未验证：R3-T05 的表达式与 WHERE 跨出删除；复合/多列键、并行度>1、长稳/吞吐、exactly-once 承诺、JobManager 丢失恢复与保存点恢复（首期不做）；R3-T06 的生产门禁与既有全量链路回归。这些不得写成已验证。
+- 真机（R3-T05，2026-12-29）：`E2E_SCENARIO=t05` 在隔离平台实例 + 运行专属 Flink 集群上 **114 PASS / 0 FAIL**；覆盖能力清单/版本 AST、CAST/CASE/算术结果、BIGINT 写入、WHERE 对 INSERT 的过滤与 UPDATE 后目标行删除、维表更新/删除、JOIN 键变化、TM 丢失后 checkpoint 恢复与继续追平；证据见 [T05 真机证据](evidence/T05-flink-sql-expressions-2026-12-29.md) 与 [原始输出](evidence/t05-flink-sql-expressions-2026-12-29.txt)。同一最终 jar 上默认 `t03` 场景再次完整执行通过（`EXIT=0`，T03/T04 断言集未变，保持 116 PASS 回归口径）。
+- 仍未验证：函数白名单开放（当前仍为空）、复合/多列键、并行度>1、长稳/吞吐、exactly-once 承诺、JobManager 丢失恢复与保存点恢复（首期不做）；R3-T06 的生产门禁与既有全量链路回归。这些不得写成已验证。
 - ADR-0065 的 PoC 真机证据（Flink 1.20.1 + CDC 3.7.0-1.20 + MySQL 8.0.46 + Doris 3.1.4-rc02；Job `83ac58667b99eb23dacf0061e1d5eb24`）仅证明：双表 INNER JOIN 快照、合成数据下的增量 INSERT/UPDATE/DELETE、维表更新传播、JOIN 键变更、一次 TM 丢失后的 checkpoint 恢复；**未证明** WHERE 跨边界、维表删除、复合键、exactly-once、并行度>1、长稳、吞吐、平台集成与保存点恢复。
-- 文中独立表/API、Flink SQL Client 运行器、目标表独占与完整凭据隔离流程已随 R3-T01–R3-T04 落地并具备测试/真机证据；R3-T05 的表达式/WHERE 与 R3-T06 的全量生产门禁仍是后续票的实施要求。
+- 文中独立表/API、Flink SQL Client 运行器、目标表独占与完整凭据隔离流程已随 R3-T01–R3-T05 落地并具备测试/真机证据；R3-T06 的全量生产门禁仍是后续票的实施要求。
 
 ### 相关文档
 

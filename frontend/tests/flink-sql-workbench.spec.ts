@@ -36,16 +36,17 @@ const SQL = 'SELECT c.name AS customer_name, o.id AS order_id, o.customer_id, o.
   + 'FROM orders o INNER JOIN customers c ON o.customer_id = c.id'
 
 const capabilities: FlinkSqlCapabilities = {
-  phase: 'R3-T01',
-  types: ['INT', 'DECIMAL(p,s)', 'VARCHAR(n)'],
+  phase: 'R3-T05',
+  types: ['INT', 'BIGINT', 'DECIMAL(p,s)', 'VARCHAR(n)'],
   functions: [],
-  operators: ['=', 'AND'],
-  projections: ['裸列', '列别名'],
-  forbidden: ['LEFT / RIGHT / FULL / CROSS JOIN', '表达式与 WHERE（R3-T05 前暂未开放）'],
+  operators: ['+', '-', '*', '/', '=', '<>', '!=', '<', '<=', '>', '>=', 'AND', 'OR', 'NOT',
+    'IS NULL', 'IS NOT NULL', 'CASE WHEN', 'CAST'],
+  projections: ['裸列', '列别名', '算术 + - * /', 'CASE WHEN ... THEN ... ELSE ... END', 'CAST(expr AS <type>)'],
+  forbidden: ['LEFT / RIGHT / FULL / CROSS JOIN', '子查询、派生表、CTE（WITH）'],
   limits: { maxSqlLength: 8000, tableCount: 2, parallelism: 1, projectionItems: 100 },
   engine: { flink: '1.20.1', flinkCdc: '3.7.0-1.20', dorisConnector: '1.20-25.1.0' },
-  expressionsSupported: false,
-  whereSupported: false,
+  expressionsSupported: true,
+  whereSupported: true,
 }
 
 const sources: DataSource[] = [
@@ -222,10 +223,16 @@ describe('FlinkSqlWorkbench', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-test="flink-sql-capabilities"]').text()).toContain('INT')
+    expect(wrapper.find('[data-test="flink-sql-capabilities"]').text()).toContain('BIGINT')
+    expect(wrapper.find('[data-test="flink-sql-capabilities"]').text()).toContain('CAST')
+    expect(wrapper.find('[data-test="flink-sql-capabilities"]').text()).toContain('CASE WHEN')
     expect(wrapper.find('[data-test="flink-sql-capabilities"]').text()).toContain(
       'LEFT / RIGHT / FULL / CROSS JOIN',
     )
     expect(wrapper.find('[data-test="flink-sql-capabilities"]').text()).toContain('1.20.1')
+    expect(wrapper.find('[data-test="flink-sql-expression-scope"]').text()).toContain(
+      '表达式与 WHERE 已开放',
+    )
 
     await fillForm(wrapper)
     expect(wrapper.findComponent(SqlEditor).exists()).toBe(true)
@@ -261,10 +268,10 @@ describe('FlinkSqlWorkbench', () => {
         ],
         problems: [
           {
-            code: 'F114',
+            code: 'F119',
             field: 'WHERE',
-            message: '首期当前切片暂不支持 WHERE',
-            suggestion: '删除 WHERE；行过滤在 R3-T05 开放',
+            message: 'WHERE 必须是布尔表达式，当前类型为 DECIMAL(10,2)',
+            suggestion: '使用比较/IS NULL/逻辑组合；不能直接放数值或字符串列',
             position: 120,
           },
         ],
@@ -280,9 +287,9 @@ describe('FlinkSqlWorkbench', () => {
 
     expect(wrapper.find('[data-test="flink-sql-status"]').text()).toBe('未通过')
     const problems = wrapper.find('[data-test="flink-sql-problems"]')
-    expect(problems.text()).toContain('F114')
+    expect(problems.text()).toContain('F119')
     expect(problems.text()).toContain('WHERE')
-    expect(problems.text()).toContain('建议：删除 WHERE')
+    expect(problems.text()).toContain('建议：使用比较/IS NULL/逻辑组合')
     expect(wrapper.find('[data-test="flink-sql-preview"]').exists()).toBe(false)
     wrapper.unmount()
   })

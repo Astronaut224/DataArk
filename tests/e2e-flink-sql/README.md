@@ -1,7 +1,7 @@
-# R3-T03/T04 Flink SQL 独立真机 E2E
+# R3-T03/T04/T05 Flink SQL 独立真机 E2E
 
-验证 `两张 MySQL 表直通列 INNER JOIN → Doris` 的完整运行闭环与 TM 丢失恢复
-（R3-T03 / Issue #14、R3-T04 / Issue #15）：
+验证 `两张 MySQL 表 INNER JOIN → Doris` 的完整运行闭环、TM 丢失恢复、受限表达式与 WHERE
+（R3-T03 / Issue #14、R3-T04 / Issue #15、R3-T05 / Issue #16）：
 
 1. 隔离平台只挂载本轮新构建的 jar；独立 SQLite 卷、管理员与主密钥；显式开启
    `dataark.flink-sql.enabled=true` 与 `dataark.engine.dedicated.enabled=true`，关闭 ETL 开关。
@@ -15,6 +15,10 @@
 5. `kill -9` 当前专属集群 TaskManager 进程：平台仍为 RUNNING 且保留 Flink `RESTARTING`，
    专属集群巡检用同一 conf/lib 自动拉起新 TM 并更新台账 PID，作业从 checkpoint 恢复为
    RUNNING，恢复后继续追平新增数据；终态再次停止幂等返回 200。
+6. `E2E_SCENARIO=t05` 使用独立库 `t05_flink_sql`、BIGINT 主键订单表、BIGINT 金额列与表达式/WHERE SQL；
+   `verify-t05.py` 逐键逐列验证 CAST 乘法、CASE 分支、BIGINT 写入，WHERE 对 INSERT 的过滤与
+   UPDATE 后目标行删除、BIGINT/表达式结果随维表更新/JOIN key 变化重算、维表删除、TM 丢失后的
+   checkpoint 恢复与继续追平。
 
 ## 前置
 
@@ -35,19 +39,25 @@ export E2E_MYSQL_APP_PASSWORD="$DATAARK_LOOP_MYSQL_APP_PASSWORD"
 export E2E_DORIS_APP_PASSWORD="$DATAARK_LOOP_DORIS_PASSWORD"
 export E2E_PLATFORM_JAR=backend/dataark-server/target/dataark-server.jar
 bash tests/e2e-flink-sql/run.sh
+
+# R3-T05 表达式/WHERE/BIGINT 场景（同一隔离设施，独立库与校验器）
+E2E_SCENARIO=t05 bash tests/e2e-flink-sql/run.sh
 ```
 
-可选变量：`E2E_API_PORT`（默认 `18300`）、`E2E_FLINK_SQL_DB`（默认 `t03_flink_sql`）、
+可选变量：`E2E_SCENARIO`（`t03` 默认 / `t05`）、`E2E_API_PORT`（默认 `18300`）、
+`E2E_FLINK_SQL_DB`（默认随场景为 `t03_flink_sql` / `t05_flink_sql`）、
 `E2E_WAIT_SECONDS`（默认 `420`）、`E2E_CHECKPOINT_INTERVAL`（默认 `10s`）、
 `E2E_DEDICATED_SUPERVISOR_INTERVAL_SECONDS`（默认 `3`）、
 `E2E_DEDICATED_SUPERVISOR_INITIAL_DELAY_SECONDS`（默认 `3`）、
 `E2E_KEEP=1`（失败时保留容器/卷/测试库）。
 
-脚本只创建和清理 `t03_flink_sql` 库与自己的隔离平台容器/卷；不改 `ark_demo` 或 `.loop` 数据。
+脚本只创建和清理当前场景的库（`t03_flink_sql` 或 `t05_flink_sql`）与自己的隔离平台容器/卷；
+不改 `ark_demo` 或 `.loop` 数据。
 `run.sh` 退出后清理测试库；`E2E_KEEP=1` 仅用于保留失败现场，不用于生产。
 
 ## 边界
 
-本脚本证明 R3-T03 的首期直通列 JOIN 运行闭环与 R3-T04 的 TM 进程丢失后 checkpoint 自动恢复、
-重复启动 409、终态停止幂等、拒绝审计；不覆盖 R3-T05 的表达式与 WHERE、JobManager 丢失恢复、
+默认场景证明 R3-T03 的首期直通列 JOIN 运行闭环与 R3-T04 的 TM 进程丢失后 checkpoint 自动恢复、
+重复启动 409、终态停止幂等、拒绝审计；`t05` 场景证明 R3-T05 的受限表达式、BIGINT 与 WHERE
+跨边界删除语义。函数白名单仍为空，本目录不覆盖函数调用、复合/多列键、JobManager 丢失恢复、
 并行度 > 1、长稳/吞吐或 exactly-once。

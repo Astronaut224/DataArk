@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# R3-T03/T04：Flink SQL 直通列双表 INNER JOIN → Doris 的独立真机端到端验收（含 TM 丢失恢复）。
+# R3-T05：Flink SQL 受限投影表达式 + WHERE + BIGINT 双表 INNER JOIN → Doris 的独立真机端到端验收
+#（含 WHERE 跨边界删行、维表更新、JOIN key 变化与 TM 丢失恢复）；默认仍运行 R3-T03/T04 直通列场景。
 #
 # 复用已启动的 loop 栈（至少 MySQL / Doris FE / 一个平台容器；不需要共享 Flink 作业），
 # 另起隔离平台容器：独立 SQLite 卷、随机管理员与主密钥、显式 Flink SQL=true、
@@ -13,9 +14,10 @@
 #   export E2E_MYSQL_APP_PASSWORD="$DATAARK_LOOP_MYSQL_APP_PASSWORD"
 #   export E2E_DORIS_APP_PASSWORD="$DATAARK_LOOP_DORIS_PASSWORD"
 #   export E2E_PLATFORM_JAR=backend/dataark-server/target/dataark-server-<version>.jar
-#   bash tests/e2e-flink-sql/run.sh
+#   bash tests/e2e-flink-sql/run.sh                       # 默认 t03（R3-T03/T04 直通列）
+#   E2E_SCENARIO=t05 bash tests/e2e-flink-sql/run.sh     # R3-T05 表达式/WHERE/BIGINT
 #
-# 可选：E2E_API_PORT(18300) / E2E_FLINK_SQL_DB(t03_flink_sql) /
+# 可选：E2E_SCENARIO(t03|t05) / E2E_API_PORT(18300) / E2E_FLINK_SQL_DB(t03_flink_sql|t05_flink_sql) /
 #       E2E_WAIT_SECONDS(420) / E2E_CHECKPOINT_INTERVAL(10s) /
 #       E2E_DEDICATED_SUPERVISOR_INTERVAL_SECONDS(3) /
 #       E2E_DEDICATED_SUPERVISOR_INITIAL_DELAY_SECONDS(3) /
@@ -27,19 +29,35 @@ export MSYS_NO_PATHCONV=1
 export MSYS2_ARG_CONV_EXCL='*'
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-VERIFY_PY="$ROOT_DIR/tests/e2e-flink-sql/verify.py"
-if command -v cygpath >/dev/null 2>&1; then VERIFY_PY="$(cygpath -m "$VERIFY_PY")"; fi
 
 API_PORT="${E2E_API_PORT:-18300}"
-DB="${E2E_FLINK_SQL_DB:-t03_flink_sql}"
-ORDERS="t03_orders"
-CUSTOMERS="t03_customers"
-SINK="t03_order_wide"
 PLAT_NAME="dataark-flinksql-e2e-platform"
 VOL_NAME="dataark-flinksql-e2e-data"
 
 log() { printf '\n\033[1;36m[e2e-flink-sql] %s\033[0m\n' "$*"; }
 fail() { printf '\n\033[1;31m[e2e-flink-sql] 失败：%s\033[0m\n' "$*" >&2; exit 1; }
+
+SCENARIO="${E2E_SCENARIO:-t03}"
+case "$SCENARIO" in
+  t03)
+    DEFAULT_DB="t03_flink_sql"
+    ORDERS="t03_orders"
+    CUSTOMERS="t03_customers"
+    SINK="t03_order_wide"
+    VERIFY_SCRIPT="verify.py"
+    ;;
+  t05)
+    DEFAULT_DB="t05_flink_sql"
+    ORDERS="t05_orders"
+    CUSTOMERS="t05_customers"
+    SINK="t05_order_wide"
+    VERIFY_SCRIPT="verify-t05.py"
+    ;;
+  *) fail "E2E_SCENARIO 只支持 t03 或 t05：$SCENARIO" ;;
+esac
+DB="${E2E_FLINK_SQL_DB:-$DEFAULT_DB}"
+VERIFY_PY="$ROOT_DIR/tests/e2e-flink-sql/$VERIFY_SCRIPT"
+if command -v cygpath >/dev/null 2>&1; then VERIFY_PY="$(cygpath -m "$VERIFY_PY")"; fi
 
 : "${E2E_ENGINE_SOURCE_CONTAINER:?需要 E2E_ENGINE_SOURCE_CONTAINER（提供镜像/网络/引擎挂载的 loop 平台容器）}"
 : "${E2E_MYSQL_CONTAINER:?需要 E2E_MYSQL_CONTAINER}"
@@ -119,8 +137,35 @@ log "检查 loop MySQL 应用账号"
 USER_EXISTS="$(mysql_root -N -e "SELECT COUNT(*) FROM mysql.user WHERE user='$MYSQL_APP_USER' AND host='%';")"
 [[ "$USER_EXISTS" == "1" ]] || fail "MySQL 账号 $MYSQL_APP_USER@% 不存在（先用 loop-stack.sh up 初始化）"
 
-log "准备 MySQL 源库与快照数据（orders / customers）"
-mysql_root <<SQL
+log "准备 MySQL 源库与快照数据（$SCENARIO：orders / customers）"
+if [[ "$SCENARIO" == "t05" ]]; then
+  mysql_root <<SQL
+DROP DATABASE IF EXISTS $DB;
+CREATE DATABASE $DB;
+CREATE TABLE $DB.$CUSTOMERS (
+  id INT NOT NULL PRIMARY KEY,
+  name VARCHAR(64) NOT NULL,
+  tier VARCHAR(8) NULL
+);
+CREATE TABLE $DB.$ORDERS (
+  id BIGINT NOT NULL PRIMARY KEY,
+  customer_id INT NOT NULL,
+  amount DECIMAL(12,2) NOT NULL,
+  big_amount BIGINT NOT NULL,
+  status VARCHAR(16) NOT NULL,
+  note VARCHAR(32) NULL
+);
+INSERT INTO $DB.$CUSTOMERS (id, name, tier) VALUES
+  (1, 'alice', 'gold'), (2, 'bob', 'silver'), (3, 'carol', 'gold');
+INSERT INTO $DB.$ORDERS (id, customer_id, amount, big_amount, status, note) VALUES
+  (100, 1, 10.00, 1000, 'NEW', NULL),
+  (101, 1, 20.00, 2000, 'PAID', 'urgent'),
+  (102, 2, 30.00, 3000, 'NEW', NULL);
+GRANT ALL PRIVILEGES ON $DB.* TO '$MYSQL_APP_USER'@'%';
+FLUSH PRIVILEGES;
+SQL
+else
+  mysql_root <<SQL
 DROP DATABASE IF EXISTS $DB;
 CREATE DATABASE $DB;
 CREATE TABLE $DB.$CUSTOMERS (
@@ -141,13 +186,30 @@ INSERT INTO $DB.$ORDERS (id, customer_id, amount, status) VALUES
 GRANT ALL PRIVILEGES ON $DB.* TO '$MYSQL_APP_USER'@'%';
 FLUSH PRIVILEGES;
 SQL
+fi
 CUSTOMERS_COUNT="$(mysql_root -N -e "SELECT COUNT(*) FROM $DB.$CUSTOMERS;")"
 ORDERS_COUNT="$(mysql_root -N -e "SELECT COUNT(*) FROM $DB.$ORDERS;")"
 [[ "$CUSTOMERS_COUNT" == "3" && "$ORDERS_COUNT" == "3" ]] \
   || fail "MySQL 造数失败：customers=$CUSTOMERS_COUNT orders=$ORDERS_COUNT"
 
 log "准备 Doris 人工预建 UNIQUE KEY 目标表"
-doris_root <<SQL
+if [[ "$SCENARIO" == "t05" ]]; then
+  doris_root <<SQL
+DROP DATABASE IF EXISTS $DB;
+CREATE DATABASE $DB;
+CREATE TABLE $DB.$SINK (
+  order_id BIGINT,
+  customer_id INT,
+  total_amount DECIMAL(14,2),
+  big_amount BIGINT,
+  customer_name VARCHAR(64),
+  status_label VARCHAR(16)
+) UNIQUE KEY(order_id) DISTRIBUTED BY HASH(order_id) BUCKETS 1
+  PROPERTIES('replication_num'='1','enable_unique_key_merge_on_write'='true');
+GRANT ALL ON internal.$DB.* TO '$DORIS_APP_USER'@'%';
+SQL
+else
+  doris_root <<SQL
 DROP DATABASE IF EXISTS $DB;
 CREATE DATABASE $DB;
 CREATE TABLE $DB.$SINK (
@@ -160,6 +222,7 @@ CREATE TABLE $DB.$SINK (
   PROPERTIES('replication_num'='1','enable_unique_key_merge_on_write'='true');
 GRANT ALL ON internal.$DB.* TO '$DORIS_APP_USER'@'%';
 SQL
+fi
 TABLES="$(doris_root -N -e "SHOW TABLES FROM $DB;")"
 [[ "$TABLES" == *"$SINK"* ]] || fail "Doris 建表失败：[$TABLES]"
 
@@ -237,4 +300,8 @@ PYTHONUTF8=1 PYTHONIOENCODING=utf-8 "$PY" "$VERIFY_PY" \
   --database="$DB" --orders-table="$ORDERS" --customers-table="$CUSTOMERS" --sink-table="$SINK" \
   --wait-seconds="${E2E_WAIT_SECONDS:-420}"
 
-log "R3-T03/T04 真机断言全部通过"
+if [[ "$SCENARIO" == "t05" ]]; then
+  log "R3-T05 真机断言全部通过"
+else
+  log "R3-T03/T04 真机断言全部通过"
+fi

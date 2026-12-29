@@ -152,9 +152,14 @@ public final class FlinkSqlRenderer {
         sql.append("INSERT INTO ").append(quote(SINK_TABLE)).append("\nSELECT\n");
         for (int i = 0; i < query.projections().size(); i++) {
             FlinkSqlQuery.Projection projection = query.projections().get(i);
-            sql.append("  ").append(quote(projection.sourceAlias())).append('.')
-                    .append(quote(projection.sourceColumn()))
-                    .append(" AS ").append(quote(projection.targetColumn()));
+            sql.append("  ");
+            if (projection.expression() != null) {
+                sql.append(renderExpression(projection.expression()));
+            } else {
+                sql.append(quote(projection.sourceAlias())).append('.')
+                        .append(quote(projection.sourceColumn()));
+            }
+            sql.append(" AS ").append(quote(projection.targetColumn()));
             if (i < query.projections().size() - 1) {
                 sql.append(',');
             }
@@ -176,8 +181,78 @@ public final class FlinkSqlRenderer {
                     .append(quote(query.right().alias())).append('.')
                     .append(quote(condition.rightColumn()));
         }
+        if (query.where() != null) {
+            sql.append("\nWHERE ").append(renderExpression(query.where()));
+        }
         sql.append('\n');
         return sql.toString();
+    }
+
+    /** 表达式渲染：标识符全部转义、字面量按 SQL 规则转义，括号只增不减以保持优先级。 */
+    static String renderExpression(FlinkSqlExpression expression) {
+        if (expression == null || expression.kind() == null) {
+            throw new IllegalArgumentException("表达式不能为空");
+        }
+        return switch (expression.kind()) {
+            case COLUMN -> quote(expression.alias()) + "." + quote(expression.column());
+            case LITERAL -> renderLiteral(expression);
+            case UNARY -> "(" + (expression.unaryOp() == FlinkSqlExpression.UnaryOp.NOT
+                    ? "NOT " : "-") + renderExpression(expression.left()) + ")";
+            case BINARY -> "(" + renderExpression(expression.left()) + " "
+                    + operator(expression.binaryOp()) + " "
+                    + renderExpression(expression.right()) + ")";
+            case IS_NULL -> "(" + renderExpression(expression.left())
+                    + (expression.negated() ? " IS NOT NULL)" : " IS NULL)");
+            case CASE -> renderCase(expression);
+            case CAST -> "CAST(" + renderExpression(expression.left()) + " AS "
+                    + (expression.castType() == null ? "UNKNOWN" : expression.castType().sqlType())
+                    + ")";
+        };
+    }
+
+    private static String renderLiteral(FlinkSqlExpression expression) {
+        FlinkSqlExpression.LiteralKind kind = expression.literalKind();
+        if (kind == null) {
+            throw new IllegalArgumentException("字面量缺少类型");
+        }
+        return switch (kind) {
+            case NULL -> "NULL";
+            case NUMBER -> expression.literalValue();
+            case STRING -> literal(expression.literalValue());
+            case BOOLEAN -> "true".equalsIgnoreCase(expression.literalValue()) ? "TRUE" : "FALSE";
+        };
+    }
+
+    private static String renderCase(FlinkSqlExpression expression) {
+        StringBuilder sql = new StringBuilder("(CASE");
+        for (FlinkSqlExpression.When when : expression.whens()) {
+            sql.append(" WHEN ").append(renderExpression(when.condition()))
+                    .append(" THEN ").append(renderExpression(when.result()));
+        }
+        if (expression.elseExpression() != null) {
+            sql.append(" ELSE ").append(renderExpression(expression.elseExpression()));
+        }
+        return sql.append(" END)").toString();
+    }
+
+    private static String operator(FlinkSqlExpression.BinaryOp op) {
+        if (op == null) {
+            throw new IllegalArgumentException("二元运算缺少运算符");
+        }
+        return switch (op) {
+            case ADD -> "+";
+            case SUBTRACT -> "-";
+            case MULTIPLY -> "*";
+            case DIVIDE -> "/";
+            case EQ -> "=";
+            case NE -> "<>";
+            case LT -> "<";
+            case LTE -> "<=";
+            case GT -> ">";
+            case GTE -> ">=";
+            case AND -> "AND";
+            case OR -> "OR";
+        };
     }
 
     private static String columnDefinition(FlinkSqlColumnSpec column, boolean forceNotNull) {

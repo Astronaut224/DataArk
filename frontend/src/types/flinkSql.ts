@@ -72,10 +72,64 @@ export interface FlinkSqlJoinCondition {
   rightColumn: string
 }
 
+export type FlinkSqlExpressionKind =
+  | 'COLUMN'
+  | 'LITERAL'
+  | 'UNARY'
+  | 'BINARY'
+  | 'IS_NULL'
+  | 'CASE'
+  | 'CAST'
+
+export interface FlinkSqlExpressionType {
+  kind: 'INT' | 'BIGINT' | 'DECIMAL' | 'VARCHAR' | 'BOOLEAN'
+  precision: number
+  scale: number
+  length: number
+}
+
+export interface FlinkSqlExpressionWhen {
+  condition: FlinkSqlExpression
+  result: FlinkSqlExpression
+}
+
+/** 服务端保存的受限表达式 AST；仅用于展示，校验/执行仍以服务端重放结果为准。 */
+export interface FlinkSqlExpression {
+  kind: FlinkSqlExpressionKind
+  alias?: string | null
+  column?: string | null
+  literalKind?: 'NUMBER' | 'STRING' | 'NULL' | 'BOOLEAN' | null
+  literalValue?: string | null
+  unaryOp?: 'NEGATE' | 'NOT' | null
+  binaryOp?:
+    | 'ADD'
+    | 'SUBTRACT'
+    | 'MULTIPLY'
+    | 'DIVIDE'
+    | 'EQ'
+    | 'NE'
+    | 'LT'
+    | 'LTE'
+    | 'GT'
+    | 'GTE'
+    | 'AND'
+    | 'OR'
+    | null
+  left?: FlinkSqlExpression | null
+  right?: FlinkSqlExpression | null
+  negated?: boolean
+  whens?: FlinkSqlExpressionWhen[] | null
+  elseExpression?: FlinkSqlExpression | null
+  castType?: FlinkSqlExpressionType | null
+  position?: number | null
+}
+
 export interface FlinkSqlProjection {
-  sourceAlias: string
-  sourceColumn: string
+  /** 直通列投影有源列；表达式投影仅 expression 有值。 */
+  sourceAlias: string | null
+  sourceColumn: string | null
   targetColumn: string
+  expression?: FlinkSqlExpression | null
 }
 
 /** 服务端派生并校验通过的规范化查询模型（执行真源）。 */
@@ -84,6 +138,7 @@ export interface FlinkSqlQueryModel {
   right: FlinkSqlQueryTableRef
   joinConditions: FlinkSqlJoinCondition[]
   projections: FlinkSqlProjection[]
+  where?: FlinkSqlExpression | null
 }
 
 /** 不可变版本快照（不含凭据；previewSql 口令固定掩码）。 */
