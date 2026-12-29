@@ -100,27 +100,14 @@ KJB/KTR 仅做安全解析并生成 TaskSpec，**不在平台内运行 Kettle**�
 
 ### 2.10 前端界面纪律（改 UI 必读）
 
-界面层的具体约定**不再散落在各页面的 scoped 样式里**，统一维护在
-[docs/UI-GUIDELINES.md](UI-GUIDELINES.md)。本节只规定"什么时候必须去读它"与几条不可协商的红线。
+界面层的具体约定统一维护在 [docs/UI-GUIDELINES.md](UI-GUIDELINES.md)；**必须阅读并遵守的场景**：
+新增页面/弹窗、改造现有页面、修 UI 缺陷、调整设计 token 或组件皮肤。
 
-**必须阅读并遵守的场景**：新增页面/弹窗、改造现有页面、修 UI 缺陷、调整设计 token 或组件皮肤。
+可机检的红线（写死十六进制颜色、EP 覆盖优先级、五项顶部导航、唯一全局样式入口、
+`--da-*` 改名/删除）由 `bash tests/ci/check-ui-guardrails.sh` 执行（CI 已跑）。
+其余属判断项：组件皮肤复用、真实浏览器里自检一次「1280 宽度无横向溢出 + 深色模式主色仍为琥珀 + 弹窗不超视口」。
 
-**四条红线**（其余细节见规范文件）：
-
-1. **样式只写两处**：跨页复用的进 `frontend/src/styles/base.css`，
-   单页独有的留在组件 `scoped`。不新建第二个全局样式入口。
-2. **覆盖 Element Plus 一律双类选择器**（`.el-button.el-button`）。
-   EP 的样式会从懒加载 chunk **后注入**，靠"base.css 最后引入"的顺序假设必然失效
-   （仓库吃过两次亏：表格密度在产物里没生效、弹窗 `margin-top` 只在 `:root` 改不生效）。
-3. **颜色只能来自 token**（`--da-*`）。除 token 定义处外，`.vue` 里出现 `#RRGGBB` / `rgb()` 视为缺陷。
-   `--da-*` **只增不改名**——改名是静默失效，不会编译报错。
-4. **导航结构是不变量**：一级五项顶栏（运行总览 / 同步任务 / 数据源 / Kettle 迁移 / 运维中心），
-   位置与顺序固定；不要新增一级入口，**也不要改成侧边栏**。新页面挂到已有入口的子页签下，
-   旧地址保留 `redirect`。
-
-**提交前门禁**（界面改动额外要求）：
-`pnpm typecheck` / `pnpm test` / `pnpm build` 全绿，硬编码颜色 grep 零命中，
-并在真实浏览器里自检一次「1280 宽度无横向溢出 + 深色模式主色仍为琥珀 + 弹窗不超视口」。
+**提交前**：`pnpm typecheck` / `pnpm test` / `pnpm build` 全绿（CI 同跑）。
 
 ## 3. 进度总览
 
@@ -3980,3 +3967,28 @@ checkpoint 改动会影响所有作业，因此 GL5 必须在新构建上重跑�
   这正对应"用户觉得局限大"的感受来源；另建议把能力边界写进任务编辑页提示与操作手册。
 
 **未变更**：本轮只改文档与新增计划，未改代码、未跑回归（沿用 12-13 的 810/319 与 12-13 验收结论）。
+
+### 2026-12-29（第二十轮）面向 AI 的说明文档审查：界面规则落成机检
+
+**范围**：根 `AGENTS.md` 与它声明的必读规范（`docs/UI-GUIDELINES.md`、`docs/DEVELOPMENT-PROGRESS.md` §2.10）。
+未改产品代码与业务逻辑。
+
+**新增机检 `tests/ci/check-ui-guardrails.sh`**（接入 `.github/workflows/ci.yml` frontend job）：
+1. `.vue` 的 `<style>` / `style=` / `:style=` 里写死十六进制颜色（允许 `var(--…)` 回退）；
+2. 覆盖 Element Plus 的选择器优先级 < (0,2,0)（双类或父类+子类）；
+3. 主导航必须是固定五项顶部导航（运行总览 / 同步任务 / 数据源 / Kettle 迁移 / 运维中心），无侧边栏；
+4. 组件 `<style>` 必须 `scoped`、`src` 里不得新增 `base.css` 之外的全局样式入口、`src/styles/` 只放 `base.css`；
+5. `tests/ci/ui-token-baseline.txt` 的 96 个 `--da-*` token 不得改名/删除（只增不改名）。
+
+**注入验证**：临时样例目录分别注入 6 类违规，脚本均以退出码 1 命中对应项；本仓库运行通过（退出码 0）。
+**顺带修复**：`frontend/src/styles/base.css` 一条 `.el-empty__description p`（(0,1,1)）改为
+`.el-empty .el-empty__description p`（(0,2,1)），补上唯一低于门槛的 EP 覆盖选择器。
+
+**清理**：
+- `AGENTS.md` 3845 → 1808 字节：删除已机检的 4 条界面红线与 MySQL 8.4 长反例，保留"结论必须来自实测"的
+  证据纪律与三级措辞（不可机检）、指向必读文档的指针与 `check-ui-guardrails.sh` 一行入口；
+- `docs/UI-GUIDELINES.md` §2/§3.2/§15：手写 grep 自查替换为同一条机检脚本，补齐 `cd ..`；
+- `docs/DEVELOPMENT-PROGRESS.md` §2.10：四条红线/提交门禁改为机检入口 + 保留判断项（皮肤复用、真实浏览器自检）。
+
+**回归**：`pnpm typecheck` 0、`pnpm test` 319/319、`pnpm build` 0；界面门禁退出码 0。
+**未处理（判断项）**：`rgba()` 渐变/阴影（22 处）未收紧，留作设计判断。

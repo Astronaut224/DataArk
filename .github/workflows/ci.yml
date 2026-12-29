@@ -84,6 +84,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 界面门禁（硬编码颜色 / EP 覆盖优先级 / 五项顶部导航 / 全局样式入口 / token 不改名）
+        # 本 job 的默认工作目录是 frontend/，这里必须显式指回仓库根
+        working-directory: ${{ github.workspace }}
+        run: bash tests/ci/check-ui-guardrails.sh
+
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:

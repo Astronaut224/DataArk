@@ -76,9 +76,10 @@
 
 三条硬规则：
 
-1. **不新建全局样式文件**。`base.css` 是唯一入口（已在 `main.ts` 引入），多一个入口就多一份漂移。
-2. **不写死颜色**。除 token 定义处外，`.vue` 里出现 `#RRGGBB` / `rgb()` 视为缺陷，
-   提交前用 §12 的 grep 自查。
+1. **不新建全局样式文件**。`base.css` 是唯一入口（已在 `main.ts` 引入），多一个入口就多一份漂移；
+   由 `tests/ci/check-ui-guardrails.sh` 机检（新增全局 CSS 入口、未加 `scoped` 的组件样式、`src/styles/` 多文件都会失败）。
+2. **不写死颜色**。除 token 定义处外，`.vue` 里不得出现写死的颜色：十六进制色字面量由
+   `tests/ci/check-ui-guardrails.sh` 机检；渐变/阴影中的 `rgba()` 属判断项。
 3. **不在页面里重复皮肤**。按钮、输入框、表格、标签、弹窗长什么样由 `base.css` 决定；
    页面只决定**用哪种语义**（`type="primary"` / `type="danger"` / `link`）。
 
@@ -108,6 +109,7 @@
 
 1. **只增不改名**。`--da-*` 改名是**静默失效**——引用方不会报错，只会变成透明/无圆角/默认字体，
    只能在浏览器计算样式里发现。要改语义就新增 token，再逐步替换。
+   `tests/ci/check-ui-guardrails.sh` 对照 `tests/ci/ui-token-baseline.txt` 机检：基线里的 token 不再被定义即失败。
 2. **新增 token 必须两套都给**。`:root`（浅色）与 `html.dark` 各写一次；
    不需要翻转的（如 `--da-icon-tile`）也要在暗色块里显式声明，并注明"刻意不翻转"。
 3. **优先用现成的**。要"淡一点的边框"先看 `--da-border-strong` / `--da-accent-line` / `--da-success-soft`，
@@ -424,21 +426,16 @@ EP 组件的行为大多由 `--el-*` 驱动。能用变量解决的（颜色、�
 ```bash
 cd frontend
 
-# 1. 三类门禁
 pnpm typecheck
-pnpm test          # 当前基线：30 文件 / 284 例
+pnpm test
 pnpm build
 
-# 2. 硬编码颜色自查（期望：0 命中）
-#    注意别用裸的 `grep "#..."`：Vue 的 `#default` 插槽会命中一批假阳性，
-#    所以这里只匹配「CSS 属性值位置上的十六进制」。
-grep -rnE "^\s*(background|background-color|color|border[a-z-]*|fill|stroke|box-shadow)[^:]*:\s*[^;]*#[0-9a-fA-F]{3}" \
-  --include=*.vue src/ | grep -v "var(--"
+cd ..
 
-# 3. 覆盖 EP 是否漏了低优先级写法（期望：无输出）
-grep -nE "^\.el-[a-zA-Z0-9_-]+ \{|^\.el-[a-zA-Z0-9_-]+:[a-z-]+ \{" src/styles/base.css
+# 界面约束机检（硬编码颜色 / EP 覆盖优先级 / 五项顶部导航 / 全局样式入口 / token 不改名）——与 CI 同一条脚本
+bash tests/ci/check-ui-guardrails.sh
 
-# 4. 仓库门禁
+# 仓库门禁
 bash tests/ci/check-repo-completeness.sh
 ```
 

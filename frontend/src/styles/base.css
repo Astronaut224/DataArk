@@ -1836,7 +1836,7 @@ textarea:focus-visible,
   --el-empty-padding: 24px 0;
 }
 
-.el-empty__description p {
+.el-empty .el-empty__description p {
   color: var(--da-text-muted);
   font-size: var(--da-font-sm);
 }
