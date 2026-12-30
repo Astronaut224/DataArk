@@ -58,6 +58,12 @@ E2E_SCENARIO=t06 bash tests/e2e-flink-sql/run.sh
 `E2E_WAIT_SECONDS`（默认 `420`）、`E2E_CHECKPOINT_INTERVAL`（默认 `10s`）、
 `E2E_DEDICATED_SUPERVISOR_INTERVAL_SECONDS`（默认 `3`）、
 `E2E_DEDICATED_SUPERVISOR_INITIAL_DELAY_SECONDS`（默认 `3`）、
+`E2E_STATUS_INTERVAL_SECONDS`（隔离平台后台状态巡检间隔，默认 `2`；R3-R01 后读接口不再触发刷新，
+TM 丢失恢复断言依赖后台巡检在 10s 重启窗口内观察到 `RESTARTING`）、
+`E2E_CAPTURE_SQL=1`（仅测试：临时挂载 `sql-client.sh` 包装器捕获真实提交 SQL，退出时删除；不用于生产）、
+`E2E_R06_EXTRA=1`（t03 主断言后追加 R3-R06 治理/预览一致性/停止超时/失败收敛，约 20 分钟）、
+`E2E_R06_ONLY=1`（使用 t03 平台/源表但跳过主断言，仅执行 R3-R06 补充；需 `E2E_CAPTURE_SQL=1`，约 15 分钟）、
+`E2E_R06_WAIT_SECONDS`（补充脚本等待停止超时上限，默认 `900`）、
 `E2E_KEEP=1`（失败时保留容器/卷/测试库）。
 
 脚本只创建和清理当前场景的库（`t03_flink_sql`、`t05_flink_sql` 或 `t06_flink_sql`）与自己的隔离平台容器/卷；
@@ -71,3 +77,12 @@ E2E_SCENARIO=t06 bash tests/e2e-flink-sql/run.sh
 跨边界删除语义；`t06` 场景证明复合主键/唯一键映射、复合 JOIN 与安全治理负向。函数白名单仍为空，
 本目录不覆盖函数调用、JobManager 丢失恢复、并行度 > 1、长稳/吞吐或 exactly-once；功能开关关闭 403/
 入口隐藏、专属集群禁用与容量不足拒绝由服务端/前端自动化测试覆盖，T06 脚本不另起第二平台。
+
+`E2E_R06_EXTRA=1` 在 t03 平台上追加 `verify-r06.py`，`E2E_R06_ONLY=1` 使用同一 t03 平台/源表但跳过主断言；
+补充脚本归一化运行期作业名与 `sink.label-prefix` 后，与版本脱敏预览逐字比对，并单独校验真实作业名、
+server-id、运行期标签前缀；
+CDC 保存被 Flink SQL 声明拒绝、Flink SQL 保存被 CDC 当前版本拒绝；活跃旧版本 v1 运行中任务更新到
+新目标后，新任务写旧目标被 409 拒绝；专属集群 `execution.checkpointing.num-retained=3` 与实际保留
+3 个 checkpoint；停止请求受理后暂停 JM 触发 10 分钟停止超时并回收集群；删除目标表并写入新数据触发
+作业失败、平台收敛 FAILED 并回收集群。该补充需要设置 `E2E_CAPTURE_SQL=1` 才能比对真实提交 SQL，
+会额外等待约 10 分钟停止超时。

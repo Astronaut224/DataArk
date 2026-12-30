@@ -1,0 +1,135 @@
+
+[1;36m[e2e-flink-sql] 检查 loop MySQL 应用账号[0m
+
+[1;36m[e2e-flink-sql] 准备 MySQL 源库与快照数据（t03：orders / customers）[0m
+
+[1;36m[e2e-flink-sql] 准备 Doris 人工预建 UNIQUE KEY 目标表[0m
+
+[1;36m[e2e-flink-sql] 启动隔离平台（新 jar；Flink SQL=true；专属集群=true；独立卷/管理员/主密钥）[0m
+
+[1;36m[e2e-flink-sql] 平台就绪（6s）[0m
+
+[1;36m[e2e-flink-sql] 执行 Flink SQL 真机断言[0m
+== R3-T03/T04 Flink SQL 直通列 INNER JOIN：t03_flink_sql.t03_orders + t03_flink_sql.t03_customers → t03_flink_sql.t03_order_wide ==
+   SQL: SELECT c.name AS customer_name, o.id AS order_id, o.customer_id, o.amount, o.status FROM t03_orders o INNER JOIN t03_customers c ON o.customer_id = c.id
+  PASS 登录隔离平台
+  PASS Flink SQL 功能已开启（服务端硬闸门）
+  PASS 建 MySQL 数据源
+  PASS 建 Doris 数据源
+  PASS 创建 Flink SQL 任务与不可变版本（201）
+  PASS 任务创建响应不含真实口令
+  PASS 脱敏预览含固定口令掩码
+  PASS 已保存版本复验通过（PASSED）
+  PASS 真实 L4 可用且编译通过
+  PASS 版本快照可读且不含真实口令
+  PASS 版本分配真实 server-id 与查询模型
+  PASS 启动运行返回运行记录（201）
+  PASS 启动响应不含真实口令
+  PASS 运行进入 RUNNING
+  PASS 运行记录有 jobId
+  PASS 运行记录不含 SQL/真实口令
+  PASS 同一任务重复启动返回 409 活跃运行
+  PASS 重复启动未新增运行记录
+  PASS 启动拒绝审计存在且不含口令/SQL 原文
+  PASS 运行绑定专属集群实例
+  PASS 专属集群 RUNNING 且绑定本次运行
+  PASS 含口令 SQL 的临时目录已在提交后删除
+  PASS checkpoint 已实际落盘（启用）
+  PASS 快照写入 3 行
+  PASS 目标 order_id=100 存在
+  PASS order_id=100 customer_id=1
+  PASS order_id=100 amount=10.00
+  PASS order_id=100 customer_name=alice
+  PASS order_id=100 status=NEW
+  PASS 目标 order_id=101 存在
+  PASS order_id=101 customer_id=1
+  PASS order_id=101 amount=20.00
+  PASS order_id=101 customer_name=alice
+  PASS order_id=101 status=PAID
+  PASS 目标 order_id=102 存在
+  PASS order_id=102 customer_id=2
+  PASS order_id=102 amount=30.00
+  PASS order_id=102 customer_name=bob
+  PASS order_id=102 status=NEW
+  PASS 增量 INSERT 到达目标（103）
+  PASS 目标 order_id=103 存在
+  PASS order_id=103 customer_id=2
+  PASS order_id=103 amount=40.00
+  PASS order_id=103 customer_name=bob
+  PASS order_id=103 status=NEW
+  PASS 增量 UPDATE 修改目标（100 amount=11.50）
+  PASS 目标 order_id=100 存在
+  PASS order_id=100 customer_id=1
+  PASS order_id=100 amount=11.50
+  PASS order_id=100 customer_name=alice
+  PASS order_id=100 status=PAID
+  PASS 维表 UPDATE 传播到该客户的全部订单（100/101）
+  PASS 目标 order_id=100 存在
+  PASS order_id=100 customer_id=1
+  PASS order_id=100 amount=11.50
+  PASS order_id=100 customer_name=alice-updated
+  PASS order_id=100 status=PAID
+  PASS 目标 order_id=101 存在
+  PASS order_id=101 customer_id=1
+  PASS order_id=101 amount=20.00
+  PASS order_id=101 customer_name=alice-updated
+  PASS order_id=101 status=PAID
+  PASS JOIN 键变化：102 从 bob 切换到 carol
+  PASS 目标 order_id=102 存在
+  PASS order_id=102 customer_id=3
+  PASS order_id=102 amount=30.00
+  PASS order_id=102 customer_name=carol
+  PASS order_id=102 status=NEW
+  PASS 维表 DELETE 传播：103 随客户 2 从目标删除
+  PASS 维表更新后 INSERT 104 使用最新客户名
+  PASS 目标 order_id=104 存在
+  PASS order_id=104 customer_id=1
+  PASS order_id=104 amount=50.00
+  PASS order_id=104 customer_name=alice-updated
+  PASS order_id=104 status=NEW
+  PASS 增量 UPDATE 修改新增行（104 amount=55.00）
+  PASS 目标 order_id=104 存在
+  PASS order_id=104 customer_id=1
+  PASS order_id=104 amount=55.00
+  PASS order_id=104 customer_name=alice-updated
+  PASS order_id=104 status=PAID
+  PASS 增量 DELETE 传播：101 从目标删除
+  PASS 目标 order_id=100 存在
+  PASS order_id=100 customer_id=1
+  PASS order_id=100 amount=11.50
+  PASS order_id=100 customer_name=alice-updated
+  PASS order_id=100 status=PAID
+  PASS 目标 order_id=102 存在
+  PASS order_id=102 customer_id=3
+  PASS order_id=102 amount=30.00
+  PASS order_id=102 customer_name=carol
+  PASS order_id=102 status=NEW
+  PASS 目标 order_id=104 存在
+  PASS order_id=104 customer_id=1
+  PASS order_id=104 amount=55.00
+  PASS order_id=104 customer_name=alice-updated
+  PASS order_id=104 status=PAID
+  PASS R3-T04 故障前取得 TM 进程号
+  PASS TM 丢失后平台仍为 RUNNING 并保留 Flink RESTARTING
+  PASS 平台自动拉起新 TM 并更新台账 PID
+  PASS 作业从 checkpoint 自动恢复为 RUNNING
+  PASS 恢复后消息标明作业已恢复运行
+  PASS TM 恢复后继续追平新增数据（105）
+  PASS 目标 order_id=105 存在
+  PASS order_id=105 customer_id=1
+  PASS order_id=105 amount=60.00
+  PASS order_id=105 customer_name=alice-updated
+  PASS order_id=105 status=NEW
+  PASS 启动审计存在且不含口令/SQL 原文
+  PASS 停止请求已受理（200）
+  PASS 停止后运行收敛为已取消/已停止
+  PASS 终态再次停止幂等（200，状态不变）
+  PASS 停止审计存在且不含口令/SQL 原文
+  PASS 专属集群已回收（DESTROYED）
+  PASS 平台容器内无残留 Flink JM/TM/SQL Client 进程
+  PASS 专属集群 lib 目录已清理
+ALL PASSED
+
+[1;36m[e2e-flink-sql] R3-T03/T04 真机断言全部通过[0m
+
+[1;36m[e2e-flink-sql] 清理[0m

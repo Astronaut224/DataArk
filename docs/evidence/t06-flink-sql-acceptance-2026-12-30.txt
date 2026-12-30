@@ -1,0 +1,146 @@
+
+[1;36m[e2e-flink-sql] 检查 loop MySQL 应用账号[0m
+
+[1;36m[e2e-flink-sql] 准备 MySQL 源库与快照数据（t06：orders / customers）[0m
+
+[1;36m[e2e-flink-sql] 准备 Doris 人工预建 UNIQUE KEY 目标表[0m
+
+[1;36m[e2e-flink-sql] 启动隔离平台（新 jar；Flink SQL=true；专属集群=true；独立卷/管理员/主密钥）[0m
+
+[1;36m[e2e-flink-sql] 平台就绪（6s）[0m
+
+[1;36m[e2e-flink-sql] 执行 Flink SQL 真机断言[0m
+== R3-T06 Flink SQL 复合主键/唯一键 + 治理：t06_flink_sql.t06_orders + t06_flink_sql.t06_customers → t06_flink_sql.t06_order_wide ==
+   SQL: SELECT o.tenant_id AS tenant_id, o.id AS order_id, CAST(o.amount * 2 AS DECIMAL(14,2)) AS total_amount, o.big_amount AS big_amount, CAST(CASE WHEN c.tier = 'gold' THEN c.name ELSE 'standard' END AS VARCHAR(64)) AS customer_name, CAST(CASE WHEN o.status = 'PAID' THEN 'PAID' ELSE 'OTHER' END AS VARCHAR(16)) AS status_label FROM t06_orders o INNER JOIN t06_customers c ON o.tenant_id = c.tenant_id AND o.customer_id = c.id WHERE o.status <> 'VOID' AND (o.note IS NULL OR o.status = 'PAID')
+  PASS 登录隔离平台
+  PASS 能力清单暴露表达式/WHERE/BIGINT，函数白名单为空
+  PASS 建 MySQL 数据源
+  PASS 建 Doris 数据源
+  PASS 创建含复合键/表达式/WHERE 的任务版本（201）
+  PASS 任务创建响应不含真实口令
+  PASS 脱敏预览含固定口令掩码
+  PASS 目标表独占：第二个任务写同一目标表返回 409
+  PASS 无自动 DDL：缺失目标表的校验不通过
+  PASS 无自动 DDL：缺失目标表未被创建
+  PASS 已保存版本复验通过（PASSED）
+  PASS 真实 L4 可用且编译通过
+  PASS 版本快照可读且不含真实口令
+  PASS 版本保存复合键 JOIN、WHERE 与表达式投影 AST（6 列，含 CAST/CASE）
+  PASS 脱敏预览含复合键、CASE WHEN 与 WHERE
+  PASS 启动运行返回运行记录（201）
+  PASS 启动响应不含真实口令
+  PASS 运行进入 RUNNING
+  PASS 运行记录有 jobId
+  PASS 运行记录不含 SQL/真实口令
+  PASS 活跃运行存在时重复启动返回 409（T04 治理回归）
+  PASS 运行绑定专属集群实例
+  PASS 专属集群 RUNNING 且绑定本次运行
+  PASS 含口令 SQL 的临时目录已在提交后删除
+  PASS checkpoint 已实际落盘（启用）
+  PASS 复合键快照写入 3 行（相同 order_id 跨 tenant 并存）
+  PASS 目标 tenant_id=1,order_id=100 存在
+  PASS tenant_id=1,order_id=100 复合键匹配
+  PASS tenant_id=1,order_id=100 total_amount=20.00
+  PASS tenant_id=1,order_id=100 big_amount=1000
+  PASS tenant_id=1,order_id=100 customer_name=alice
+  PASS tenant_id=1,order_id=100 status_label=OTHER
+  PASS 目标 tenant_id=1,order_id=101 存在
+  PASS tenant_id=1,order_id=101 复合键匹配
+  PASS tenant_id=1,order_id=101 total_amount=40.00
+  PASS tenant_id=1,order_id=101 big_amount=2000
+  PASS tenant_id=1,order_id=101 customer_name=alice
+  PASS tenant_id=1,order_id=101 status_label=PAID
+  PASS 目标 tenant_id=2,order_id=100 存在
+  PASS tenant_id=2,order_id=100 复合键匹配
+  PASS tenant_id=2,order_id=100 total_amount=60.00
+  PASS tenant_id=2,order_id=100 big_amount=3000
+  PASS tenant_id=2,order_id=100 customer_name=carol
+  PASS tenant_id=2,order_id=100 status_label=OTHER
+  PASS 增量 INSERT 到达目标（1:102）
+  PASS 目标 tenant_id=1,order_id=102 存在
+  PASS tenant_id=1,order_id=102 复合键匹配
+  PASS tenant_id=1,order_id=102 total_amount=80.00
+  PASS tenant_id=1,order_id=102 big_amount=4000
+  PASS tenant_id=1,order_id=102 customer_name=standard
+  PASS tenant_id=1,order_id=102 status_label=OTHER
+  PASS 表达式随 UPDATE 重算（1:100 total=23.00 且 CASE 变 PAID）
+  PASS 目标 tenant_id=1,order_id=100 存在
+  PASS tenant_id=1,order_id=100 复合键匹配
+  PASS tenant_id=1,order_id=100 total_amount=23.00
+  PASS tenant_id=1,order_id=100 big_amount=1000
+  PASS tenant_id=1,order_id=100 customer_name=alice
+  PASS tenant_id=1,order_id=100 status_label=PAID
+  PASS 维表 UPDATE 传播到该租户该客户的全部订单（1:100/1:101）
+  PASS 目标 tenant_id=1,order_id=100 存在
+  PASS tenant_id=1,order_id=100 复合键匹配
+  PASS tenant_id=1,order_id=100 total_amount=23.00
+  PASS tenant_id=1,order_id=100 big_amount=1000
+  PASS tenant_id=1,order_id=100 customer_name=alice-updated
+  PASS tenant_id=1,order_id=100 status_label=PAID
+  PASS 目标 tenant_id=1,order_id=101 存在
+  PASS tenant_id=1,order_id=101 复合键匹配
+  PASS tenant_id=1,order_id=101 total_amount=40.00
+  PASS tenant_id=1,order_id=101 big_amount=2000
+  PASS tenant_id=1,order_id=101 customer_name=alice-updated
+  PASS tenant_id=1,order_id=101 status_label=PAID
+  PASS 目标 tenant_id=2,order_id=100 存在
+  PASS tenant_id=2,order_id=100 复合键匹配
+  PASS tenant_id=2,order_id=100 total_amount=60.00
+  PASS tenant_id=2,order_id=100 big_amount=3000
+  PASS tenant_id=2,order_id=100 customer_name=carol
+  PASS tenant_id=2,order_id=100 status_label=OTHER
+  PASS 复合 JOIN 键变化：2:100 切换到 tenant 2 的 alice-two 且 CASE 重算
+  PASS 目标 tenant_id=2,order_id=100 存在
+  PASS tenant_id=2,order_id=100 复合键匹配
+  PASS tenant_id=2,order_id=100 total_amount=60.00
+  PASS tenant_id=2,order_id=100 big_amount=3000
+  PASS tenant_id=2,order_id=100 customer_name=alice-two
+  PASS tenant_id=2,order_id=100 status_label=OTHER
+  PASS 维表 DELETE 传播：1:102 随客户(1,2)从目标删除
+  PASS 被维表删除影响的 1:102 不在目标
+  PASS 维表更新后 INSERT 1:103 使用最新客户名
+  PASS 目标 tenant_id=1,order_id=103 存在
+  PASS tenant_id=1,order_id=103 复合键匹配
+  PASS tenant_id=1,order_id=103 total_amount=100.00
+  PASS tenant_id=1,order_id=103 big_amount=5000
+  PASS tenant_id=1,order_id=103 customer_name=alice-updated
+  PASS tenant_id=1,order_id=103 status_label=OTHER
+  PASS WHERE 跨边界：UPDATE 1:103 为 VOID 后从目标删除
+  PASS 被 WHERE 过滤的 1:103 不在目标
+  PASS WHERE 跨边界：INSERT 2:101 因 note 非空被过滤，2:102 正常写入
+  PASS 被 WHERE 过滤的新增 2:101 不在目标
+  PASS 目标 tenant_id=2,order_id=102 存在
+  PASS tenant_id=2,order_id=102 复合键匹配
+  PASS tenant_id=2,order_id=102 total_amount=140.00
+  PASS tenant_id=2,order_id=102 big_amount=7000
+  PASS tenant_id=2,order_id=102 customer_name=carol
+  PASS tenant_id=2,order_id=102 status_label=OTHER
+  PASS 平台容器日志不含真实源/目标口令
+  PASS R3-T06 故障前取得 TM 进程号
+  PASS TM 丢失后平台仍为 RUNNING 并保留 Flink RESTARTING
+  PASS 平台自动拉起新 TM 并更新台账 PID
+  PASS 作业从 checkpoint 自动恢复为 RUNNING
+  PASS 恢复后消息标明作业已恢复运行
+  PASS TM 恢复后继续追平复合键新增数据（2:103）
+  PASS 目标 tenant_id=2,order_id=103 存在
+  PASS tenant_id=2,order_id=103 复合键匹配
+  PASS tenant_id=2,order_id=103 total_amount=160.00
+  PASS tenant_id=2,order_id=103 big_amount=8000
+  PASS tenant_id=2,order_id=103 customer_name=alice-two
+  PASS tenant_id=2,order_id=103 status_label=OTHER
+  PASS 启动审计存在且不含口令/SQL 原文
+  PASS 停止请求已受理（200）
+  PASS 停止后运行收敛为已取消/已停止
+  PASS 终态再次停止幂等（200，状态不变）
+  PASS 停止审计存在且不含口令/SQL 原文
+  PASS 专属集群已回收（DESTROYED）
+  PASS 平台容器内无残留 Flink JM/TM/SQL Client 进程
+  PASS 专属集群 lib 目录已清理
+  PASS 结构漂移：已保存版本复验返回 FAILED + F180
+  PASS 结构漂移：启动返回 409 FLINK_SQL_STRUCTURE_CHANGED
+  PASS 结构漂移：未新增运行记录
+ALL PASSED
+
+[1;36m[e2e-flink-sql] R3-T06 真机断言全部通过[0m
+
+[1;36m[e2e-flink-sql] 清理[0m

@@ -30,7 +30,21 @@ Flink CDC 3.7.0-1.20；均为隔离平台容器 + 每运行专属 Flink 集群�
 - [R3-R01/R3-R02 运行生命周期与统一执行计划验证](R3-R01-R02-lifecycle-and-execution-plan-2026-12-30.md)：
   提交 `3a21d3b`；真实 Flink 1.20.1 验证 checkpoint 保留数必须写入 JM/TM 集群配置
   （`execution.checkpointing.num-retained`），SQL `SET` 与 SQL Client `flink-conf` 均不生效；
-  真实 L4 在 `sink.enable-delete=true`、目标表占位时离线编译通过。完整 T03–T06 真机回归留 R3-R06。
+  真实 L4 在 `sink.enable-delete=true`、目标表占位时离线编译通过。完整 T03–T06 真机回归见 R3-R06 节。
+
+## Flink SQL 运行可信闭环（R3-R06，2026-12-30）
+
+- [R3-R06 真机回归、补充场景与验收证据](R3-R06-real-acceptance-2026-12-30.md)：基线 `4558fc8`，
+  平台 jar SHA-256 `1C411D16AF8D0D239E7E351A21FA39B03C8D4FB9CC6DE0F56BAED9A6C778CEAC`；
+  T03/T04 **116 PASS / 0 FAIL**、T05 **114 PASS / 0 FAIL**、T06 **127 PASS / 0 FAIL**；
+  补充专跑 **39 PASS / 0 FAIL**，覆盖跨通道/活跃旧版本目标冲突、预览与真实提交计划一致、checkpoint 保留、
+  停止超时与失败收敛。
+  原始输出：[T03/T04](t03-flink-sql-e2e-2026-12-30.txt)（135 行，`C704ABBE8A03D89051229BC51F897873E820FA7093AF75D6779D557DA7463FDC`）、
+  [T05](t05-flink-sql-expressions-2026-12-30.txt)（133 行，`154C0C4ADB57B6A460920FEB5A7E9E63261053DA34D009A16E6C422C68333E09`）、
+  [T06](t06-flink-sql-acceptance-2026-12-30.txt)（146 行，`607F3CCFBD7AC23B9DAE813E89FC33F6E786A3311D1D88E9A61FFE3A3283DFD7`）、
+  [R3-R06 补充](r06-supplemental-2026-12-30.txt)（75 行，`F54713086307C6B5E28C96CBC7635A82D9520826D98CB0966A580734A3A1CB86`）。
+- 测试口径：R3-R01 后读接口只读，E2E 隔离平台显式设置 2s 后台状态巡检以覆盖 10s 重启窗口；
+  未回退只读语义，首次 T03 失败原因与修正见结论文件。
 
 ## 批次 S（T09，历史基线）
 
@@ -47,3 +61,5 @@ Flink CDC 3.7.0-1.20；均为隔离平台容器 + 每运行专属 Flink 集群�
 未覆盖边界：函数白名单为空；并行度固定 1；长稳/吞吐/exactly-once、JobManager 丢失、保存点/停止保存点
 与生产发布未验证；R3-T06 未重复运行 `tests/e2e`、`tests/e2e-cdc`、`tests/etl-p3-*` 等全部旧真机套件，
 旧套件以全量后端集成测试与既有证据为回归口径。各任务详细边界以对应结论文件为准。
+R3-R06 的补充边界（真机跨通道覆盖保存时 CDC 当前版本、停止超时为受控 JM 暂停等）见
+[R3-R06 结论](R3-R06-real-acceptance-2026-12-30.md)。

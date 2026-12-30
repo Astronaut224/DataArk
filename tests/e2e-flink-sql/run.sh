@@ -23,6 +23,11 @@
 #       E2E_WAIT_SECONDS(420) / E2E_CHECKPOINT_INTERVAL(10s) /
 #       E2E_DEDICATED_SUPERVISOR_INTERVAL_SECONDS(3) /
 #       E2E_DEDICATED_SUPERVISOR_INITIAL_DELAY_SECONDS(3) /
+#       E2E_STATUS_INTERVAL_SECONDS(2；隔离平台后台状态巡检间隔) /
+#       E2E_CAPTURE_SQL=1（仅测试：挂载 sql-client.sh 包装器捕获真实提交 SQL，退出时删除）/
+#       E2E_R06_EXTRA=1（t03 主断言后追加 R3-R06 治理/预览一致性/停止超时/失败收敛；约 20 分钟）/
+#       E2E_R06_ONLY=1（仅执行 R3-R06 补充，使用 t03 平台/源表但跳过主断言；需 E2E_CAPTURE_SQL=1；约 15 分钟）/
+#       E2E_R06_WAIT_SECONDS(900；补充脚本等待停止超时上限) /
 #       E2E_KEEP=1（失败时保留隔离平台、卷与测试库）；
 #       E2E_MYSQL_APP_USER/E2E_DORIS_APP_USER(默认 dataark)。
 set -euo pipefail
@@ -35,6 +40,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 API_PORT="${E2E_API_PORT:-18300}"
 PLAT_NAME="dataark-flinksql-e2e-platform"
 VOL_NAME="dataark-flinksql-e2e-data"
+CAPTURE_DIR=""
 
 log() { printf '\n\033[1;36m[e2e-flink-sql] %s\033[0m\n' "$*"; }
 fail() { printf '\n\033[1;31m[e2e-flink-sql] 失败：%s\033[0m\n' "$*" >&2; exit 1; }
@@ -67,6 +73,8 @@ esac
 DB="${E2E_FLINK_SQL_DB:-$DEFAULT_DB}"
 VERIFY_PY="$ROOT_DIR/tests/e2e-flink-sql/$VERIFY_SCRIPT"
 if command -v cygpath >/dev/null 2>&1; then VERIFY_PY="$(cygpath -m "$VERIFY_PY")"; fi
+R06_VERIFY_PY="$ROOT_DIR/tests/e2e-flink-sql/verify-r06.py"
+if command -v cygpath >/dev/null 2>&1; then R06_VERIFY_PY="$(cygpath -m "$R06_VERIFY_PY")"; fi
 
 : "${E2E_ENGINE_SOURCE_CONTAINER:?需要 E2E_ENGINE_SOURCE_CONTAINER（提供镜像/网络/引擎挂载的 loop 平台容器）}"
 : "${E2E_MYSQL_CONTAINER:?需要 E2E_MYSQL_CONTAINER}"
@@ -123,6 +131,9 @@ doris_root() {
 
 cleanup() {
   local code=$?
+  if [[ -n "${CAPTURE_DIR:-}" ]]; then
+    rm -rf "$CAPTURE_DIR"
+  fi
   if [[ $code -ne 0 && "${E2E_KEEP:-0}" == "1" ]]; then
     echo "[e2e-flink-sql] E2E_KEEP=1，保留现场：$PLAT_NAME / $VOL_NAME / $DB"
     exit "$code"
@@ -315,6 +326,38 @@ done < <(docker inspect "$E2E_ENGINE_SOURCE_CONTAINER" \
 [[ "$HAS_JAR" == "1" && "$HAS_CDC" == "1" ]] \
   || fail "源容器缺少 /app/app.jar 或 /opt/flink-cdc 挂载"
 
+if [[ "${E2E_CAPTURE_SQL:-0}" == "1" ]]; then
+  CAPTURE_DIR="$(mktemp -d)"
+  ORIGINAL_SQL_CLIENT="$CAPTURE_DIR/sql-client-real.sh"
+  SQL_CLIENT_WRAPPER="$CAPTURE_DIR/sql-client.sh"
+  docker run --rm --entrypoint cat "$IMAGE" /opt/flink-1.20.1/bin/sql-client.sh \
+    > "$ORIGINAL_SQL_CLIENT" || fail "无法从镜像提取 Flink SQL Client 脚本"
+  chmod 755 "$ORIGINAL_SQL_CLIENT"
+  cat > "$SQL_CLIENT_WRAPPER" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "embedded" && "${2:-}" == "-f" && -n "${3:-}" ]]; then
+  mkdir -p /tmp/dataark-sql-capture
+  dest="/tmp/dataark-sql-capture/job-$(date +%s%N).sql"
+  cp "$3" "$dest"
+  chmod 600 "$dest"
+fi
+exec /opt/flink-1.20.1/bin/sql-client-real.sh "$@"
+EOF
+  chmod 755 "$SQL_CLIENT_WRAPPER"
+  CAPTURE_MOUNT="$CAPTURE_DIR"
+  ORIGINAL_SQL_CLIENT_MOUNT="$ORIGINAL_SQL_CLIENT"
+  SQL_CLIENT_WRAPPER_MOUNT="$SQL_CLIENT_WRAPPER"
+  if command -v cygpath >/dev/null 2>&1; then
+    CAPTURE_MOUNT="$(cygpath -m "$CAPTURE_DIR")"
+    ORIGINAL_SQL_CLIENT_MOUNT="$(cygpath -m "$ORIGINAL_SQL_CLIENT")"
+    SQL_CLIENT_WRAPPER_MOUNT="$(cygpath -m "$SQL_CLIENT_WRAPPER")"
+  fi
+  MOUNT_ARGS+=(-v "$SQL_CLIENT_WRAPPER_MOUNT:/opt/flink-1.20.1/bin/sql-client.sh:ro")
+  MOUNT_ARGS+=(-v "$ORIGINAL_SQL_CLIENT_MOUNT:/opt/flink-1.20.1/bin/sql-client-real.sh:ro")
+  MOUNT_ARGS+=(-v "$CAPTURE_MOUNT:/tmp/dataark-sql-capture")
+fi
+
 docker run -d --name "$PLAT_NAME" --network "$NET" -p "127.0.0.1:${API_PORT}:8080" \
   "${MOUNT_ARGS[@]}" "${ARGS[@]}" \
   --env DATAARK_STORAGE_PATH=/var/lib/dataark/dataark.db \
@@ -332,6 +375,7 @@ docker run -d --name "$PLAT_NAME" --network "$NET" -p "127.0.0.1:${API_PORT}:808
   --env DATAARK_ENGINE_DEDICATED_MEMORY_BUDGET_MB=4096 \
   --env DATAARK_ENGINE_DEDICATED_SUPERVISOR_INTERVAL_SECONDS="${E2E_DEDICATED_SUPERVISOR_INTERVAL_SECONDS:-3}" \
   --env DATAARK_ENGINE_DEDICATED_SUPERVISOR_INITIAL_DELAY_SECONDS="${E2E_DEDICATED_SUPERVISOR_INITIAL_DELAY_SECONDS:-3}" \
+  --env DATAARK_ENGINE_STATUS_INTERVAL_SECONDS="${E2E_STATUS_INTERVAL_SECONDS:-2}" \
   -v "$VOL_NAME":/var/lib/dataark \
   "$IMAGE" >/dev/null
 
@@ -344,26 +388,51 @@ for i in $(seq 1 120); do
   sleep 1
 done
 
-log "执行 Flink SQL 真机断言"
-PYTHONUTF8=1 PYTHONIOENCODING=utf-8 "$PY" "$VERIFY_PY" \
-  --api="http://127.0.0.1:${API_PORT}/api/v1" \
-  --admin-user="$ADMIN_USER" --admin-password="$ADMIN_PWD" \
-  --platform-container="$PLAT_NAME" \
-  --mysql-container="$E2E_MYSQL_CONTAINER" --doris-container="$E2E_DORIS_CONTAINER" \
-  --mysql-db-user="$MYSQL_APP_USER" --mysql-db-password="$MYSQL_APP_PWD" \
-  --doris-db-user="$DORIS_APP_USER" --doris-db-password="$DORIS_APP_PWD" \
-  --mysql-host-for-platform="$MYSQL_HOST_FOR_PLATFORM" \
-  --mysql-port-for-platform="$MYSQL_PORT_FOR_PLATFORM" \
-  --doris-host-for-platform="$DORIS_HOST_FOR_PLATFORM" \
-  --doris-port-for-platform="$DORIS_QUERY_PORT_FOR_PLATFORM" \
-  --doris-http-port-for-platform="$DORIS_HTTP_PORT_FOR_PLATFORM" \
-  --database="$DB" --orders-table="$ORDERS" --customers-table="$CUSTOMERS" --sink-table="$SINK" \
+VERIFY_ARGS=(
+  --api="http://127.0.0.1:${API_PORT}/api/v1"
+  --admin-user="$ADMIN_USER" --admin-password="$ADMIN_PWD"
+  --platform-container="$PLAT_NAME"
+  --mysql-container="$E2E_MYSQL_CONTAINER" --doris-container="$E2E_DORIS_CONTAINER"
+  --mysql-db-user="$MYSQL_APP_USER" --mysql-db-password="$MYSQL_APP_PWD"
+  --doris-db-user="$DORIS_APP_USER" --doris-db-password="$DORIS_APP_PWD"
+  --mysql-host-for-platform="$MYSQL_HOST_FOR_PLATFORM"
+  --mysql-port-for-platform="$MYSQL_PORT_FOR_PLATFORM"
+  --doris-host-for-platform="$DORIS_HOST_FOR_PLATFORM"
+  --doris-port-for-platform="$DORIS_QUERY_PORT_FOR_PLATFORM"
+  --doris-http-port-for-platform="$DORIS_HTTP_PORT_FOR_PLATFORM"
+  --database="$DB" --orders-table="$ORDERS" --customers-table="$CUSTOMERS" --sink-table="$SINK"
   --wait-seconds="${E2E_WAIT_SECONDS:-420}"
+)
 
-if [[ "$SCENARIO" == "t06" ]]; then
-  log "R3-T06 真机断言全部通过"
-elif [[ "$SCENARIO" == "t05" ]]; then
-  log "R3-T05 真机断言全部通过"
+if [[ "${E2E_R06_ONLY:-0}" == "1" ]]; then
+  [[ "$SCENARIO" == "t03" ]] || fail "E2E_R06_ONLY 目前只支持 t03"
+  [[ "${E2E_CAPTURE_SQL:-0}" == "1" ]] || fail "E2E_R06_ONLY 需要 E2E_CAPTURE_SQL=1"
+  log "跳过 t03 主断言，仅执行 R3-R06 补充真机断言（治理/预览一致性/checkpoint/停止超时/失败收敛）"
+  PYTHONUTF8=1 PYTHONIOENCODING=utf-8 "$PY" \
+    "$R06_VERIFY_PY" "${VERIFY_ARGS[@]}" \
+    --wait-seconds="${E2E_R06_WAIT_SECONDS:-900}"
+  log "R3-R06 补充真机断言全部通过（本次未运行 t03 主断言）"
 else
-  log "R3-T03/T04 真机断言全部通过"
+  log "执行 Flink SQL 真机断言"
+  PYTHONUTF8=1 PYTHONIOENCODING=utf-8 "$PY" "$VERIFY_PY" "${VERIFY_ARGS[@]}"
+
+  if [[ "${E2E_R06_EXTRA:-0}" == "1" ]]; then
+    [[ "$SCENARIO" == "t03" ]] || fail "E2E_R06_EXTRA 目前只支持 t03"
+    [[ "${E2E_CAPTURE_SQL:-0}" == "1" ]] || fail "E2E_R06_EXTRA 需要 E2E_CAPTURE_SQL=1"
+    log "执行 R3-R06 补充真机断言（治理/预览一致性/checkpoint/停止超时/失败收敛）"
+    PYTHONUTF8=1 PYTHONIOENCODING=utf-8 "$PY" \
+      "$R06_VERIFY_PY" "${VERIFY_ARGS[@]}" \
+      --wait-seconds="${E2E_R06_WAIT_SECONDS:-900}"
+  fi
+
+  if [[ "$SCENARIO" == "t06" ]]; then
+    log "R3-T06 真机断言全部通过"
+  elif [[ "$SCENARIO" == "t05" ]]; then
+    log "R3-T05 真机断言全部通过"
+  else
+    log "R3-T03/T04 真机断言全部通过"
+  fi
+  if [[ "${E2E_R06_EXTRA:-0}" == "1" ]]; then
+    log "R3-R06 补充真机断言全部通过"
+  fi
 fi

@@ -1963,6 +1963,10 @@ curl -sI http://<host>/assets/不存在的文件.js | head -1        # 期望：
 bash tests/e2e-flink-sql/run.sh                  # 默认 t03：直通列 + TM 丢失恢复（R3-T03/T04）
 E2E_SCENARIO=t05 bash tests/e2e-flink-sql/run.sh # 表达式/WHERE/BIGINT（R3-T05）
 E2E_SCENARIO=t06 bash tests/e2e-flink-sql/run.sh # 复合主键 + 目标表独占/无自动 DDL/结构漂移（R3-T06）
+E2E_CAPTURE_SQL=1 E2E_R06_EXTRA=1 E2E_R06_WAIT_SECONDS=900 \
+  bash tests/e2e-flink-sql/run.sh                # T03 + R3-R06 补充（约 20 分钟）
+E2E_CAPTURE_SQL=1 E2E_R06_ONLY=1 E2E_R06_WAIT_SECONDS=900 \
+  bash tests/e2e-flink-sql/run.sh                # 仅 R3-R06 补充（t03 平台/源表，跳过主断言；约 15 分钟）
 ```
 
 脚本启动隔离平台容器（新 jar、独立 SQLite 卷、随机管理员与主密钥、显式开启 Flink SQL 与专属集群），
@@ -1970,6 +1974,12 @@ E2E_SCENARIO=t06 bash tests/e2e-flink-sql/run.sh # 复合主键 + 目标表独�
 真机证据、原始输出哈希与边界见 [docs/evidence/README.md](evidence/README.md)。本次 T03–T06 证据使用
 MySQL 8.0.46、Doris 3.1.4-rc02、Flink 1.20.1、Flink CDC 3.7.0-1.20；T06 额外验证 TM 丢失 + 复合键追平、
 目标表独占、无自动 DDL 与结构漂移拒绝。
+
+`E2E_R06_EXTRA=1` 复用 t03 平台追加 `verify-r06.py`，`E2E_R06_ONLY=1` 使用同一 t03 平台/源表但跳过主断言；
+补充脚本归一化运行期作业名/标签前缀后与版本脱敏预览逐字比对、CDC/Flink SQL
+双向保存冲突、活跃旧版本 v1 目标冲突、checkpoint 保留 3 个、停止超时与失败收敛；`E2E_CAPTURE_SQL=1`
+仅在隔离平台临时挂载 SQL Client 包装器捕获提交 SQL，退出时删除。停止超时为停止请求受理后暂停专属 JM、
+等待运行自身 10 分钟超时的受控场景，不是生产操作建议。
 
 ### 6.18.4 常见拒绝与治理
 

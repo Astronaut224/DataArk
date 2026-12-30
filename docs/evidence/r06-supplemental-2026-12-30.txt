@@ -1,0 +1,75 @@
+
+[1;36m[e2e-flink-sql] 检查 loop MySQL 应用账号[0m
+
+[1;36m[e2e-flink-sql] 准备 MySQL 源库与快照数据（t03：orders / customers）[0m
+
+[1;36m[e2e-flink-sql] 准备 Doris 人工预建 UNIQUE KEY 目标表[0m
+
+[1;36m[e2e-flink-sql] 启动隔离平台（新 jar；Flink SQL=true；专属集群=true；独立卷/管理员/主密钥）[0m
+
+[1;36m[e2e-flink-sql] 平台就绪（7s）[0m
+
+[1;36m[e2e-flink-sql] 跳过 t03 主断言，仅执行 R3-R06 补充真机断言（治理/预览一致性/checkpoint/停止超时/失败收敛）[0m
+== R3-R06 补充真机：治理 / 预览提交一致性 / checkpoint / 停止超时 / 失败收敛 ==
+   SQL: SELECT c.name AS customer_name, o.id AS order_id, o.customer_id, o.amount, o.status FROM t03_orders o INNER JOIN t03_customers c ON o.customer_id = c.id
+  PASS 登录隔离平台
+  PASS 建补充 MySQL 数据源
+  PASS 建补充 Doris 数据源
+  INFO 准备补充目标表（r06_sink / r06_alt / r06_cdc / r06_fail）
+  PASS 创建主 Flink SQL 任务（r06_sink）
+  PASS 主运行：启动运行（201）
+  PASS 主运行：运行进入 RUNNING
+  PASS 主运行：专属集群 RUNNING
+  INFO 比对版本预览与真实提交 SQL（仅脱敏后逐字比较，不打印原文）
+  PASS 版本 1 预览可读且不含真实口令
+  PASS 执行计划不含无效的保留数 SET
+  PASS 版本预览使用占位作业名（R3-R02 设计）
+  PASS 捕获到真实提交 SQL
+  PASS 捕获到主任务真实提交 SQL
+  PASS 版本预览使用版本快照 server-id
+  PASS 版本预览使用版本快照 sink.label-prefix
+  PASS 真实提交使用运行期作业名
+  PASS 真实提交使用版本快照 server-id
+  PASS 真实提交使用运行期 sink.label-prefix（版本前缀 + -r + runId 后 8 位）
+  PASS 版本预览与真实提交计划语义一致（仅运行期作业名/标签前缀不同，脱敏后逐字相同）
+  INFO 脱敏执行计划 sha256=103c19065903e709590bacc566398546af846988aa1f7ba31b6918ed3e5cff16 bytes=1833
+  INFO 归一化执行计划 sha256=878fcdecbd03d354db4eb0a68ac6ea2560333549a4f0628a660195083cc07564 bytes=1793
+  SQL -- 专属集群配置：execution.checkpointing.num-retained = 3
+  SQL SET 'pipeline.name' = 'dataark-flink-sql-preview';
+  SQL SET 'parallelism.default' = '1';
+  SQL SET 'execution.checkpointing.interval' = '10s';
+  SQL SET 'execution.checkpointing.mode' = 'EXACTLY_ONCE';
+  SQL 
+  INFO 跨通道目标独占（CDC 保存 vs Flink SQL 声明；Flink SQL 保存 vs CDC 当前版本）
+  PASS CDC 保存被 Flink SQL 声明拒绝（409 FLINK_SQL_TARGET_CONFLICT）
+  PASS 创建 CDC 当前版本占用 r06_cdc（201）
+  PASS Flink SQL 保存被 CDC 当前版本拒绝（409 FLINK_SQL_TARGET_CONFLICT）
+  INFO 活跃旧版本目标冲突（主任务 v1 运行中，当前版本更新到 r06_alt）
+  PASS 活跃运行期间更新任务到新目标（v2）
+  PASS 更新后 v1 运行仍为 RUNNING
+  PASS 活跃旧版本占用：新任务保存被拒绝（409，指出活跃运行 v1）
+  INFO checkpoint 保留数（专属集群 conf + 实际保留目录）
+  PASS 专属集群配置写入 execution.checkpointing.num-retained = 3
+  PASS 作业已完成至少 6 次 checkpoint
+  PASS checkpoint 保留数生效（仅保留 3 个）
+  INFO checkpoint retained ids=[3, 4, 5]
+  INFO 停止超时：停止请求受理后暂停 JM，等待 10 分钟超时收敛
+  PASS 取得停止超时测试所需 JM PID
+  PASS 停止请求后运行保持 STOPPING（JM 已暂停，取消未完成）
+  INFO 已暂停 JM；等待运行自身 stopRequestedAt 起算的 10 分钟停止超时（约 600s）
+  PASS 停止超时后运行收敛为 FAILED 并标明停止超时
+  PASS 停止超时后专属集群已回收（DESTROYED）
+  PASS 停止超时后：无残留 Flink JM/TM/SQL Client 进程
+  INFO 失败收敛：作业 RUNNING 后删除目标表并写入新数据，等待 Flink 失败与集群回收
+  PASS 创建失败收敛任务（r06_fail）
+  PASS 失败收敛运行：启动运行（201）
+  PASS 失败收敛运行：运行进入 RUNNING
+  PASS 失败收敛运行：专属集群 RUNNING
+  PASS 无页面查看时失败收敛为 FAILED
+  PASS 失败收敛后专属集群已回收（DESTROYED）
+  PASS 失败收敛后：无残留 Flink JM/TM/SQL Client 进程
+ALL PASSED
+
+[1;36m[e2e-flink-sql] R3-R06 补充真机断言全部通过（本次未运行 t03 主断言）[0m
+
+[1;36m[e2e-flink-sql] 清理[0m

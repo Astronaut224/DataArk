@@ -4432,3 +4432,89 @@ JobManager 丢失恢复、保存点/停止保存点（首期不做）、生产�
 Flink SQL 运行（本轮仅配置渲染验证）；T06 为单并行度、单 TM、合成数据，TM 进程丢失恢复不等于 JM 丢失
 恢复。本轮未重复运行 `tests/e2e`、`tests/e2e-cdc`、`tests/etl-p3-*` 等全部旧真机套件，旧套件以全量后端
 集成测试与既存证据为回归口径；不得把本票证据写成这些场景已通过。
+
+---
+
+## 2026-12-30（路线 3 运行可信闭环：R3-R01–R3-R06）
+
+完成父规格 [#18](https://github.com/Astronaut224/DataArk/issues/18) 的 R3-R01–R3-R06（子票 #19–#24）；
+R3-R01–R3-R05 的代码、测试与文档已提交，R3-R06 完成真机回归、补充场景、证据与文档收口。生产开关仍默认
+`dataark.flink-sql.enabled=false`、`dataark.engine.dedicated.enabled=false`；未执行生产发布。
+
+### R3-R01 运行生命周期自主收敛（#19）
+
+- 运行列表/详情改为只读，不再靠 GET 触发刷新；后台巡检推进 `SUBMITTING/RUNNING/RESTARTING/STOPPING` 到终态，
+  终态释放专属集群与目标声明；平台重启后继续接管活跃/遗留停止中记录。
+- 停止超时从运行自身 `stop_requested_at` 起算（V041），不再从审计表推断；超时收敛 `FAILED`、写停止超时消息、
+  释放集群并记审计 `FLINK_SQL_RUN_FAILED reason=stop-timeout`。
+- 自动化：`RunStatusConvergenceTest` 13、`FlinkSqlRunStatusSchedulerTest` 3、`FlinkSqlRunApiTest` 停止超时用例；
+  R3-R01/R3-R02 干净提交树后端 **879** 项、前端 **38 文件 / 351 项**、UI 门禁通过。
+
+### R3-R02 统一执行计划（#20）
+
+- `FlinkSqlExecutionPlan` 成为预览/L4/提交的唯一构造入口；预览与提交共享 DDL/INSERT/SET 语义，只替换凭据、
+  真实运行期标识和目标表绑定；L4 用占位目标表离线编译，仍保留 `sink.enable-delete=true`。
+- checkpoint 保留数归属专属集群 `flink-conf` 的 `execution.checkpointing.num-retained`；Flink 1.20.1 实测
+  SQL `SET` 与 SQL Client `flink-conf` 均不生效，JM/TM 配置生效（保留 3 个）。
+- 自动化：`FlinkSqlExecutionPlanTest` 3、`FlinkSqlDraftCompilerTest` 12、`FlinkSqlRendererExecutableTest` 2、
+  `FlinkSqlValidateApiTest` 7、`FlinkSqlRunApiTest` 18、`SqlClientFlinkSqlJobRunnerTest` 3、
+  `ProcessClusterProvisionerTest` 8；真实 L4 3/3。证据见
+  [R3-R01/R3-R02 验证](evidence/R3-R01-R02-lifecycle-and-execution-plan-2026-12-30.md)。
+
+### R3-R03 目标独占纳入活跃旧版本与数据源身份（#21）
+
+- 目标身份改为“目标数据源 + 规范化 `库.表`”，不同数据源上的同名表不冲突。
+- 检查范围纳入其它任务当前版本与任一活跃运行绑定的旧版本；同一任务更新时排除自身，任务换目标后旧目标仍由
+  活跃旧版本持有。自动化用例纳入 `FlinkSqlTaskApiTest` / `FlinkSqlRunApiTest`。
+
+### R3-R04 持久化目标写入声明与并发唯一（#22）
+
+- V042 新增 `flink_sql_target_claim`，主键 `(sink_datasource_id, target_table)`；`task_id` / `task_version`
+  记录 owner，`task_id IS NULL` 为历史多写入者冲突占位。
+- `FlinkSqlTargetClaimService` 负责确认、任务级重算、全量重算与释放；启动时保守回填，巡检每轮重算并重试释放；
+  SQLite 唯一约束异常统一映射为 `FLINK_SQL_TARGET_CONFLICT`。
+- 自动化：`FlinkSqlTaskApiTest` 16、`FlinkSqlRunApiTest` 20、`FlinkSqlRunStatusSchedulerTest` 3、
+  `FlinkSqlTargetClaimServiceTest` 1、`SchemaMigratorTest` 8；当轮后端全量 **892** 项。
+
+### R3-R05 CDC/ETL 跨通道目标独占接入（#23）
+
+- CDC/ETL 保存/启动读取 Flink SQL 声明并拒绝目标冲突；Flink SQL 保存/启动反向检查 CDC/ETL 当前版本与
+  活跃旧版本。共享写确认、部分列确认与严格模式均不能绕过 Flink SQL 独占声明；CDC/ETL 之间共享写政策不变，
+  不为 CDC/ETL 创建声明。
+- 保存目标冲突写 `TASK_SAVE_REJECT` / `FLINK_SQL_TASK_REJECT`，启动拒绝写 `TASK_RUN_REJECT` /
+  `FLINK_SQL_RUN_REJECT`；明细只含任务/版本/目标等治理信息，不含 SQL 原文/凭据。
+- 自动化：`FlinkSqlTaskApiTest` 21、`FlinkSqlRunApiTest` 21、`CrossChannelStrictModeApiTest` 1；
+  当轮主工作区（含既有功能开关改动）后端全量 **899** 项；R3-R06 干净提交树最终全量 **894** 项；OpenAPI 契约 2 项。
+  代码提交 `70f7d18`，文档提交 `4558fc8`。
+
+### R3-R06 真机回归、补充场景与验收证据（#24）
+
+- 在干净 worktree（基线 `4558fc8`）构建平台 jar（42,158,587 字节，SHA-256
+  `1C411D16AF8D0D239E7E351A21FA39B03C8D4FB9CC6DE0F56BAED9A6C778CEAC`），隔离真机环境重跑（三次独立运行）：
+  T03/T04 **116 PASS / 0 FAIL**、T05 **114 PASS / 0 FAIL**、T06 **127 PASS / 0 FAIL**。
+- 补充为单独一次 `E2E_R06_ONLY=1` 运行（复用 t03 平台/源表，跳过主断言），覆盖：版本预览与真实提交 SQL 语义一致（仅占位作业名与运行期标签前缀不同；真实作业名/server-id/
+  运行期标签前缀 = 版本标签前缀 + `-r<runId 后 8 位>`）；
+  CDC 与 Flink SQL 双向保存冲突；活跃旧版本 v1 目标冲突；专属集群 checkpoint 保留 3 个（实际 `chk-3/4/5`）；
+  停止请求受理后暂停 JM、真实 10 分钟停止超时收敛 `FAILED` 并回收集群；
+  删除目标表并写入新数据触发作业失败、平台收敛 `FAILED` 并回收集群。所有断言仅通过 API/容器命令轮询，无页面查看。
+- 测试口径修正：R3-R01 后读接口只读，E2E 隔离平台显式注入
+  `DATAARK_ENGINE_STATUS_INTERVAL_SECONDS=2` 以覆盖 10s 重启窗口；首次 T03 的 `RESTARTING` 断言失败为测试
+  平台默认 30s 巡检错过短窗口，未回退产品只读语义。
+- 补充断言修正（非产品缺陷）：预览/提交比较归一化 `pipeline.name` 与 `sink.label-prefix`，并单独校验真实
+  作业名/server-id/运行期标签前缀；checkpoint 只在 `<state_dir>/clusters` 下定位。补充运行先后因占位作业名、
+  运行期标签前缀与 checkpoint 同名目录问题失败，均为测试口径/路径问题，修正后重跑通过。
+- 证据：[R3-R06 真机验收](evidence/R3-R06-real-acceptance-2026-12-30.md)、
+  [T03/T04](evidence/t03-flink-sql-e2e-2026-12-30.txt)、
+  [T05](evidence/t05-flink-sql-expressions-2026-12-30.txt)、
+  [T06](evidence/t06-flink-sql-acceptance-2026-12-30.txt)、
+  [R3-R06 补充](evidence/r06-supplemental-2026-12-30.txt)。
+- 最终门禁（干净提交树）：后端 `mvn -o -B -f backend/pom.xml -pl dataark-server -am test` 通过：
+  dataark-server **894** 项、dataark-engine **211** 项（3 skipped）、dataark-migrator **35** 项，均 0 失败/错误，
+  含 `OpenApiContractTest` 2 项，`BUILD SUCCESS`；前端 `pnpm typecheck`、`pnpm test`（**38 文件 / 351 项**）、
+  `pnpm build` 通过；主工作区（含既有功能开关/主题改动）前端 **40 文件 / 365 项**、typecheck/build 通过；
+  UI 门禁通过；Spring 构造器门禁扫描 **128 个组件 / 395 个源文件**通过；完整 ApplicationContext 启动包含在后端
+  全量测试中。生产开关仍默认 `false`，未发布。
+- 边界：真机跨通道覆盖保存时 CDC 当前版本与 Flink SQL 声明的双向冲突；CDC 活跃旧版本与严格模式组合由
+  R3-R05 自动化覆盖；ETL 复用同一 `TaskService` 检查路径，真机未单独构造 ETL 活跃旧版本；停止超时/失败收敛为
+  受控场景；函数白名单、并行度 >1、长稳/吞吐/exactly-once、JobManager 丢失恢复、保存点与生产发布仍未验证。
+  详见 R3-R06 证据文件。
