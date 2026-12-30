@@ -25,6 +25,13 @@ Flink CDC 3.7.0-1.20；均为隔离平台容器 + 每运行专属 Flink 集群�
 `A3C19C4FE730A5E269F58F9CD7B2FD3E57D77E8C977573691B315FE7DD7C4DCD`）。
 测量结果与修复的遗留文案见 [T06 结论](T06-flink-sql-acceptance-2026-12-29.md)。
 
+## Flink SQL 运行可信闭环（R3-R01/R3-R02，2026-12-30）
+
+- [R3-R01/R3-R02 运行生命周期与统一执行计划验证](R3-R01-R02-lifecycle-and-execution-plan-2026-12-30.md)：
+  提交 `3a21d3b`；真实 Flink 1.20.1 验证 checkpoint 保留数必须写入 JM/TM 集群配置
+  （`execution.checkpointing.num-retained`），SQL `SET` 与 SQL Client `flink-conf` 均不生效；
+  真实 L4 在 `sink.enable-delete=true`、目标表占位时离线编译通过。完整 T03–T06 真机回归留 R3-R06。
+
 ## 批次 S（T09，历史基线）
 
 | 任务 | 结论 | 断言 | 原始输出（行数 / SHA-256） | 说明 |
