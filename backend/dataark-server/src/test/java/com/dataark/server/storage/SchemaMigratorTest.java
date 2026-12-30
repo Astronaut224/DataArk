@@ -101,10 +101,14 @@ class SchemaMigratorTest {
             assertThat(tableExists(connection, "flink_sql_task_version")).isTrue();
             // R3-T03（V039）：Flink SQL 独立运行记录（无 QUEUED，部分唯一索引保证单活跃运行）
             assertThat(tableExists(connection, "flink_sql_run")).isTrue();
+            // ADR-0066（V040）：运维中心运行时功能开关的库覆盖表
+            assertThat(tableExists(connection, "feature_switch")).isTrue();
+            // R3-R01（V041）：Flink SQL 停止超时从运行自身的停止请求时间起算
+            assertThat(columnExists(connection, "flink_sql_run", "stop_requested_at")).isTrue();
             // 新增迁移时必须同步更新这两行：数字与版本号就是"迁移集合"的指纹，
             // 忘记改会立刻在这里失败，避免"迁移没被打进包"这类静默问题。
-            assertThat(count(connection, "SELECT COUNT(1) FROM sync_schema_history")).isEqualTo(39);
-            assertThat(queryVersion(connection)).isEqualTo("039");
+            assertThat(count(connection, "SELECT COUNT(1) FROM sync_schema_history")).isEqualTo(41);
+            assertThat(queryVersion(connection)).isEqualTo("041");
         }
     }
 

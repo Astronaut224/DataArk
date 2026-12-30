@@ -3528,10 +3528,11 @@ paths:
         与 server-id 唯一性检查，并复核专属集群开关与数量/内存容量（不足返回 409
         FLINK_SQL_DEDICATED_CAPACITY，不创建运行或集群）。申请每运行专属 Flink 集群
         （并行度固定 1，不占共享集群、不排队），
-        提交时解密数据源密码，生成完整 Flink SQL（两条 mysql-cdc DDL + Doris UNIQUE KEY sink
-        （sink.enable-delete=true）+ INSERT），写入仅属主可读写的 0600 临时文件并交给
-        锁定版本 Flink SQL Client；临时文件在提交后删除。作业开启 checkpoint（间隔/保留数沿用平台，
-        目录沿用专属集群 conf 与重启策略）。
+        提交时解密数据源密码，构造完整执行计划（两条 mysql-cdc DDL + Doris UNIQUE KEY sink
+        （sink.enable-delete=true）+ INSERT + 运行时 SET），写入仅属主可读写的 0600 临时文件并交给
+        锁定版本 Flink SQL Client；临时文件在提交后删除。作业名/并行度/checkpoint 间隔与模式由计划生成；
+        checkpoint 保留数写入专属集群 flink-conf 的 execution.checkpointing.num-retained
+        （Flink 1.20.1 实测 SQL SET 不生效），目录沿用专属集群 conf 与重启策略。
 
         提交失败时运行记录保留 FAILED、消息脱敏，专属集群与临时文件均清理；不会伪造 RUNNING。
         运行不提供补流、核对、编排、保存点或恢复接口。启动受理/提交成功审计 FLINK_SQL_RUN_START，
@@ -3567,7 +3568,7 @@ paths:
     get:
       tags: [flink-sql]
       operationId: listFlinkSqlRuns
-      summary: Flink SQL 运行列表（刷新活跃运行的真实 Flink 状态）
+      summary: Flink SQL 运行列表（只读；状态由后台巡检推进）
       parameters:
         - name: id
           in: path
@@ -3575,7 +3576,7 @@ paths:
           schema: { type: string }
       responses:
         '200':
-          description: 按创建时间倒序的运行列表；活跃运行按专属集群同一 RPC/REST 端点刷新
+          description: 按创建时间倒序的运行列表；状态由后台巡检推进，读取不触发刷新
           content:
             application/json:
               schema:
@@ -3601,7 +3602,7 @@ paths:
     get:
       tags: [flink-sql]
       operationId: getFlinkSqlRun
-      summary: Flink SQL 运行详情（刷新活跃运行状态）
+      summary: Flink SQL 运行详情（只读；状态由后台巡检推进）
       responses:
         '200':
           description: |
@@ -3630,7 +3631,7 @@ paths:
     post:
       tags: [flink-sql]
       operationId: stopFlinkSqlRun
-      summary: 停止 Flink SQL 运行（取消，不生成保存点；回收专属集群）
+      summary: 停止 Flink SQL 运行（取消，不生成保存点；进入 STOPPING，终态后回收专属集群）
       description: |
         通过该运行专属集群的同一端点发送 Flink cancel（不提供 savepoint/优雅停止）。
         取消成功后状态收敛为 CANCELED/STOPPED 并释放专属集群；终态重复调用幂等返回当前记录。
@@ -6880,7 +6881,7 @@ components:
         previewSql:
           type: string
           nullable: true
-          description: 仅静态校验通过时返回；口令为固定掩码
+          description: 仅静态校验通过时返回；完整脱敏执行计划（运行时 SET + DDL/INSERT + 集群保留数说明），口令为固定掩码；校验/启动前按当前引擎设置生成
         l4:
           $ref: '#/components/schemas/FlinkSqlL4'
 
@@ -7016,7 +7017,7 @@ components:
 
     FlinkSqlTaskSpec:
       type: object
-      description: 版本快照（不含凭据；SQL 预览中的口令固定为掩码）
+      description: 版本快照（不含凭据；previewSql 为保存时预览快照，口令固定为掩码）
       properties:
         rulesVersion: { type: integer, example: 1 }
         sourceDatasourceId: { type: string }
@@ -7031,7 +7032,7 @@ components:
         labelPrefix: { type: string, description: Doris sink label 前缀（不含凭据） }
         sqlText: { type: string, description: 用户 SQL 原文 }
         queryModel: { $ref: '#/components/schemas/FlinkSqlQuery' }
-        previewSql: { type: string, description: 脱敏 SQL 预览（口令固定 ******） }
+        previewSql: { type: string, description: 保存时预览快照（含运行时 SET；口令固定 ******）；不是当前引擎设置的实时执行计划 }
         leftFingerprint: { type: string, description: 左表结构指纹（SHA-256） }
         rightFingerprint: { type: string, description: 右表结构指纹（SHA-256） }
         targetFingerprint: { type: string, description: 目标表结构指纹（SHA-256） }

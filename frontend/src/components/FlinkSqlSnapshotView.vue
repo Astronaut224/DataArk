@@ -7,7 +7,8 @@ import { formatFlinkSqlExpression } from '@/utils/flinkSqlExpression'
  * Flink SQL 不可变快照的只读视图。
  *
  * 当前任务详情与历史版本详情共用同一渲染，避免两处展示字段/脱敏口径漂移；
- * 只展示快照本身，不发起请求、不允许编辑。
+ * 只展示快照本身，不发起请求、不允许编辑。previewSql 是保存时快照，不是当前引擎设置
+ * 下的实时执行计划；启动前会按当前设置重新校验。
  */
 const props = defineProps<{
   spec: FlinkSqlTaskSpec
@@ -95,7 +96,13 @@ function targetTable(): string {
     </div>
 
     <div class="snapshot-block">
-      <h4>脱敏 SQL 预览（口令固定 ******）</h4>
+      <h4>
+        保存时预览（历史快照，口令固定 ******）
+        <el-tag type="info" size="small" effect="plain">保存时</el-tag>
+      </h4>
+      <p class="snapshot-line" data-test="flink-sql-snapshot-preview-note">
+        这是版本保存时生成的计划快照，不代表当前引擎设置；校验与启动前会按当前设置重新生成计划。
+      </p>
       <pre class="snapshot-pre da-mono" data-test="flink-sql-snapshot-preview">{{ spec.previewSql }}</pre>
     </div>
 

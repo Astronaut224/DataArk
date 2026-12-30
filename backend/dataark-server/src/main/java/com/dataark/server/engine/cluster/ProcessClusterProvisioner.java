@@ -356,7 +356,7 @@ public class ProcessClusterProvisioner implements ClusterProvisioner {
 
     /** 生成该实例的 flink-conf.yaml（内容与共享集群保持同构，便于排障时对照）。 */
     String confYaml(ClusterSpec spec) {
-        return """
+        String base = """
                 # 由 DataArk 为专属集群生成（cluster=%s task=%s v%d run=%s）
                 jobmanager.rpc.address: 127.0.0.1
                 jobmanager.rpc.port: %d
@@ -383,5 +383,10 @@ public class ProcessClusterProvisioner implements ClusterProvisioner {
                 spec.checkpointDir(), spec.savepointDir() == null || spec.savepointDir().isBlank()
                         ? "file://" + spec.baseDir().resolve("savepoints").toAbsolutePath()
                         : spec.savepointDir());
+        if (spec.checkpointsRetained() <= 0) {
+            return base;
+        }
+        return base + "execution.checkpointing.num-retained: "
+                + spec.checkpointsRetained() + "\n";
     }
 }

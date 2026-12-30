@@ -15,7 +15,8 @@ public class FlinkSqlRunRepository {
     private static final String SELECT = """
             SELECT id, task_id, task_version, job_id, job_name, status, trigger_type, parallelism,
                    message, flink_state, cluster_id, cluster_rest_url, cluster_rpc_address,
-                   cluster_rest_port, created_by, created_at, started_at, ended_at, updated_at
+                   cluster_rest_port, created_by, created_at, started_at, ended_at,
+                   stop_requested_at, updated_at
               FROM flink_sql_run
             """;
 
@@ -32,14 +33,15 @@ public class FlinkSqlRunRepository {
                                             trigger_type, parallelism, message, flink_state,
                                             cluster_id, cluster_rest_url, cluster_rpc_address,
                                             cluster_rest_port, created_by, created_at, started_at,
-                                            ended_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                            ended_at, stop_requested_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 run.id(), run.taskId(), run.taskVersion(), run.jobId(), run.jobName(),
                 run.status().name(), run.trigger(), run.parallelism(), run.message(),
                 run.flinkState(), run.clusterId(), run.clusterRestUrl(), run.clusterRpcAddress(),
                 run.clusterRestPort(), run.createdBy(), run.createdAt().toString(),
                 nullableInstant(run.startedAt()), nullableInstant(run.endedAt()),
+                nullableInstant(run.stopRequestedAt()),
                 run.updatedAt().toString());
     }
 
@@ -49,13 +51,14 @@ public class FlinkSqlRunRepository {
                 UPDATE flink_sql_run
                    SET job_id = ?, status = ?, message = ?, flink_state = ?, cluster_id = ?,
                        cluster_rest_url = ?, cluster_rpc_address = ?, cluster_rest_port = ?,
-                       started_at = ?, ended_at = ?, updated_at = ?
+                       started_at = ?, ended_at = ?, stop_requested_at = ?, updated_at = ?
                  WHERE id = ?
                 """,
                 run.jobId(), run.status().name(), run.message(), run.flinkState(),
                 run.clusterId(), run.clusterRestUrl(), run.clusterRpcAddress(),
                 run.clusterRestPort(), nullableInstant(run.startedAt()),
-                nullableInstant(run.endedAt()), run.updatedAt().toString(), run.id());
+                nullableInstant(run.endedAt()), nullableInstant(run.stopRequestedAt()),
+                run.updatedAt().toString(), run.id());
     }
 
     public Optional<FlinkSqlRunRecord> findById(String id) {
@@ -102,6 +105,7 @@ public class FlinkSqlRunRepository {
                 Instant.parse(rs.getString("created_at")),
                 instantOrNull(rs.getString("started_at")),
                 instantOrNull(rs.getString("ended_at")),
+                instantOrNull(rs.getString("stop_requested_at")),
                 Instant.parse(rs.getString("updated_at")));
     }
 

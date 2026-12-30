@@ -149,7 +149,7 @@ watch(
       </el-table>
 
       <div v-if="selected" class="version-detail" data-test="flink-sql-version-detail">
-        <h4>版本 v{{ selected.version }} 快照</h4>
+        <h4>版本 v{{ selected.version }} 快照（保存时）</h4>
         <FlinkSqlSnapshotView
           :spec="selected.spec"
           :task-name="task?.name"

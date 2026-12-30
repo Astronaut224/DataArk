@@ -37,8 +37,10 @@ class FlinkSqlRendererExecutableTest {
                 .contains("'sink.enable-delete' = 'true'");
         assertThat(statements.get(3)).startsWith("INSERT INTO");
 
-        FlinkSqlRendered preview = FlinkSqlRenderer.render(query(), input(), true);
+        FlinkSqlRendered preview = FlinkSqlRenderer.render(query(), input(),
+                FlinkSqlRenderer.SinkBinding.ACTUAL);
         assertThat(preview.previewSql()).contains("'password' = '******'")
+                .contains("'sink.enable-delete' = 'true'")
                 .doesNotContain(sourcePassword).doesNotContain(sinkPassword);
         assertThat(preview.previewSql()).doesNotContain("sink-pa");
     }

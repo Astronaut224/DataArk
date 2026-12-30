@@ -9,11 +9,13 @@ import com.dataark.engine.flinksql.FlinkSqlDraftInput;
 import com.dataark.engine.flinksql.FlinkSqlOfflineCompiler;
 import com.dataark.engine.flinksql.FlinkSqlProblem;
 import com.dataark.engine.flinksql.FlinkSqlProblemCodes;
+import com.dataark.engine.flinksql.FlinkSqlRuntimeSettings;
 import com.dataark.engine.flinksql.FlinkSqlSourceTable;
 import com.dataark.engine.flinksql.FlinkSqlStatus;
 import com.dataark.engine.flinksql.FlinkSqlTargetTable;
 import com.dataark.engine.flinksql.FlinkSqlValidationResult;
 import com.dataark.server.common.audit.AuditLogRepository;
+import com.dataark.server.config.EngineProperties;
 import com.dataark.server.datasource.DataSourceRecord;
 import com.dataark.server.datasource.DataSourceRepository;
 import com.dataark.server.datasource.DataSourceType;
@@ -57,15 +59,18 @@ public class FlinkSqlValidateService {
     private final DataSourceRepository dataSourceRepository;
     private final FlinkSqlOfflineCompiler offlineCompiler;
     private final AuditLogRepository auditLogRepository;
+    private final EngineProperties engine;
 
     public FlinkSqlValidateService(MetadataService metadataService,
                                    DataSourceRepository dataSourceRepository,
                                    FlinkSqlOfflineCompiler offlineCompiler,
-                                   AuditLogRepository auditLogRepository) {
+                                   AuditLogRepository auditLogRepository,
+                                   EngineProperties engine) {
         this.metadataService = metadataService;
         this.dataSourceRepository = dataSourceRepository;
         this.offlineCompiler = offlineCompiler;
         this.auditLogRepository = auditLogRepository;
+        this.engine = engine;
     }
 
     public FlinkSqlCapabilities capabilities() {
@@ -90,6 +95,8 @@ public class FlinkSqlValidateService {
     public Evaluation evaluate(FlinkSqlValidateRequest request, String leftServerId,
                                String rightServerId, String labelPrefix) {
         FlinkSqlCapabilities capabilities = capabilities();
+        FlinkSqlRuntimeSettings runtimeSettings = FlinkSqlRuntimeSettings.preview(
+                engine.checkpointIntervalOrNull(), engine.checkpointsRetained());
         List<FlinkSqlProblem> problems = new ArrayList<>();
         FlinkSqlValidationResult result;
         boolean metadataComplete = false;
@@ -147,7 +154,8 @@ public class FlinkSqlValidateService {
                                 sink.get().httpPort(), sink.get().database(),
                                 sink.get().username()),
                         leftServerId, rightServerId, labelPrefix);
-                result = new FlinkSqlDraftCompiler(offlineCompiler, capabilities).validate(draftInput);
+                result = new FlinkSqlDraftCompiler(offlineCompiler, capabilities)
+                        .validate(draftInput, runtimeSettings);
             }
         }
 

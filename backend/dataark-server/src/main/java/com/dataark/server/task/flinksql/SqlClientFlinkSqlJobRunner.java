@@ -129,7 +129,7 @@ public class SqlClientFlinkSqlJobRunner implements FlinkSqlJobRunner {
             Path logDir = Files.createDirectories(workDir.resolve("log"));
             Path pidDir = Files.createDirectories(workDir.resolve("pid"));
             Files.writeString(confDir.resolve("flink-conf.yaml"),
-                    clientConf(jobName, endpoint), StandardCharsets.UTF_8);
+                    clientConf(endpoint), StandardCharsets.UTF_8);
 
             Map<String, String> env = new HashMap<>();
             env.put("FLINK_HOME", properties.flinkHome());
@@ -189,7 +189,7 @@ public class SqlClientFlinkSqlJobRunner implements FlinkSqlJobRunner {
         return matcher.find() ? matcher.group(1) : null;
     }
 
-    String clientConf(String jobName, ClusterEndpoint endpoint) {
+    String clientConf(ClusterEndpoint endpoint) {
         String restHost = host(endpoint.restUrl());
         String rpcHost = host(endpoint.rpcAddress());
         int rpcPort = port(endpoint.rpcAddress());
@@ -200,9 +200,7 @@ public class SqlClientFlinkSqlJobRunner implements FlinkSqlJobRunner {
                 rest.port: %d
                 jobmanager.rpc.address: %s
                 jobmanager.rpc.port: %d
-                parallelism.default: 1
-                pipeline.name: %s
-                """.formatted(restHost, endpoint.restPort(), rpcHost, rpcPort, jobName);
+                """.formatted(restHost, endpoint.restPort(), rpcHost, rpcPort);
     }
 
     private String findJobIdByName(String jobName, ClusterEndpoint endpoint) {

@@ -69,6 +69,17 @@ public class DedicatedClusterService {
      * @throws ApiException 未开启、容量不足或创建失败（都给出可操作的数字与下一步）
      */
     public ClusterEndpoint acquire(String taskId, int taskVersion, String runId, int parallelism) {
+        return acquire(taskId, taskVersion, runId, parallelism, 0);
+    }
+
+    /**
+     * 获取集群，并把本运行的 checkpoint 保留数写入新集群配置。
+     *
+     * <p>保留数在 Flink 1.20.1 是集群级配置，SQL {@code SET} 不会改变它；专属集群按运行
+     * 创建，因此在这里写入 {@code flink-conf.yaml}。0 表示沿用 Flink 默认。
+     */
+    public ClusterEndpoint acquire(String taskId, int taskVersion, String runId, int parallelism,
+                                   int checkpointsRetained) {
         if (!properties.enabled()) {
             throw ApiException.badRequest("专属执行模式未开启：请先在配置里打开 dataark.engine.dedicated.enabled，"
                     + "或把任务改回共享模式（不做任何架构变更）");
@@ -107,7 +118,7 @@ public class DedicatedClusterService {
                 parallelism, null, now, now);
         repository.insert(instance);
 
-        ClusterSpec spec = specOf(instance);
+        ClusterSpec spec = specOf(instance, checkpointsRetained);
         try {
             ClusterProvisioner.StartedCluster started = provisioner.start(spec);
             ClusterInstance running = new ClusterInstance(clusterId, taskId, taskVersion, runId,
@@ -262,7 +273,8 @@ public class DedicatedClusterService {
                     continue;
                 }
                 try {
-                    long tmPid = provisioner.restartTaskManager(specOf(current));
+                    // 重启 TM 复用已有 conf，不重新生成；保留数保持创建时的值。
+                    long tmPid = provisioner.restartTaskManager(specOf(current, 0));
                     repository.update(current.withTaskManager(tmPid,
                             "TaskManager 进程丢失（pid=" + current.tmPid()
                                     + "），已自动重启（pid=" + tmPid + "）",
@@ -285,7 +297,7 @@ public class DedicatedClusterService {
         }
     }
 
-    private ClusterSpec specOf(ClusterInstance instance) {
+    private ClusterSpec specOf(ClusterInstance instance, int checkpointsRetained) {
         Path baseDir = Path.of(instance.stateDir()).toAbsolutePath();
         Path checkpointDir = Path.of(properties.stateDir()).toAbsolutePath().resolve("checkpoints")
                 .resolve(instance.id());
@@ -293,7 +305,7 @@ public class DedicatedClusterService {
                 instance.runId(), instance.slots(), instance.jmMemoryMb(), instance.tmMemoryMb(),
                 properties.jmMetaspaceMb(), properties.tmMetaspaceMb(), instance.restPort(),
                 instance.rpcPort(), baseDir, checkpointDir.toUri().toString(),
-                engine.savepointDirectory());
+                engine.savepointDirectory(), checkpointsRetained);
     }
 
     static boolean processAlive(long pid) {
@@ -365,6 +377,11 @@ public class DedicatedClusterService {
 
     public List<ClusterInstance> list() {
         return repository.findAll();
+    }
+
+    /** 仍占用容量、可能需要回收的实例；供终态运行的释放重试使用。 */
+    public List<ClusterInstance> activeInstances() {
+        return repository.findConsuming();
     }
 
     public Optional<ClusterInstance> find(String clusterId) {

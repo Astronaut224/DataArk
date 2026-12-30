@@ -88,6 +88,19 @@ class ProcessClusterProvisionerTest {
     }
 
     @Test
+    @DisplayName("checkpoint 保留数写入专属集群配置；0 表示不覆盖")
+    void checkpointsRetainedIsWrittenToClusterConfig() {
+        ClusterSpec withRetention = new ClusterSpec("cl_test", "task_1", 3, "run_1", 2,
+                1024, 1024, 512, 512, 18500, 19000,
+                Path.of("./target/clusters-test/clusters/cl_test"),
+                "file:///tmp/checkpoints/cl_test", "file:///tmp/savepoints", 3);
+        assertThat(provisioner.confYaml(withRetention))
+                .contains("execution.checkpointing.num-retained: 3");
+        assertThat(provisioner.confYaml(spec("file:///tmp/savepoints")))
+                .doesNotContain("execution.checkpointing.num-retained");
+    }
+
+    @Test
     @DisplayName("没配全局保存点目录时回落到实例目录，不能留空")
     void savepointDirFallsBackToInstanceDir() {
         String yaml = provisioner.confYaml(spec(null));

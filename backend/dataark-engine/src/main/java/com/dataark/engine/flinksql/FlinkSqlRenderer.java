@@ -16,6 +16,15 @@ public final class FlinkSqlRenderer {
 
     public static final String PASSWORD_MASK = "******";
 
+    /**
+     * 目标表绑定模式。连接器语义选项不随模式切换；L4 只把目标表绑定替换为离线占位值，
+     * 避免 Doris connector 在 {@code sink.enable-delete=true} 时访问 FE。
+     */
+    public enum SinkBinding {
+        ACTUAL,
+        L4_PLACEHOLDER
+    }
+
     private static final String LEFT_TABLE = "dataark_src_left";
     private static final String RIGHT_TABLE = "dataark_src_right";
     private static final String SINK_TABLE = "dataark_sink";
@@ -24,8 +33,8 @@ public final class FlinkSqlRenderer {
     }
 
     public static FlinkSqlRendered render(FlinkSqlQuery query, FlinkSqlDraftInput input,
-                                          boolean offlineCompile) {
-        List<String> statements = statements(query, input, PASSWORD_MASK, PASSWORD_MASK, offlineCompile);
+                                          SinkBinding binding) {
+        List<String> statements = statements(query, input, PASSWORD_MASK, PASSWORD_MASK, binding);
         String preview = String.join(";\n\n", statements) + ";\n";
         return new FlinkSqlRendered(List.copyOf(statements), preview);
     }
@@ -47,12 +56,13 @@ public final class FlinkSqlRenderer {
         if (sourcePassword == null || sinkPassword == null) {
             throw new IllegalArgumentException("运行期渲染缺少数据源凭据");
         }
-        return List.copyOf(statements(query, input, sourcePassword, sinkPassword, false));
+        return List.copyOf(statements(query, input, sourcePassword, sinkPassword,
+                SinkBinding.ACTUAL));
     }
 
     private static List<String> statements(FlinkSqlQuery query, FlinkSqlDraftInput input,
                                            String sourcePassword, String sinkPassword,
-                                           boolean offlineCompile) {
+                                           SinkBinding binding) {
         if (query == null || input == null) {
             throw new IllegalArgumentException("查询模型或输入不能为空");
         }
@@ -65,7 +75,8 @@ public final class FlinkSqlRenderer {
         statements.add(sourceDdl(RIGHT_TABLE, input.right(), input.sourceDatasource(),
                 input.rightServerId(), sourcePassword));
         statements.add(sinkDdl(input.target(), input.sinkDatasource(), input.labelPrefix(),
-                sinkPassword, offlineCompile));
+                sinkPassword, binding == SinkBinding.L4_PLACEHOLDER
+                        ? "" : input.target().database() + "." + input.target().table()));
         statements.add(insert(query));
         return statements;
     }
@@ -109,7 +120,7 @@ public final class FlinkSqlRenderer {
     }
 
     private static String sinkDdl(FlinkSqlTargetTable target, FlinkSqlDatasource datasource,
-                                  String labelPrefix, String password, boolean offlineCompile) {
+                                  String labelPrefix, String password, String tableIdentifier) {
         if (target == null) {
             throw new IllegalArgumentException("缺少目标表结构");
         }
@@ -136,10 +147,10 @@ public final class FlinkSqlRenderer {
                 .append("  'connector' = 'doris',\n")
                 .append("  'fenodes' = ").append(literal(fenodes(datasource))).append(",\n")
                 .append("  'table.identifier' = ")
-                .append(literal(target.database() + "." + target.table())).append(",\n")
+                .append(literal(tableIdentifier)).append(",\n")
                 .append("  'username' = ").append(literal(datasource.username())).append(",\n")
                 .append("  'password' = ").append(literal(password)).append(",\n")
-                .append("  'sink.enable-delete' = ").append(literal(offlineCompile ? "false" : "true"))
+                .append("  'sink.enable-delete' = 'true'")
                 .append(",\n")
                 .append("  'sink.enable-2pc' = 'false',\n")
                 .append("  'sink.label-prefix' = ").append(literal(labelPrefix)).append("\n")

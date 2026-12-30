@@ -648,9 +648,9 @@ SQL 模式（批次 S）下：
 | GET | `/api/v1/flink-sql/tasks/{id}/versions/{version}` | 指定版本快照 |
 | POST | `/api/v1/flink-sql/tasks/{id}/validate` | 以已保存当前版本复验；结构漂移追加 `F180` 并返回 `FAILED` |
 | POST | `/api/v1/flink-sql/tasks/{id}/runs` | 启动一次运行（重验 → 专属集群 → SQL Client 提交）；可能返回 `FAILED` 运行记录 |
-| GET | `/api/v1/flink-sql/tasks/{id}/runs` | 运行列表（刷新活跃运行的真实状态） |
-| GET | `/api/v1/flink-sql/runs/{runId}` | 运行详情（刷新活跃运行） |
-| POST | `/api/v1/flink-sql/runs/{runId}/stop` | 停止=取消（不生成保存点，回收集群）；终态重复调用幂等 |
+| GET | `/api/v1/flink-sql/tasks/{id}/runs` | 运行列表（只读；状态由后台巡检推进） |
+| GET | `/api/v1/flink-sql/runs/{runId}` | 运行详情（只读；状态由后台巡检推进） |
+| POST | `/api/v1/flink-sql/runs/{runId}/stop` | 停止=取消（不生成保存点；进入 STOPPING，终态后由巡检回收集群）；终态重复调用幂等 |
 
 ### 5.6.1 能力清单
 
@@ -687,7 +687,7 @@ SQL 模式（批次 S）下：
 - `stages`：`static` 与 `l4` 各自 `executed/passed/detail`；
 - `problems`：`code`（稳定问题码，`F1xx`）、`field`、`message`、`suggestion`、`position`（可空）；
 - `capabilities`：与能力清单同结构；
-- `previewSql`：仅静态校验通过时返回的**脱敏**生成 SQL（口令固定 `******`）；
+- `previewSql`：仅静态校验通过时返回的**完整脱敏执行计划**（运行时 SET + DDL/INSERT + 集群保留数说明；口令固定 `******`）；校验与启动前按当前引擎设置生成，版本里的预览是保存时快照；
 - `l4`：`available` / `compiled` / `detail`。
 
 **静态校验范围（R3-T05）**：单条 SELECT、恰好两张同源 MySQL 表、`FROM` 必须为左表、`INNER JOIN` 必须为右表；
@@ -709,9 +709,9 @@ DECIMAL 运算/CASE 公共类型超过 38 位返回 `F118`；WHERE/CASE WHEN/AND
 
 **L4 离线编译**：服务端用锁定版本 Flink 1.20.1 + Flink CDC 3.7.0-1.20 连接器 classpath，在进程级复用的独立类加载器中
 注册两张 `mysql-cdc` 源表与 Doris sink 的逻辑表 DDL，再用 `explainSql(INSERT)` 生成执行计划；**不提交作业、不连接源/目标库**。
-`L4_UNAVAILABLE` 表示依赖不可用（显示“未验证”），不得保存/启动。实现上，因 Doris connector 在
-`sink.enable-delete=true` 时会于规划期访问 FE 获取 Key 模型，离线编译使用同一 DDL 但临时将该选项覆盖为 `false`；
-真实预览仍保留 `sink.enable-delete=true`、`sink.enable-2pc=false`。
+`L4_UNAVAILABLE` 表示依赖不可用（显示“未验证”），不得保存/启动。L4 与预览/提交共享同一语义计划，
+`sink.enable-delete` 恒为 `true`；Doris connector 在 delete=true 时规划阶段会访问 FE，因此 L4 仅把目标表绑定
+`table.identifier` 替换为空占位值，其余 DDL/INSERT 语义不变。预览与提交仍使用真实目标表；`sink.enable-2pc=false`。
 
 **凭据与审计**：校验只读取元数据（服务端内部只读解密），请求/响应/预览/审计不含口令；预览口令固定掩码。
 校验动作写审计 `FLINK_SQL_VALIDATE`（操作者、两张源表与目标表、结论与问题码；不记录 SQL 原文）。
@@ -728,7 +728,7 @@ DECIMAL 运算/CASE 公共类型超过 38 位返回 `F118`；WHERE/CASE WHEN/AND
 服务端在每次创建/更新时重新读取元数据、重新解析/静态校验/L4 并派生快照：
 
 - 仅 `PASSED` 才保存；`FAILED` / `L4_UNAVAILABLE` / `UNVERIFIED` 返回 400，且不落任务/版本行；
-- 版本快照 `spec` 含：用户 SQL 原文、规范化查询模型（左右表/别名/连接条件/投影）、脱敏 SQL 预览、
+- 版本快照 `spec` 含：用户 SQL 原文、规范化查询模型（左右表/别名/连接条件/投影）、脱敏 SQL 预览（保存时快照，含运行时 SET 与集群保留数说明）、
   源/目标库表、规则版本、真实 server-id 区间、`sink.label-prefix`、左/右/目标三张表的结构指纹（SHA-256）；
 - 版本 `checksum` 为 `spec_json` 的 SHA-256；`PUT` 每次追加下一版本并更新当前版本指针，历史版本不可变；
 - 目标表独占：任何其它 CDC/ETL/SQL 任务的当前版本或其它 Flink SQL 任务写同一 Doris 表时，
@@ -751,8 +751,9 @@ DECIMAL 运算/CASE 公共类型超过 38 位返回 `F118`；WHERE/CASE WHEN/AND
 复验或保存冲突的错误原因直接展示（含冲突任务名）。功能关闭时页签与入口隐藏。
 
 **T02 交付时边界**（已由 R3-T03 运行接口扩展，见 §5.6.4）：当时只保存与复验，不启动/不提交作业。
-`POST /api/v1/flink-sql/validate` 草稿的 `previewSql` 仍使用占位 server-id/label-prefix；
-保存版本的 `spec.previewSql` 使用该版本分配的真实值（口令仍固定 `******`）。目标 Doris 表始终由人工预建，
+`POST /api/v1/flink-sql/validate` 草稿的 `previewSql` 使用占位 server-id/label-prefix 与占位作业名，并展示当前引擎设置；
+保存版本的 `spec.previewSql` 是保存时快照，使用该版本分配的真实 server-id/label-prefix（口令仍固定 `******`），不能冒充当前执行计划；
+校验/启动前重新生成的预览才是权威来源。目标 Doris 表始终由人工预建，
 平台不会自动创建或修改目标表结构。
 
 ### 5.6.4 运行与生命周期（R3-T03–R3-T04）
@@ -761,6 +762,8 @@ DECIMAL 运算/CASE 公共类型超过 38 位返回 `F118`；WHERE/CASE WHEN/AND
 `SUBMITTING/RUNNING/STOPPING/STOPPED/CANCELED/FAILED/FINISHED`，**不使用 `QUEUED`**。
 同一任务同时最多一个活跃运行，由部分唯一索引兜底；已有活跃运行时启动返回 `409 FLINK_SQL_TASK_ACTIVE_RUN`，
 不排队、不占共享集群。
+运行状态由后台巡检按现有状态巡检开关/间隔推进；列表、详情与停止接口不再触发状态刷新，停止只取消并记录
+`STOPPING`，终态后由巡检释放专属集群。停止超时从运行自身 `stop_requested_at` 起算。
 
 **启动（`POST /tasks/{id}/runs`）**：
 
@@ -772,25 +775,27 @@ DECIMAL 运算/CASE 公共类型超过 38 位返回 `F118`；WHERE/CASE WHEN/AND
 2. 专属集群未启用返回 `409 FLINK_SQL_DEDICATED_DISABLED`；运行器配置缺失返回
    `409 FLINK_SQL_ENGINE_NOT_CONFIGURED`。启动前还会复核专属集群容量（数量与内存上限），
    不足返回 `409 FLINK_SQL_DEDICATED_CAPACITY`，且不创建运行、不申请集群、不提交；首期不排队。
-3. 创建 `SUBMITTING` 运行记录，按运行申请专属 Flink 集群（并行度固定 1，不排队）。容量/集群申请失败时
+3. 创建 `SUBMITTING` 运行记录，按运行申请专属 Flink 集群（并行度固定 1，不排队；checkpoint 保留数写入该集群 `flink-conf`）。容量/集群申请失败时
    运行记录收敛为 `FAILED` 并返回 409，不会出现假 `RUNNING`；若与其它启动并发导致申请时容量已满，
    仍返回稳定错误码 `FLINK_SQL_DEDICATED_CAPACITY`，并回收可能已创建的实例。
-4. 仅在提交路径解密源/目标数据源口令；按保存版本与本次运行生成完整初始化 SQL：
-   两条 `mysql-cdc` DDL（保存版本的 server-id）→ Doris UNIQUE KEY sink（`sink.enable-delete=true`）→ INSERT。
+4. 仅在提交路径解密源/目标数据源口令；按保存版本与本次运行构造执行计划：
+   两条 `mysql-cdc` DDL（保存版本的 server-id）→ Doris UNIQUE KEY sink（`sink.enable-delete=true`）→ INSERT；
+   作业名/并行度/checkpoint 间隔与模式由计划的运行时 SET 生成。
    Doris label-prefix 增加运行级后缀，避免跨运行冲突。
 5. 运行器为本套专属集群准备独立 `lib`（Flink home/lib 全部 jar + CDC 的 mysql/doris pipeline connector
    与 mysql-connector-j，符号链接不可用时复制），通过 `FLINK_LIB_DIR` 使用，不改共享 Flink lib。
 6. SQL Client 提交时写仅属主可读写的临时 SQL 文件（POSIX 0600，不支持时退化并记录），使用该运行专属集群的
-   `FLINK_CONF_DIR`（`execution.target=remote`、REST/RPC 端口、并行度 1、作业名）与锁定版本
+   `FLINK_CONF_DIR`（`execution.target=remote`、REST/RPC 端口；不再重复设置作业名或并行度）与锁定版本
    `sql-client.sh embedded -f`；从输出或该集群 REST 按作业名取 Job ID；提交后无论成功失败都删除临时目录。
 7. 提交成功后记录 `jobId`、`startedAt`、平台状态 `RUNNING` 与 `flink_state` 初始值，写审计
    `FLINK_SQL_RUN_START`。提交失败则记录 `FAILED`、脱敏原因，回收集群并写失败审计；接口仍返回 201 +
    该 `FAILED` 记录（不把失败伪装成成功）。
 
 **作业名**可追踪到任务/版本/运行：`dataark-flink-sql-<taskId>-v<version>-<runId>`；SQL 内
-`SET 'pipeline.name'` 与专属集群作业名一致。**checkpoint**：作业级设置沿用平台 `checkpointInterval`
-（默认 30s；显式 `0/off/none` 时不注入）、`EXACTLY_ONCE` 与保留数；目录由专属集群 `flink-conf` 的
-`state.checkpoints.dir` 继承，重启策略沿用专属集群配置。启动时不覆盖为共享集群。
+`SET 'pipeline.name'` 与专属集群作业名一致。**checkpoint**：作业名/并行度/间隔/模式由执行计划的运行时 SET 生成；
+保留数在 Flink 1.20.1 是集群级配置，由执行计划交给专属集群 `flink-conf` 的
+`execution.checkpointing.num-retained`（实测 SQL SET 与 SQL Client `flink-conf` 均不生效；保留 3 时真实作业保留 3 个 checkpoint）。
+目录由专属集群 `flink-conf` 的 `state.checkpoints.dir` 继承，重启策略沿用专属集群配置。启动时不覆盖为共享集群。
 
 **TM 看护与自动恢复（R3-T04）**：平台定时巡检所有 `RUNNING` 专属集群实例（默认每 10 秒，
 `dataark.engine.dedicated.supervisor-interval-seconds` 可调）；当台账中的 `tmPid` 进程已不存在时，

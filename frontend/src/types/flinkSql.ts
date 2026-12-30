@@ -141,7 +141,7 @@ export interface FlinkSqlQueryModel {
   where?: FlinkSqlExpression | null
 }
 
-/** 不可变版本快照（不含凭据；previewSql 口令固定掩码）。 */
+/** 不可变版本快照（不含凭据；previewSql 是保存时预览快照，口令固定掩码）。 */
 export interface FlinkSqlTaskSpec {
   rulesVersion: number
   sourceDatasourceId: string

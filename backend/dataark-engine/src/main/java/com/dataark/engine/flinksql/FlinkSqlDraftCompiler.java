@@ -40,6 +40,11 @@ public final class FlinkSqlDraftCompiler {
     }
 
     public FlinkSqlValidationResult validate(FlinkSqlDraftInput input) {
+        return validate(input, FlinkSqlRuntimeSettings.preview());
+    }
+
+    public FlinkSqlValidationResult validate(FlinkSqlDraftInput input,
+                                             FlinkSqlRuntimeSettings runtimeSettings) {
         List<FlinkSqlProblem> problems = new ArrayList<>();
         if (input == null) {
             problems.add(problem(FlinkSqlProblemCodes.SQL_EMPTY, "request",
@@ -76,9 +81,13 @@ public final class FlinkSqlDraftCompiler {
                     null, null, null);
         }
 
-        FlinkSqlRendered preview;
+        FlinkSqlRuntimeSettings settings = runtimeSettings == null
+                ? FlinkSqlRuntimeSettings.preview() : runtimeSettings;
+        FlinkSqlExecutionPlan plan;
+        String previewSql;
         try {
-            preview = FlinkSqlRenderer.render(query, input, false);
+            plan = FlinkSqlExecutionPlan.of(query, input, settings);
+            previewSql = plan.previewSql();
         } catch (RuntimeException e) {
             problems.add(problem(FlinkSqlProblemCodes.RENDER_FAILED, "sqlText",
                     "生成 SQL 预览失败：" + safeMessage(e),
@@ -89,8 +98,7 @@ public final class FlinkSqlDraftCompiler {
 
         FlinkSqlCompileResult l4Result;
         try {
-            FlinkSqlRendered offline = FlinkSqlRenderer.render(query, input, true);
-            l4Result = l4.compile(offline.statements());
+            l4Result = l4.compile(plan.compileStatements());
         } catch (RuntimeException e) {
             l4Result = FlinkSqlCompileResult.unavailable("L4 执行失败：" + safeMessage(e));
         }
@@ -101,7 +109,7 @@ public final class FlinkSqlDraftCompiler {
                     "配置 Flink 1.20.1 与 Flink CDC 3.7.0-1.20 依赖目录后重试；未验证不能保存或启动",
                     null));
             return new FlinkSqlValidationResult(FlinkSqlStatus.L4_UNAVAILABLE, List.copyOf(all),
-                    query, preview.previewSql(), l4Result);
+                    query, previewSql, l4Result);
         }
         if (!l4Result.compiled()) {
             List<FlinkSqlProblem> all = new ArrayList<>(problems);
@@ -109,10 +117,10 @@ public final class FlinkSqlDraftCompiler {
                     "Flink SQL 离线编译失败：" + safeDetail(l4Result.detail()),
                     "按诊断修正 SQL/表结构后重试；未通过 L4 不能保存或启动", null));
             return new FlinkSqlValidationResult(FlinkSqlStatus.FAILED, List.copyOf(all),
-                    query, preview.previewSql(), l4Result);
+                    query, previewSql, l4Result);
         }
         return new FlinkSqlValidationResult(FlinkSqlStatus.PASSED, List.of(), query,
-                preview.previewSql(), l4Result);
+                previewSql, l4Result);
     }
 
     // ------------------------------------------------------------ static analysis

@@ -145,7 +145,7 @@ class FlinkSqlValidateApiTest {
     }
 
     @Test
-    @DisplayName("校验 PASSED：四态、目标列顺序、脱敏预览；L4 离线编译使用 delete=false")
+    @DisplayName("校验 PASSED：完整计划预览；L4 保持 delete=true 并使用目标表占位")
     void validatePassed() throws Exception {
         mvc.perform(post("/api/v1/flink-sql/validate").contentType(MediaType.APPLICATION_JSON)
                         .content(body(VALID_SQL)))
@@ -161,6 +161,16 @@ class FlinkSqlValidateApiTest {
                 .andExpect(jsonPath("$.data.previewSql", containsString("'connector' = 'mysql-cdc'")))
                 .andExpect(jsonPath("$.data.previewSql", containsString("'connector' = 'doris'")))
                 .andExpect(jsonPath("$.data.previewSql", containsString("'password' = '******'")))
+                .andExpect(jsonPath("$.data.previewSql", containsString(
+                        "-- 专属集群配置：execution.checkpointing.num-retained = 3")))
+                .andExpect(jsonPath("$.data.previewSql", containsString(
+                        "SET 'pipeline.name' = 'dataark-flink-sql-preview'")))
+                .andExpect(jsonPath("$.data.previewSql", containsString(
+                        "SET 'parallelism.default' = '1'")))
+                .andExpect(jsonPath("$.data.previewSql", containsString(
+                        "SET 'execution.checkpointing.interval' = '30s'")))
+                .andExpect(jsonPath("$.data.previewSql", containsString(
+                        "SET 'execution.checkpointing.mode' = 'EXACTLY_ONCE'")))
                 .andExpect(jsonPath("$.data.previewSql", containsString("'sink.enable-delete' = 'true'")))
                 .andExpect(jsonPath("$.data.previewSql", containsString("'sink.enable-2pc' = 'false'")))
                 .andExpect(jsonPath("$.data.previewSql", containsString("'server-id' = '5401-5402'")))
@@ -170,7 +180,10 @@ class FlinkSqlValidateApiTest {
         ArgumentCaptor<List<String>> statements = ArgumentCaptor.forClass(List.class);
         verify(offlineCompiler).compile(statements.capture());
         assertThat(statements.getValue()).hasSize(4);
-        assertThat(statements.getValue().get(2)).contains("'sink.enable-delete' = 'false'");
+        assertThat(statements.getValue().get(2))
+                .contains("'sink.enable-delete' = 'true'")
+                .contains("'table.identifier' = ''")
+                .doesNotContain("'table.identifier' = 'demo.order_wide'");
 
         ArgumentCaptor<String> detail = ArgumentCaptor.forClass(String.class);
         verify(auditLogRepository).record(eq("FLINK_SQL_VALIDATE"), eq("flink_sql_draft"),

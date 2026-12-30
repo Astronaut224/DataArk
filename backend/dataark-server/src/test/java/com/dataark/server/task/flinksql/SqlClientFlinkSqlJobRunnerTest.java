@@ -95,8 +95,8 @@ class SqlClientFlinkSqlJobRunnerTest {
                 .contains("rest.address: 127.0.0.1")
                 .contains("rest.port: 18999")
                 .contains("jobmanager.rpc.port: 19000")
-                .contains("parallelism.default: 1")
-                .contains("pipeline.name: dataark-flink-sql-task-v1-run");
+                .doesNotContain("parallelism.default")
+                .doesNotContain("pipeline.name");
         if (permissions.get() != null) {
             assertThat(permissions.get()).containsOnly(
                     PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);

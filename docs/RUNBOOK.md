@@ -1937,13 +1937,17 @@ curl -sI http://<host>/assets/不存在的文件.js | head -1        # 期望：
    `GET /api/v1/flink-sql/capabilities`（当前阶段 `R3-T05`：开放直通列/别名、受限投影表达式、可选
    WHERE、BIGINT 与四种列类型；函数白名单仍为空）。
 3. 点击“校验”：`PASSED` 才允许保存；`FAILED` 看问题码/字段/建议；`L4_UNAVAILABLE` / `UNVERIFIED`
-   是“未验证”，不能保存或启动。保存生成不可变版本（独立表 `flink_sql_task` / `flink_sql_task_version` /
-   `flink_sql_run`）。
+   是“未验证”，不能保存或启动。预览展示本次校验的完整执行计划（运行时 SET、Doris 删除语义、专属集群
+   checkpoint 保留数说明）；版本里的预览是保存时历史快照，启动前会按当前设置重新校验。保存生成不可变版本
+   （独立表 `flink_sql_task` / `flink_sql_task_version` / `flink_sql_run`）。
 4. 启动：重验元数据/结构指纹/L4 → 目标表独占与 server-id 复核 → 申请专属集群 → 提交并等待
    `RUNNING`；运行视图展示平台状态、Flink 原始状态（`RESTARTING` 显示“Flink 重启中”与根因）、
-   jobId/作业名。
-5. 停止：等于**取消**（不生成保存点）；终态再次停止幂等返回当前记录；取消后专属集群回收。
+   jobId/作业名。运行状态由后台巡检推进，列表/详情只读；停止请求进入 `STOPPING`，终态后回收专属集群。
+5. 停止：等于**取消**（不生成保存点）；请求进入 `STOPPING`，终态后回收专属集群；终态再次停止幂等返回当前记录。
 6. 需要升级时重新校验并保存新版本；历史版本只读。**禁止**用手工改版本表或绕过指纹校验来“修复”漂移。
+
+> 专属集群的 checkpoint 保留数由执行计划交给集群 `flink-conf`（`execution.checkpointing.num-retained`）；
+> Flink 1.20.1 实测 SQL `SET` 与 SQL Client `flink-conf` 均不生效，不要把它们当作保留数生效依据。
 
 ### 6.18.3 可复现的真机验收与证据
 

@@ -671,13 +671,13 @@ onMounted(() => {
 
           <div v-if="result.previewSql" class="preview" data-test="flink-sql-preview">
             <div class="preview-head">
-              <h4>生成的 Flink SQL（口令已掩码）</h4>
+              <h4>本次校验的完整执行计划（口令已掩码）</h4>
               <el-button size="small" data-test="flink-sql-copy" @click="copyPreview">复制</el-button>
             </div>
             <pre class="da-mono preview-sql">{{ result.previewSql }}</pre>
             <p class="hint">
-              预览中的 server-id 与 sink.label-prefix 为本次校验使用的值；保存时服务端会按版本重新派生并复核唯一性。
-              真实口令只在提交作业时注入，不进入 API/版本/审计/日志。
+              预览包含运行时 SET、Doris 删除语义和集群 checkpoint 保留数说明；保存后版本里的预览是保存时历史快照，
+              启动前会按当前引擎设置重新校验。server-id 与 sink.label-prefix 为本次校验使用的值；真实口令只在提交作业时注入。
             </p>
           </div>
         </el-card>

@@ -80,15 +80,24 @@ class FlinkSqlDraftCompilerTest {
         assertThat(result.query().joinConditions())
                 .containsExactly(new FlinkSqlQuery.JoinCondition("customer_id", "id"));
         assertThat(result.previewSql())
+                .contains("-- 专属集群配置：execution.checkpointing.num-retained = 3")
+                .contains("SET 'pipeline.name' = 'dataark-flink-sql-preview'")
+                .contains("SET 'parallelism.default' = '1'")
+                .contains("SET 'execution.checkpointing.interval' = '30s'")
+                .contains("SET 'execution.checkpointing.mode' = 'EXACTLY_ONCE'")
                 .contains("'password' = '******'")
                 .contains("'sink.enable-delete' = 'true'")
                 .contains("'sink.enable-2pc' = 'false'")
                 .contains("'server-id' = '5401-5402'")
                 .contains("'server-id' = '5403-5404'")
                 .contains("'table.identifier' = 'demo.order_wide'")
-                .doesNotContain("'sink.enable-delete' = 'false'");
+                .doesNotContain("'sink.enable-delete' = 'false'")
+                .doesNotContain("SET 'execution.checkpointing.num-retained'");
         assertThat(offline.get()).hasSize(4);
-        assertThat(offline.get().get(2)).contains("'sink.enable-delete' = 'false'");
+        assertThat(offline.get().get(2))
+                .contains("'sink.enable-delete' = 'true'")
+                .contains("'table.identifier' = ''")
+                .doesNotContain("'table.identifier' = 'demo.order_wide'");
         assertThat(result.l4().compiled()).isTrue();
     }
 
@@ -406,7 +415,9 @@ class FlinkSqlDraftCompilerTest {
         assertThat(l4Failed.status()).isEqualTo(FlinkSqlStatus.FAILED);
         assertThat(l4Failed.problems()).extracting(FlinkSqlProblem::code)
                 .contains(FlinkSqlProblemCodes.L4_COMPILE_FAILED);
-        assertThat(offline.get().get(2)).contains("'sink.enable-delete' = 'false'");
+        assertThat(offline.get().get(2))
+                .contains("'sink.enable-delete' = 'true'")
+                .contains("'table.identifier' = ''");
     }
 
     private static void assertCode(FlinkSqlDraftCompiler compiler, String sql, String expectedCode) {

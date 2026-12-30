@@ -27,6 +27,7 @@ public record FlinkSqlRunRecord(
         Instant createdAt,
         Instant startedAt,
         Instant endedAt,
+        Instant stopRequestedAt,
         Instant updatedAt) {
 
     public ClusterEndpoint endpoint() {
@@ -40,7 +41,7 @@ public record FlinkSqlRunRecord(
         return new FlinkSqlRunRecord(id, taskId, taskVersion, jobId, jobName, status, trigger,
                 parallelism, message, flinkState, clusterId, endpoint.restUrl(),
                 endpoint.rpcAddress(), endpoint.restPort(), createdBy, createdAt, startedAt,
-                endedAt, updatedAt);
+                endedAt, stopRequestedAt, updatedAt);
     }
 
     /**
@@ -60,6 +61,15 @@ public record FlinkSqlRunRecord(
                 createdAt,
                 startedAt == null ? this.startedAt : startedAt,
                 endedAt == null ? this.endedAt : endedAt,
+                stopRequestedAt,
+                updatedAt == null ? Instant.now() : updatedAt);
+    }
+
+    /** 停止请求时间由生命周期显式写入；copy 不改变它，避免无关状态刷新重置超时起点。 */
+    public FlinkSqlRunRecord withStopRequestedAt(Instant stopRequestedAt, Instant updatedAt) {
+        return new FlinkSqlRunRecord(id, taskId, taskVersion, jobId, jobName, status, trigger,
+                parallelism, message, flinkState, clusterId, clusterRestUrl, clusterRpcAddress,
+                clusterRestPort, createdBy, createdAt, startedAt, endedAt, stopRequestedAt,
                 updatedAt == null ? Instant.now() : updatedAt);
     }
 }

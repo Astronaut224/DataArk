@@ -23,6 +23,7 @@ import java.nio.file.Path;
  * @param baseDir      本实例状态目录（conf/log/pid，销毁时保留日志、清理其余）
  * @param checkpointDir checkpoint 目录（file:// 形式，销毁不删，便于重启恢复）
  * @param savepointDir  全局保存点目录（与共享集群一致，恢复才能跨集群）
+ * @param checkpointsRetained 本集群保留的 checkpoint 数；0 表示沿用 Flink 默认
  */
 public record ClusterSpec(
         String clusterId,
@@ -38,7 +39,24 @@ public record ClusterSpec(
         int rpcPort,
         Path baseDir,
         String checkpointDir,
-        String savepointDir) {
+        String savepointDir,
+        int checkpointsRetained) {
+
+    public ClusterSpec {
+        if (checkpointsRetained < 0) {
+            throw new IllegalArgumentException("checkpoint 保留数不能为负数");
+        }
+    }
+
+    /** 兼容既有调用方：不额外覆盖 checkpoint 保留数。 */
+    public ClusterSpec(String clusterId, String taskId, int taskVersion, String runId, int slots,
+                       int jmMemoryMb, int tmMemoryMb, int jmMetaspaceMb, int tmMetaspaceMb,
+                       int restPort, int rpcPort, Path baseDir, String checkpointDir,
+                       String savepointDir) {
+        this(clusterId, taskId, taskVersion, runId, slots, jmMemoryMb, tmMemoryMb,
+                jmMetaspaceMb, tmMetaspaceMb, restPort, rpcPort, baseDir, checkpointDir,
+                savepointDir, 0);
+    }
 
     public ClusterEndpoint endpoint() {
         return new ClusterEndpoint("http://127.0.0.1:" + restPort, "127.0.0.1:" + rpcPort, restPort);
