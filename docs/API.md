@@ -451,6 +451,9 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/datasources/ds_xxx/test \
 - 严格模式 `dataark.task.allow-shared-write=false`：无论是否确认都拒绝，等于强制列级互斥；
 - 判定规则见 ADR-0046：两边都是全列 → 不报；一方全列、一方部分列 → 报；两边部分列 → 取交集。
   **对存量任务同样强制**：已存在的重叠任务下次保存需确认一次。
+- 若目标表已被 Flink SQL 独占声明占用，保存/更新返回 **409 `FLINK_SQL_TARGET_CONFLICT`**，消息指出冲突 Flink SQL 任务；
+  共享写确认、部分列确认与严格模式均不能绕过。保存拒绝审计 `TASK_SAVE_REJECT`，启动拒绝审计 `TASK_RUN_REJECT`；
+  CDC/ETL 之间仍沿用上述共享写策略，不创建 Flink SQL 声明。
 
 读取表结构失败时该守卫**降级放行并记告警**（元数据故障不应阻断所有提交）。
 
@@ -731,8 +734,13 @@ DECIMAL 运算/CASE 公共类型超过 38 位返回 `F118`；WHERE/CASE WHEN/AND
 - 版本快照 `spec` 含：用户 SQL 原文、规范化查询模型（左右表/别名/连接条件/投影）、脱敏 SQL 预览（保存时快照，含运行时 SET 与集群保留数说明）、
   源/目标库表、规则版本、真实 server-id 区间、`sink.label-prefix`、左/右/目标三张表的结构指纹（SHA-256）；
 - 版本 `checksum` 为 `spec_json` 的 SHA-256；`PUT` 每次追加下一版本并更新当前版本指针，历史版本不可变；
-- 目标表独占：任何其它 CDC/ETL/SQL 任务的当前版本或其它 Flink SQL 任务写同一 Doris 表时，
-  保存/更新返回 `409 FLINK_SQL_TARGET_CONFLICT`，消息列出冲突任务；同一任务更新时排除自身；
+- 目标表独占（R3-R04/V042）：持久化声明表 `flink_sql_target_claim` 以 `(目标数据源, 规范化库.表)` 为主键，
+  任何时刻只有一个 owner；只有 Flink SQL 创建声明，声明由任务当前版本或任一活跃运行绑定的旧版本持有。
+  Flink SQL 保存/更新先确认声明再落任务/版本，并发由唯一约束兜底；冲突返回 `409 FLINK_SQL_TARGET_CONFLICT`，
+  消息列出冲突任务/版本。检查范围包含其它 Flink SQL 任务当前版本与活跃旧版本、CDC/ETL/SQL 当前版本与活跃旧版本；
+  同一任务更新时排除自身。终态/删除时重算释放；历史多写入者迁移写 `task_id IS NULL` 的冲突占位，不自动选赢家。
+- 跨通道（R3-R05）：CDC/ETL 保存或启动写 Flink SQL 声明目标时返回 `409 FLINK_SQL_TARGET_CONFLICT` 并指出冲突任务；
+  共享写确认、部分列确认与严格模式不能绕过该独占声明；CDC/ETL 之间仍保持共享写确认/部分列/严格模式，不创建声明。
 - server-id：每个任务分配左右两个互不重叠的区间（当前分配空间 `15400–24399`，CDC 自动分配空间之后），
   按数值区间而非字符串比较，检查与 CDC/ETL/SQL 任务及其它 Flink SQL 任务的重叠；
   保存/更新前复核，冲突返回 `409 FLINK_SQL_SERVER_ID_CONFLICT`；
@@ -741,7 +749,8 @@ DECIMAL 运算/CASE 公共类型超过 38 位返回 `F118`；WHERE/CASE WHEN/AND
 
 **审计**：创建/更新/删除分别写 `FLINK_SQL_TASK_CREATE` / `FLINK_SQL_TASK_UPDATE` / `FLINK_SQL_TASK_DELETE`，
 对象类型 `flink_sql_task`；已保存版本复验写 `FLINK_SQL_VALIDATE`，对象类型 `flink_sql_task` 并带任务/版本。
-审计明细只记录名称、版本、目标表/结论/问题码等，不写 SQL 原文与凭据。
+保存阶段目标冲突写 `FLINK_SQL_TASK_REJECT`，启动前拒绝写 `FLINK_SQL_RUN_REJECT`；
+审计明细只记录名称、版本、目标表/结论/问题码/冲突任务等，不写 SQL 原文与凭据。
 
 **删除护栏**：`FlinkSqlRunGuard` 查询独立的 `flink_sql_run` 活跃态（`SUBMITTING/RUNNING/STOPPING`）；
 存在活跃运行时删除返回 `409 FLINK_SQL_TASK_ACTIVE_RUN`。R3-T02 交付时尚无运行表，R3-T03 接入后任务服务未改接口。
@@ -768,7 +777,7 @@ DECIMAL 运算/CASE 公共类型超过 38 位返回 `F118`；WHERE/CASE WHEN/AND
 **启动（`POST /tasks/{id}/runs`）**：
 
 1. 只读取当前保存版本；先用 `FlinkSqlTaskService.prepareStart` 重新读取元数据、重新解析/静态校验/L4，
-   比对源/目标结构指纹，并复核目标表独占与 server-id 唯一性。未通过分别返回
+   比对源/目标结构指纹，并复核目标表独占（含 CDC/ETL 当前版本与活跃旧版本）与 server-id 唯一性。未通过分别返回
    `FLINK_SQL_VALIDATION_FAILED` / `FLINK_SQL_L4_UNAVAILABLE` / `FLINK_SQL_UNVERIFIED` /
    `FLINK_SQL_STRUCTURE_CHANGED` / `FLINK_SQL_TARGET_CONFLICT` / `FLINK_SQL_SERVER_ID_CONFLICT`（均 409），
    且不创建运行、不申请集群。

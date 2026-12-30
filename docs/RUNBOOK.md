@@ -1927,8 +1927,13 @@ curl -sI http://<host>/assets/不存在的文件.js | head -1        # 期望：
 | 引擎镜像与类路径 | 镜像需包含 **Flink 1.20.1** 的 `sql-client.sh`、**Flink CDC 3.7.0-1.20**（`flink-cdc-pipeline-connector-mysql.jar`、`flink-cdc-pipeline-connector-doris.jar`、内嵌 Doris connector 25.1.0）及 `mysql-connector-j-8.4.0.jar`；L4 与提交读取 `DATAARK_ENGINE_FLINK_HOME` / `DATAARK_ENGINE_FLINK_CDC_HOME`。缺失时校验为 `L4_UNAVAILABLE`，不得保存/启动 |
 | Compose 透传 | `deploy/compose/compose.images.yml` 与 `compose.dev.yml` 已提供开关与专属集群参数（默认均关闭，集群状态目录在 `/var/lib/dataark/clusters`）；`compose.loop.yml` 可用 `DATAARK_LOOP_FLINK_SQL_ENABLED=true` 与 `DATAARK_LOOP_DEDICATED_ENABLED=true`。**开启前先核对实际镜像包含上述引擎** |
 | MySQL 源 | 同一 MySQL 数据源、两张表、每张表有主键；CDC 前置条件（`log_bin=ON`、`binlog_format=ROW`、`binlog_row_image=FULL`、复制账号权限）与现有 CDC 一致 |
-| Doris 目标 | **人工预建**的 UNIQUE KEY 表；平台**不会自动建表/改列/改键/清空**；目标表必须未被其它 CDC/ETL/SQL/Flink SQL 任务占用 |
+| Doris 目标 | **人工预建**的 UNIQUE KEY 表；平台**不会自动建表/改列/改键/清空**；目标表必须未被其它 CDC/ETL/SQL/Flink SQL 任务占用。Flink SQL 独占由 `flink_sql_target_claim` 持久化声明；CDC/ETL 只读检查，CDC/ETL 之间仍按共享写确认策略 |
 | 类型与键 | 仅 `INT / BIGINT / DECIMAL(p,s) / VARCHAR(n)`；目标 Unique Key 列集合必须与左表主键集合一一对应（直接列/列别名映射，允许复合主键/多列键，不允许表达式变换键列）；右表 ON 列必须覆盖右表主键/唯一键全部列 |
+
+> 目标写入声明（V042）：身份为“目标数据源 + 库.表”；只有 Flink SQL 创建声明，任务当前版本或任一活跃运行绑定的旧版本均可持有。
+> CDC/ETL 保存或启动写被声明目标时返回 `409 FLINK_SQL_TARGET_CONFLICT`，共享写确认、部分列确认与严格模式均不能绕过；
+> Flink SQL 保存/启动也检查 CDC/ETL 当前版本与活跃旧版本。历史多写入者迁移为冲突占位，不自动选赢家，需人工处理。
+> 声明只用于平台治理，不自动建表、改列、清空或重写 Doris 数据。
 
 ### 6.18.2 操作步骤（UI / API）
 
@@ -1938,9 +1943,9 @@ curl -sI http://<host>/assets/不存在的文件.js | head -1        # 期望：
    WHERE、BIGINT 与四种列类型；函数白名单仍为空）。
 3. 点击“校验”：`PASSED` 才允许保存；`FAILED` 看问题码/字段/建议；`L4_UNAVAILABLE` / `UNVERIFIED`
    是“未验证”，不能保存或启动。预览展示本次校验的完整执行计划（运行时 SET、Doris 删除语义、专属集群
-   checkpoint 保留数说明）；版本里的预览是保存时历史快照，启动前会按当前设置重新校验。保存生成不可变版本
+   checkpoint 保留数说明）；版本里的预览是保存时历史快照，启动前会按当前设置重新校验。保存时先确认目标声明，再生成不可变版本
    （独立表 `flink_sql_task` / `flink_sql_task_version` / `flink_sql_run`）。
-4. 启动：重验元数据/结构指纹/L4 → 目标表独占与 server-id 复核 → 申请专属集群 → 提交并等待
+4. 启动：重验元数据/结构指纹/L4 → 目标表独占（含 CDC/ETL 当前版本与活跃旧版本）与 server-id 复核 → 申请专属集群 → 提交并等待
    `RUNNING`；运行视图展示平台状态、Flink 原始状态（`RESTARTING` 显示“Flink 重启中”与根因）、
    jobId/作业名。运行状态由后台巡检推进，列表/详情只读；停止请求进入 `STOPPING`，终态后回收专属集群。
 5. 停止：等于**取消**（不生成保存点）；请求进入 `STOPPING`，终态后回收专属集群；终态再次停止幂等返回当前记录。
@@ -1973,12 +1978,15 @@ MySQL 8.0.46、Doris 3.1.4-rc02、Flink 1.20.1、Flink CDC 3.7.0-1.20；T06 额�
 | `403 FLINK_SQL_DISABLED` 或页签不显示 | 功能开关关闭 | 属预期；需开启时按 §6.18.1 配置，不能只改前端 |
 | `409 FLINK_SQL_DEDICATED_DISABLED` | 专属集群开关关闭 | 开启 `DATAARK_ENGINE_DEDICATED_ENABLED`；首期不降级共享集群 |
 | `409 FLINK_SQL_DEDICATED_CAPACITY` | 专属集群数量/内存预算不足 | 释放运行中作业或调大预算；不排队 |
-| `409 FLINK_SQL_TARGET_CONFLICT` | 目标 Doris 表已被其它 CDC/ETL/SQL/Flink SQL 任务占用 | 解除占用或换目标表；不要并发写同一表 |
+| `409 FLINK_SQL_TARGET_CONFLICT` | 目标 Doris 表已被其它 Flink SQL 当前版本/活跃旧版本、或 CDC/ETL/SQL 当前版本/活跃旧版本占用 | 解除占用或换目标表；不要并发写同一表；历史多写入者冲突占位需人工处理 |
 | `409 FLINK_SQL_STRUCTURE_CHANGED`（复验 `FAILED + F180`） | 源/目标表结构指纹与保存时不一致 | 重新校验并保存新版本；旧版本不自动改写 |
 | `409 FLINK_SQL_TASK_ACTIVE_RUN` | 同一任务已有活跃运行 | 等待停止或先停止旧运行 |
 | `L4_UNAVAILABLE` / `UNVERIFIED` | Flink/CDC 类路径缺失或元数据不可用 | 修依赖/元数据后重新校验；不能保存/启动 |
 | 运行 `RUNNING` + Flink `RESTARTING` | TM 丢失，专属集群巡检自动拉起新 TM 并从 checkpoint 恢复 | 等待恢复为 `RUNNING`；不要把它当终态失败，也不要手工杀 JobManager 来“重试” |
 | 凭据/排查 | 口令只出现在提交内存与 0600 临时 SQL，提交后删除；版本/API/审计/日志不含口令或 SQL 原文 | 若怀疑泄露按安全事件处理，不把口令贴入工单 |
+
+> 目标冲突拒绝审计：保存写 `TASK_SAVE_REJECT` / `FLINK_SQL_TASK_REJECT`，启动写 `TASK_RUN_REJECT` / `FLINK_SQL_RUN_REJECT`；
+> 只记录任务、版本、目标等治理信息，不含 SQL 原文或凭据。
 
 ### 6.18.5 首期边界（不要外推）
 
