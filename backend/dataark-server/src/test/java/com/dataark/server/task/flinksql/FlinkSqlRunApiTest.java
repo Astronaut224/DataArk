@@ -18,6 +18,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -131,8 +132,8 @@ class FlinkSqlRunApiTest {
                 List.of(new IndexInfo("PRIMARY", true, pk)), null, null, false);
     }
 
-    private static TableSchema dorisSchema() {
-        return new TableSchema("demo", "order_wide", "BASE TABLE", null, "Doris", List.of(
+    private static TableSchema dorisSchema(String table) {
+        return new TableSchema("demo", table, "BASE TABLE", null, "Doris", List.of(
                 column("order_id", "int", false, null, 1),
                 column("customer_id", "int", false, null, 2),
                 column("amount", "decimal(12,2)", false, null, 3),
@@ -193,7 +194,8 @@ class FlinkSqlRunApiTest {
                         column("id", "int", false, "PRI", 1),
                         column("name", "varchar(64)", false, null, 2),
                         column("tier", "varchar(8)", true, null, 3)), List.of("id")));
-        when(metadataService.readTable(eq("sink"), eq("order_wide"))).thenReturn(dorisSchema());
+        when(metadataService.readTable(eq("sink"), eq("order_wide")))
+                .thenReturn(dorisSchema("order_wide"));
         when(offlineCompiler.compile(anyList())).thenReturn(FlinkSqlCompileResult.passed());
 
         when(dedicatedClusters.enabled()).thenReturn(true);
@@ -221,6 +223,10 @@ class FlinkSqlRunApiTest {
     }
 
     private String body(String name, String sql) throws Exception {
+        return body(name, sql, "order_wide");
+    }
+
+    private String body(String name, String sql, String sinkTable) throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("name", name);
         body.put("description", "R3-T03 测试");
@@ -228,14 +234,18 @@ class FlinkSqlRunApiTest {
         body.put("leftTable", "orders");
         body.put("rightTable", "customers");
         body.put("sinkDatasourceId", "sink");
-        body.put("sinkTable", "order_wide");
+        body.put("sinkTable", sinkTable);
         body.put("sqlText", sql);
         return objectMapper.writeValueAsString(body);
     }
 
     private String createTask() throws Exception {
+        return createTask("订单宽表", VALID_SQL, "order_wide");
+    }
+
+    private String createTask(String name, String sql, String sinkTable) throws Exception {
         MvcResult created = mvc.perform(post("/api/v1/flink-sql/tasks")
-                        .contentType(MediaType.APPLICATION_JSON).content(body("订单宽表", VALID_SQL)))
+                        .contentType(MediaType.APPLICATION_JSON).content(body(name, sql, sinkTable)))
                 .andExpect(status().isCreated())
                 .andReturn();
         return objectMapper.readTree(created.getResponse().getContentAsString())
@@ -474,6 +484,48 @@ class FlinkSqlRunApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("CANCELED"));
         verify(runner, times(1)).cancel(JOB_ID, ENDPOINT);
+    }
+
+    @Test
+    @DisplayName("目标独占：活跃旧版本仍持有原目标；运行终态后释放")
+    void activeOldVersionKeepsOldTargetExclusive() throws Exception {
+        when(metadataService.readTable(eq("sink"), eq("order_wide_v2")))
+                .thenReturn(dorisSchema("order_wide_v2"));
+        String taskId = createTask("旧版本任务", VALID_SQL, "order_wide");
+        JsonNode started = objectMapper.readTree(
+                start(taskId).getResponse().getContentAsString()).path("data");
+        String runId = started.path("id").asText();
+
+        // 同一任务在 v1 仍活跃时更新到 v2 的新目标：自身旧运行不应阻止本次更新。
+        mvc.perform(put("/api/v1/flink-sql/tasks/{id}", taskId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body("旧版本任务", VALID_SQL, "order_wide_v2")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.currentVersion").value(2));
+
+        // 另一任务申领 v1 的旧目标：必须被活跃旧版本阻止，并指出任务/版本/活跃运行。
+        mvc.perform(post("/api/v1/flink-sql/tasks")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body("抢旧目标", VALID_SQL, "order_wide")))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(ErrorCodes.FLINK_SQL_TARGET_CONFLICT))
+                .andExpect(jsonPath("$.message", containsString("旧版本任务")))
+                .andExpect(jsonPath("$.message", containsString("v1")))
+                .andExpect(jsonPath("$.message", containsString("活跃运行")));
+
+        when(runner.status(eq(JOB_ID), eq(ENDPOINT))).thenReturn(
+                new JobStatus(JOB_ID, started.path("jobName").asText(), "CANCELED",
+                        Instant.now(), Instant.now()));
+        mvc.perform(post("/api/v1/flink-sql/runs/{runId}/stop", runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("STOPPING"));
+        lifecycle.reconcileActiveRuns();
+
+        // 旧运行终态后，旧目标不再被持有。
+        mvc.perform(post("/api/v1/flink-sql/tasks")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body("抢旧目标", VALID_SQL, "order_wide")))
+                .andExpect(status().isCreated());
     }
 
     @Test

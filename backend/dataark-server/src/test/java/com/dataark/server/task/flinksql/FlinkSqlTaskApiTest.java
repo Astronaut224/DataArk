@@ -133,7 +133,7 @@ class FlinkSqlTaskApiTest {
         jdbcTemplate.update("DELETE FROM flink_sql_task");
         jdbcTemplate.update("DELETE FROM sync_task_version");
         jdbcTemplate.update("DELETE FROM sync_task");
-        jdbcTemplate.update("DELETE FROM sync_datasource WHERE id IN ('src', 'sink')");
+        jdbcTemplate.update("DELETE FROM sync_datasource WHERE id IN ('src', 'sink', 'sink2')");
         // 数据源查找被 mock，但数据库外键仍要求真实行存在
         insertDatasource("src", "test-src", "MYSQL", "mysql.local", 3306, null);
         insertDatasource("sink", "test-sink", "DORIS", "doris.local", 9030, 8030);
@@ -164,13 +164,17 @@ class FlinkSqlTaskApiTest {
     }
 
     private String body(String name, String sql) throws Exception {
+        return body(name, sql, "sink");
+    }
+
+    private String body(String name, String sql, String sinkDatasourceId) throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("name", name);
         body.put("description", "R3-T02 测试");
         body.put("sourceDatasourceId", "src");
         body.put("leftTable", "orders");
         body.put("rightTable", "customers");
-        body.put("sinkDatasourceId", "sink");
+        body.put("sinkDatasourceId", sinkDatasourceId);
         body.put("sinkTable", "order_wide");
         body.put("sqlText", sql);
         return objectMapper.writeValueAsString(body);
@@ -181,8 +185,13 @@ class FlinkSqlTaskApiTest {
     }
 
     private String createTask(String name, String sql) throws Exception {
+        return createTask(name, sql, "sink");
+    }
+
+    private String createTask(String name, String sql, String sinkDatasourceId) throws Exception {
         MvcResult result = mvc.perform(post("/api/v1/flink-sql/tasks")
-                        .contentType(MediaType.APPLICATION_JSON).content(body(name, sql)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(name, sql, sinkDatasourceId)))
                 .andExpect(status().isCreated())
                 .andReturn();
         return objectMapper.readTree(result.getResponse().getContentAsString())
@@ -393,6 +402,22 @@ class FlinkSqlTaskApiTest {
         mvc.perform(get("/api/v1/flink-sql/tasks/{id}", firstId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.currentVersion").value(1));
+    }
+
+    @Test
+    @DisplayName("目标身份包含数据源：不同 Doris 数据源上的同名表不冲突")
+    void sameTableOnDifferentDatasourcesDoesNotConflict() throws Exception {
+        insertDatasource("sink2", "test-sink2", "DORIS", "doris2.local", 9030, 8030);
+        when(dataSourceRepository.findById("sink2"))
+                .thenReturn(Optional.of(record("sink2", DataSourceType.DORIS, 9030, 8030)));
+        when(metadataService.readTable(eq("sink2"), eq("order_wide"))).thenReturn(dorisSchema());
+
+        createTask("数据源一", VALID_SQL, "sink");
+        mvc.perform(post("/api/v1/flink-sql/tasks")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body("数据源二", VALID_SQL, "sink2")))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.sinkDatasourceId").value("sink2"));
     }
 
     @Test

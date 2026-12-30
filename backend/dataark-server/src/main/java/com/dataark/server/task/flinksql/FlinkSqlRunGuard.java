@@ -1,13 +1,13 @@
 package com.dataark.server.task.flinksql;
 
+import java.util.List;
 import org.springframework.stereotype.Component;
 
 /**
- * 删除/更新任务时的活跃运行护栏（可扩展点）。
+ * 删除/更新任务时的活跃运行护栏。
  *
- * <p>R3-T02 尚无 {@code flink_sql_run} 表，这里明确返回「没有活跃运行」；
- * R3-T03 引入运行表后在此查询 SUBMITTING / RUNNING / STOPPING 等活跃态，
- * 调用方（任务服务）无需改动。护栏故意放在独立组件，避免本票伪造运行态。
+ * <p>活跃运行定义集中在 {@link FlinkSqlRunRepository}：SUBMITTING / RUNNING / STOPPING。
+ * 删除、更新、启动和目标独占检查共用同一清单，避免各路径各自解释“活跃”。
  */
 @Component
 public class FlinkSqlRunGuard {
@@ -23,5 +23,10 @@ public class FlinkSqlRunGuard {
      */
     public boolean hasActiveRun(String taskId) {
         return runRepository.findActive(taskId).isPresent();
+    }
+
+    /** 所有任务的活跃运行（含绑定的历史版本），供目标独占检查使用。 */
+    public List<FlinkSqlRunRecord> activeRuns() {
+        return runRepository.findActiveAll();
     }
 }

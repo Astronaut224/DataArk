@@ -277,24 +277,47 @@ public class FlinkSqlTaskService {
     // ------------------------------------------------------------------ 独占检查
 
     /**
-     * 目标 Doris 表独占：其它 CDC/ETL/SQL 任务以及其它 Flink SQL 任务的当前版本写同一张表时拒绝。
+     * 目标独占：身份为“目标 Doris 数据源 + 库 + 表”。其它 Flink SQL 任务的当前版本或任一活跃运行
+     * 绑定的历史版本写同一目标时拒绝；其它 CDC/ETL/SQL 任务按同一目标身份检查。
      */
     private void ensureTargetExclusive(String taskId, FlinkSqlTaskSpecDocument spec) {
         String target = qualifiedTarget(spec);
+        String sinkDatasourceId = spec.sinkDatasourceId();
         LinkedHashSet<String> conflicts = new LinkedHashSet<>();
         for (FlinkSqlTaskVersionRecord version : taskRepository.findCurrentVersions()) {
             if (version.taskId().equals(taskId)) {
                 continue;
             }
             FlinkSqlTaskSpecDocument other = readSpec(version);
-            if (target.equals(qualifiedTarget(other))) {
+            if (sameTarget(sinkDatasourceId, target, other)) {
                 String name = taskRepository.findById(version.taskId())
                         .map(FlinkSqlTaskRecord::name).orElse("(已删除)");
-                conflicts.add(name + "(" + version.taskId() + ")");
+                conflicts.add(name + "(" + version.taskId() + ", v" + version.version() + ")");
+            }
+        }
+        for (FlinkSqlRunRecord run : runGuard.activeRuns()) {
+            if (run.taskId().equals(taskId)) {
+                continue;
+            }
+            FlinkSqlTaskRecord otherTask = taskRepository.findById(run.taskId()).orElse(null);
+            if (otherTask != null && otherTask.currentVersion() == run.taskVersion()) {
+                continue; // 当前版本循环已覆盖，不重复报
+            }
+            String name = otherTask == null ? "(已删除)" : otherTask.name();
+            var bound = taskRepository.findVersion(run.taskId(), run.taskVersion());
+            if (bound.isEmpty()) {
+                conflicts.add(name + "(" + run.taskId() + ", v" + run.taskVersion()
+                        + ", 活跃运行，版本不可读)");
+                continue;
+            }
+            FlinkSqlTaskSpecDocument other = readSpec(bound.get());
+            if (sameTarget(sinkDatasourceId, target, other)) {
+                conflicts.add(name + "(" + run.taskId() + ", v" + run.taskVersion()
+                        + ", 活跃运行)");
             }
         }
         // 现有 CDC/ETL/SQL 任务当前版本：复用 TaskService 的写入者扫描，口径一致。
-        conflicts.addAll(taskService.sinkTableWriters(taskId, target));
+        conflicts.addAll(taskService.sinkTableWriters(taskId, sinkDatasourceId, target));
         if (!conflicts.isEmpty()) {
             throw new ApiException(HttpStatus.CONFLICT, ErrorCodes.FLINK_SQL_TARGET_CONFLICT,
                     "目标表 " + target + " 已被其它任务占用："
@@ -363,6 +386,12 @@ public class FlinkSqlTaskService {
             return spec.sinkTable();
         }
         return spec.sinkDatabase() + "." + spec.sinkTable();
+    }
+
+    private static boolean sameTarget(String sinkDatasourceId, String target,
+                                      FlinkSqlTaskSpecDocument other) {
+        return Objects.equals(sinkDatasourceId, other.sinkDatasourceId())
+                && target.equals(qualifiedTarget(other));
     }
 
     private static boolean drift(List<FlinkSqlProblem> problems, String field, String label,

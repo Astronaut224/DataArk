@@ -347,12 +347,26 @@ public class TaskService {
      * @return 形如 {@code "订单同步(task_ab12)"} 的描述清单；为空表示这张表只有本任务在写
      */
     public List<String> sinkTableWriters(String taskId, String sinkTable) {
+        return sinkTableWriters(taskId, null, sinkTable);
+    }
+
+    /**
+     * 同上，并限定目标数据源；不同数据源上的同名表不视为同一目标。
+     *
+     * @param sinkDatasourceId 目标数据源 ID；null 表示不按数据源过滤（兼容既有调用）
+     */
+    public List<String> sinkTableWriters(String taskId, String sinkDatasourceId, String sinkTable) {
         if (sinkTable == null || sinkTable.isBlank()) {
             return List.of();
         }
         List<String> writers = new ArrayList<>();
         for (TaskVersionRecord version : taskRepository.findCurrentVersions()) {
             if (version.taskId().equals(taskId)) {
+                continue;
+            }
+            TaskRecord otherTask = taskRepository.findById(version.taskId()).orElse(null);
+            if (sinkDatasourceId != null
+                    && (otherTask == null || !sinkDatasourceId.equals(otherTask.sinkDatasourceId()))) {
                 continue;
             }
             TaskSpecDocument otherDocument;
@@ -367,8 +381,7 @@ public class TaskService {
             boolean writes = otherDocument.routes().stream()
                     .anyMatch(route -> sinkTable.equals(route.sinkTable()));
             if (writes) {
-                String name = taskRepository.findById(version.taskId())
-                        .map(TaskRecord::name).orElse("(已删除)");
+                String name = otherTask == null ? "(已删除)" : otherTask.name();
                 writers.add(name + "(" + version.taskId() + ")");
             }
         }
