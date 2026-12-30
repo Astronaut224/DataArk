@@ -17,6 +17,9 @@ import com.dataark.server.task.dto.TableRouteRequest;
 import com.dataark.server.task.dto.TaskValidationResult;
 import com.dataark.server.task.dto.TaskVersionView;
 import com.dataark.server.task.dto.TaskView;
+import com.dataark.server.task.flinksql.FlinkSqlTargetClaimService;
+import com.dataark.server.task.run.RunRecord;
+import com.dataark.server.task.run.RunRepository;
 import com.dataark.server.task.spec.ColumnMapping;
 import com.dataark.server.task.spec.ComputedColumnSpec;
 import com.dataark.server.task.spec.EtlTableConfig;
@@ -73,6 +76,8 @@ public class TaskService {
     private final com.dataark.server.metadata.MetadataService metadataService;
     /** 并行度护栏（2026-12-12）：并行度 &gt; 1 时增量会静默丢失，默认只允许 1。 */
     private final com.dataark.server.task.run.ParallelismGuardProperties parallelismGuard;
+    private final RunRepository runRepository;
+    private final FlinkSqlTargetClaimService flinkSqlTargetClaims;
 
     /** server-id 分配空间：从 5400 起，每任务占 {@link #SERVER_ID_STEP} 个号，共 1000 个区间。 */
     static final int SERVER_ID_BASE = 5400;
@@ -97,7 +102,9 @@ public class TaskService {
             com.dataark.server.task.etl.EtlConfigValidator etlConfigValidator,
             com.dataark.server.metadata.MetadataService metadataService,
             com.dataark.server.task.run.ParallelismGuardProperties parallelismGuard,
-            com.dataark.server.task.etl.EtlSqlCompiler etlSqlCompiler) {
+            com.dataark.server.task.etl.EtlSqlCompiler etlSqlCompiler,
+            RunRepository runRepository,
+            FlinkSqlTargetClaimService flinkSqlTargetClaims) {
         this.taskRepository = taskRepository;
         this.datasourceRepository = datasourceRepository;
         this.assembler = assembler;
@@ -110,6 +117,8 @@ public class TaskService {
         this.metadataService = metadataService;
         this.parallelismGuard = parallelismGuard;
         this.etlSqlCompiler = etlSqlCompiler;
+        this.runRepository = runRepository;
+        this.flinkSqlTargetClaims = flinkSqlTargetClaims;
     }
 
     /**
@@ -127,7 +136,7 @@ public class TaskService {
             TaskProperties taskProperties,
             com.dataark.server.config.EngineProperties engineProperties) {
         this(taskRepository, datasourceRepository, assembler, objectMapper, auditLogRepository,
-                taskProperties, engineProperties, null, null, null, null, null);
+                taskProperties, engineProperties, null, null, null, null, null, null, null);
     }
 
     // ------------------------------------------------------------------ 写
@@ -138,6 +147,7 @@ public class TaskService {
         if (!validated.problems().isEmpty()) {
             throw ApiException.badRequest(String.join("；", validated.problems()));
         }
+        assertNoFlinkSqlTargetClaim(validated.document());
 
         String id = "task_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         Instant now = Instant.now();
@@ -177,6 +187,7 @@ public class TaskService {
         if (!validated.problems().isEmpty()) {
             throw ApiException.badRequest(String.join("；", validated.problems()));
         }
+        assertNoFlinkSqlTargetClaim(validated.document());
 
         int nextVersion = existing.currentVersion() + 1;
         Instant now = Instant.now();
@@ -386,6 +397,66 @@ public class TaskService {
             }
         }
         return writers;
+    }
+
+    /**
+     * 除本任务外，写这张目标表的 CDC/ETL 当前版本**或活跃运行绑定的旧版本**。
+     *
+     * <p>仅供 Flink SQL 目标独占反向检查使用；不改变 CDC/ETL 之间共享写确认/部分列/严格模式，
+     * 也不影响删除/核对复用的 {@link #sinkTableWriters(String, String)} 既有口径。
+     */
+    public List<String> sinkTableWritersIncludingActive(String taskId, String sinkDatasourceId,
+                                                         String sinkTable) {
+        List<String> writers = new ArrayList<>(
+                sinkTableWriters(taskId, sinkDatasourceId, sinkTable));
+        if (runRepository == null || sinkTable == null || sinkTable.isBlank()) {
+            return writers;
+        }
+        for (RunRecord run : runRepository.findActiveAll()) {
+            if (run.taskId().equals(taskId)) {
+                continue;
+            }
+            TaskRecord otherTask = taskRepository.findById(run.taskId()).orElse(null);
+            if (sinkDatasourceId != null
+                    && (otherTask == null || !sinkDatasourceId.equals(otherTask.sinkDatasourceId()))) {
+                continue;
+            }
+            if (otherTask != null && otherTask.currentVersion() == run.taskVersion()) {
+                continue; // 当前版本扫描已覆盖
+            }
+            TaskSpecDocument otherDocument;
+            try {
+                otherDocument = documentOfVersion(run.taskId(), run.taskVersion());
+            } catch (RuntimeException e) {
+                log.warn("读取活跃运行 {} 绑定的任务 {} v{} 快照失败：{}",
+                        run.id(), run.taskId(), run.taskVersion(), e.getMessage());
+                String name = otherTask == null ? "(已删除)" : otherTask.name();
+                writers.add(name + "(" + run.taskId() + ", v" + run.taskVersion()
+                        + ", 活跃运行，版本不可读)");
+                continue;
+            }
+            boolean writes = otherDocument.routes().stream()
+                    .anyMatch(route -> sinkTable.equals(route.sinkTable()));
+            if (writes) {
+                String name = otherTask == null ? "(已删除)" : otherTask.name();
+                writers.add(name + "(" + run.taskId() + ", v" + run.taskVersion() + ", 活跃运行)");
+            }
+        }
+        return writers;
+    }
+
+    /**
+     * CDC/ETL 保存/启动前检查目标是否被 Flink SQL 独占声明占用。
+     *
+     * <p>声明是 Flink SQL 创建的治理约束；CDC/ETL 只读检查，不创建声明，也不改变它们之间
+     * 的共享写确认、部分列确认与严格模式。
+     */
+    public void assertNoFlinkSqlTargetClaim(TaskSpecDocument document) {
+        if (flinkSqlTargetClaims == null || document == null || document.routes().isEmpty()) {
+            return;
+        }
+        flinkSqlTargetClaims.assertTargetsUnclaimed(document.sinkDatasourceId(),
+                document.routes().stream().map(TableRouteSpec::sinkTable).distinct().toList());
     }
 
     List<String> conflictWarnings(TaskSpecDocument document, String excludeTaskId) {

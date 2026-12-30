@@ -1,6 +1,9 @@
 package com.dataark.server.task;
 
 import com.dataark.server.common.api.ApiResponse;
+import com.dataark.server.common.api.ApiException;
+import com.dataark.server.common.api.ErrorCodes;
+import com.dataark.server.common.audit.AuditLogRepository;
 import com.dataark.server.common.web.TraceIdFilter;
 import com.dataark.server.task.dto.SaveTaskRequest;
 import com.dataark.server.task.dto.SchemaCheckRequest;
@@ -38,14 +41,17 @@ public class TaskController {
     /** S1 方案 A：任务级专属集群（默认关闭；关闭时所有方法都是空操作）。 */
     private final com.dataark.server.engine.cluster.DedicatedClusterService dedicatedClusters;
     private final com.dataark.server.task.compat.SchemaCheckService schemaCheckService;
+    private final AuditLogRepository auditLogRepository;
 
     public TaskController(
             TaskService taskService,
             com.dataark.server.task.compat.SchemaCheckService schemaCheckService,
-            com.dataark.server.engine.cluster.DedicatedClusterService dedicatedClusters) {
+            com.dataark.server.engine.cluster.DedicatedClusterService dedicatedClusters,
+            AuditLogRepository auditLogRepository) {
         this.taskService = taskService;
         this.dedicatedClusters = dedicatedClusters;
         this.schemaCheckService = schemaCheckService;
+        this.auditLogRepository = auditLogRepository;
     }
 
     @GetMapping
@@ -56,7 +62,12 @@ public class TaskController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<TaskView> create(@Valid @RequestBody SaveTaskRequest request) {
-        return ApiResponse.ok(taskService.create(request), traceId());
+        try {
+            return ApiResponse.ok(taskService.create(request), traceId());
+        } catch (ApiException e) {
+            auditTargetConflict(e, "new", request.name(), 1);
+            throw e;
+        }
     }
 
     /** 草稿试校验：返回问题列表 + 脱敏 YAML 预览，不产生任务与版本。 */
@@ -90,7 +101,12 @@ public class TaskController {
 
     @PutMapping("/{id}")
     public ApiResponse<TaskView> update(@PathVariable String id, @Valid @RequestBody SaveTaskRequest request) {
-        return ApiResponse.ok(taskService.update(id, request), traceId());
+        try {
+            return ApiResponse.ok(taskService.update(id, request), traceId());
+        } catch (ApiException e) {
+            auditTargetConflict(e, id, request.name(), nextVersionQuietly(id));
+            throw e;
+        }
     }
 
     @DeleteMapping("/{id}")
@@ -120,5 +136,28 @@ public class TaskController {
 
     private static String traceId() {
         return TraceIdFilter.currentTraceId();
+    }
+
+    /** 保存阶段的事务已回滚，这里在事务外记录目标冲突拒绝审计；只写治理信息，不写 SQL/凭据。 */
+    private void auditTargetConflict(ApiException error, String objectId, String name, int version) {
+        if (!ErrorCodes.FLINK_SQL_TARGET_CONFLICT.equals(error.code())) {
+            return;
+        }
+        String reason = error.getMessage() == null ? ""
+                : error.getMessage().replace('\n', ' ').replace('\r', ' ').trim();
+        if (reason.length() > 400) {
+            reason = reason.substring(0, 400) + "…";
+        }
+        auditLogRepository.recordFailure("TASK_SAVE_REJECT", "task", objectId,
+                "name=" + name + ",version=" + version + ",code=" + error.code()
+                        + ",reason=" + reason);
+    }
+
+    private int nextVersionQuietly(String id) {
+        try {
+            return taskService.get(id).currentVersion() + 1;
+        } catch (RuntimeException e) {
+            return 0;
+        }
     }
 }

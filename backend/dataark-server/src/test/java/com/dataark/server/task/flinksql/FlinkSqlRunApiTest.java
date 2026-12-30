@@ -45,6 +45,13 @@ import com.dataark.server.metadata.MetadataService;
 import com.dataark.server.metadata.TableSchema;
 import com.dataark.server.security.EncryptedSecret;
 import com.dataark.server.security.SecretCipher;
+import com.dataark.server.task.TaskService;
+import com.dataark.server.task.dto.ColumnMappingRequest;
+import com.dataark.server.task.dto.SaveTaskRequest;
+import com.dataark.server.task.dto.TableRouteRequest;
+import com.dataark.server.task.run.RunRecord;
+import com.dataark.server.task.run.RunRepository;
+import com.dataark.server.task.run.RunStatus;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
@@ -104,6 +111,10 @@ class FlinkSqlRunApiTest {
     private FlinkSqlRunLifecycle lifecycle;
     @Autowired
     private FlinkSqlTargetClaimService targetClaims;
+    @Autowired
+    private TaskService taskService;
+    @Autowired
+    private RunRepository cdcRunRepository;
     @Autowired
     private ObjectMapper objectMapper;
     @Autowired
@@ -176,6 +187,7 @@ class FlinkSqlRunApiTest {
         jdbcTemplate.update("DELETE FROM flink_sql_run");
         jdbcTemplate.update("DELETE FROM flink_sql_task_version");
         jdbcTemplate.update("DELETE FROM flink_sql_task");
+        jdbcTemplate.update("DELETE FROM sync_task_run");
         jdbcTemplate.update("DELETE FROM sync_task_version");
         jdbcTemplate.update("DELETE FROM sync_task");
         jdbcTemplate.update("DELETE FROM sync_datasource WHERE id IN ('src', 'sink')");
@@ -259,6 +271,24 @@ class FlinkSqlRunApiTest {
     private MvcResult start(String taskId) throws Exception {
         return mvc.perform(post("/api/v1/flink-sql/tasks/{id}/runs", taskId))
                 .andExpect(status().isCreated()).andReturn();
+    }
+
+    private SaveTaskRequest cdcRequest(String name, String sinkTable) {
+        List<ColumnMappingRequest> columns = List.of(
+                new ColumnMappingRequest("id", "order_id"),
+                new ColumnMappingRequest("customer_id", "customer_id"),
+                new ColumnMappingRequest("amount", "amount"),
+                new ColumnMappingRequest("status", "status"));
+        TableRouteRequest route = new TableRouteRequest("demo.orders", sinkTable, columns);
+        return new SaveTaskRequest(name, "跨通道目标检查", "src", "sink", List.of(route), 1,
+                "lenient", null, null, false, true);
+    }
+
+    private void insertCdcActiveRun(String taskId, int version) {
+        Instant now = Instant.now();
+        cdcRunRepository.insert(new RunRecord("run_cdc_old_" + version, taskId, version,
+                "job_cdc_old", RunStatus.RUNNING, "SUBMIT", 1, null, null, null, "running",
+                now, now, null, now));
     }
 
     @Test
@@ -583,6 +613,32 @@ class FlinkSqlRunApiTest {
                 Integer.class, taskId)).isZero();
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT COUNT(1) FROM flink_sql_target_claim", Integer.class)).isZero();
+    }
+
+    @Test
+    @DisplayName("Flink SQL 启动识别 CDC 活跃旧版本：409、不产生运行并写脱敏拒绝审计")
+    void flinkSqlStartRejectsCdcActiveOldTarget() throws Exception {
+        when(metadataService.readTable(eq("sink"), eq("order_wide_v2")))
+                .thenReturn(dorisSchema("order_wide_v2"));
+        String cdcId = taskService.create(cdcRequest("CDC 旧版本占用", "demo.order_wide")).id();
+        taskService.update(cdcId, cdcRequest("CDC 旧版本占用", "demo.order_wide_v2"));
+        String flinkTaskId = createTask("Flink 启动识别旧版本", VALID_SQL, "order_wide");
+        // 模拟“Flink SQL 保存后，CDC 旧版本运行才出现”的并发/恢复状态。
+        insertCdcActiveRun(cdcId, 1);
+
+        mvc.perform(post("/api/v1/flink-sql/tasks/{id}/runs", flinkTaskId))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(ErrorCodes.FLINK_SQL_TARGET_CONFLICT))
+                .andExpect(jsonPath("$.message", containsString("CDC 旧版本占用")))
+                .andExpect(jsonPath("$.message", containsString("v1")))
+                .andExpect(jsonPath("$.message", containsString("活跃运行")));
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(1) FROM flink_sql_run WHERE task_id = ?",
+                Integer.class, flinkTaskId)).isZero();
+        verify(auditLogRepository).recordFailure(eq("FLINK_SQL_RUN_REJECT"), eq("flink_sql_task"),
+                eq(flinkTaskId), argThat(detail -> detail.contains("FLINK_SQL_TARGET_CONFLICT")
+                        && detail.contains("CDC 旧版本占用")
+                        && !detail.contains("password") && !detail.contains("SELECT")));
     }
 
     @Test

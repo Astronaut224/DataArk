@@ -578,6 +578,19 @@ public class TaskRunService {
         return launchInternal(taskId, null, "SUBMIT", null, switchoverId);
     }
 
+    /** CDC/ETL 启动前检查 Flink SQL 独占声明；拒绝时写脱敏审计。 */
+    private void assertNoFlinkSqlTargetClaim(String taskId, int version, String objectType,
+                                             String objectId, TaskSpecDocument document) {
+        try {
+            taskService.assertNoFlinkSqlTargetClaim(document);
+        } catch (ApiException e) {
+            auditLogRepository.recordFailure("TASK_RUN_REJECT", objectType, objectId,
+                    "task=" + taskId + ",version=" + version + ",code=" + e.code()
+                            + ",reason=" + safeMessage(e));
+            throw e;
+        }
+    }
+
     /**
      * @param switchoverId 非 null 表示这是切换产生的新 run（跳过活跃 run 检查并打标记）
      */
@@ -597,6 +610,7 @@ public class TaskRunService {
         }
 
         TaskSpecDocument document = taskService.currentDocument(taskId);
+        assertNoFlinkSqlTargetClaim(taskId, task.currentVersion(), "task", taskId, document);
         // B07：有进行中的补数时，没有 sequence 保护就不允许同时跑实时同步
         guardAgainstActiveBackfill(task, document);
         // 只同步部分列时必须显式开启部分列更新，且目标表必须是 UNIQUE KEY：
@@ -758,6 +772,8 @@ public class TaskRunService {
                              ClusterEndpoint dedicatedEndpoint) {
         Path pipelineFile = null;
         try {
+            assertNoFlinkSqlTargetClaim(run.taskId(), run.taskVersion(), "task_run", run.id(),
+                    document);
             // ETL 安全闸门（权威判定）：提交/恢复/切换/排队推进都必须过这里。
             // 保存期的检查只是早期反馈——两条并发保存各自看起来都没问题，
             // 只有在这里（真正占资源之前）再判一次，才能保证不安全的作业跑不起来。

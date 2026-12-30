@@ -5,6 +5,7 @@ import com.dataark.server.common.api.ErrorCodes;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -148,6 +149,26 @@ public class FlinkSqlTargetClaimService {
     @Transactional
     public void releaseAllForTask(String taskId) {
         claimRepository.deleteByTask(taskId);
+    }
+
+    /**
+     * 供 CDC/ETL 保存/启动检查：目标被 Flink SQL 声明（含历史冲突占位）占用即拒绝。
+     *
+     * <p>只读取声明，不创建 CDC/ETL 声明，也不改变 CDC/ETL 之间的共享写政策。
+     */
+    public void assertTargetsUnclaimed(String sinkDatasourceId, List<String> qualifiedTables) {
+        if (sinkDatasourceId == null || sinkDatasourceId.isBlank() || qualifiedTables == null) {
+            return;
+        }
+        for (String table : qualifiedTables) {
+            if (table == null || table.isBlank()) {
+                continue;
+            }
+            FlinkSqlTargetIdentity target = new FlinkSqlTargetIdentity(sinkDatasourceId, table);
+            claimRepository.findByTarget(target).ifPresent(claim -> {
+                throw conflict(target, claim);
+            });
+        }
     }
 
     /**

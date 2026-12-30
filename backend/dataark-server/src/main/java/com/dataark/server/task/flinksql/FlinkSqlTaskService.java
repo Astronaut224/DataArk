@@ -332,7 +332,8 @@ public class FlinkSqlTaskService {
             }
         }
         // 现有 CDC/ETL/SQL 任务当前版本：复用 TaskService 的写入者扫描，口径一致。
-        conflicts.addAll(taskService.sinkTableWriters(taskId, sinkDatasourceId, target));
+        conflicts.addAll(taskService.sinkTableWritersIncludingActive(
+                taskId, sinkDatasourceId, target));
         if (!conflicts.isEmpty()) {
             throw new ApiException(HttpStatus.CONFLICT, ErrorCodes.FLINK_SQL_TARGET_CONFLICT,
                     "目标表 " + target + " 已被其它任务占用："

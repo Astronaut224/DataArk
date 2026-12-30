@@ -1,6 +1,9 @@
 package com.dataark.server.task.flinksql;
 
 import com.dataark.server.common.api.ApiResponse;
+import com.dataark.server.common.api.ApiException;
+import com.dataark.server.common.api.ErrorCodes;
+import com.dataark.server.common.audit.AuditLogRepository;
 import com.dataark.server.common.web.TraceIdFilter;
 import com.dataark.server.task.flinksql.dto.FlinkSqlSaveTaskRequest;
 import com.dataark.server.task.flinksql.dto.FlinkSqlTaskVersionView;
@@ -31,10 +34,13 @@ public class FlinkSqlTaskController {
 
     private final FlinkSqlTaskService taskService;
     private final FlinkSqlGate gate;
+    private final AuditLogRepository auditLogRepository;
 
-    public FlinkSqlTaskController(FlinkSqlTaskService taskService, FlinkSqlGate gate) {
+    public FlinkSqlTaskController(FlinkSqlTaskService taskService, FlinkSqlGate gate,
+                                  AuditLogRepository auditLogRepository) {
         this.taskService = taskService;
         this.gate = gate;
+        this.auditLogRepository = auditLogRepository;
     }
 
     @PostMapping
@@ -42,7 +48,12 @@ public class FlinkSqlTaskController {
     public ApiResponse<FlinkSqlTaskView> create(
             @Valid @RequestBody FlinkSqlSaveTaskRequest request) {
         gate.requireEnabled();
-        return ApiResponse.ok(taskService.create(request), TraceIdFilter.currentTraceId());
+        try {
+            return ApiResponse.ok(taskService.create(request), TraceIdFilter.currentTraceId());
+        } catch (ApiException e) {
+            auditTargetConflict(e, "new", request.name(), 1);
+            throw e;
+        }
     }
 
     @GetMapping
@@ -61,7 +72,12 @@ public class FlinkSqlTaskController {
     public ApiResponse<FlinkSqlTaskView> update(@PathVariable String id,
                                                 @Valid @RequestBody FlinkSqlSaveTaskRequest request) {
         gate.requireEnabled();
-        return ApiResponse.ok(taskService.update(id, request), TraceIdFilter.currentTraceId());
+        try {
+            return ApiResponse.ok(taskService.update(id, request), TraceIdFilter.currentTraceId());
+        } catch (ApiException e) {
+            auditTargetConflict(e, id, request.name(), nextVersionQuietly(id));
+            throw e;
+        }
     }
 
     @DeleteMapping("/{id}")
@@ -88,5 +104,28 @@ public class FlinkSqlTaskController {
     public ApiResponse<FlinkSqlValidateResponse> validate(@PathVariable String id) {
         gate.requireEnabled();
         return ApiResponse.ok(taskService.validateStored(id), TraceIdFilter.currentTraceId());
+    }
+
+    /** 保存事务已回滚后记录目标冲突拒绝审计；只写任务/版本/目标等治理信息。 */
+    private void auditTargetConflict(ApiException error, String objectId, String name, int version) {
+        if (!ErrorCodes.FLINK_SQL_TARGET_CONFLICT.equals(error.code())) {
+            return;
+        }
+        String reason = error.getMessage() == null ? ""
+                : error.getMessage().replace('\n', ' ').replace('\r', ' ').trim();
+        if (reason.length() > 400) {
+            reason = reason.substring(0, 400) + "…";
+        }
+        auditLogRepository.recordFailure("FLINK_SQL_TASK_REJECT", "flink_sql_task", objectId,
+                "name=" + name + ",version=" + version + ",code=" + error.code()
+                        + ",reason=" + reason);
+    }
+
+    private int nextVersionQuietly(String id) {
+        try {
+            return taskService.get(id).currentVersion() + 1;
+        } catch (RuntimeException e) {
+            return 0;
+        }
     }
 }

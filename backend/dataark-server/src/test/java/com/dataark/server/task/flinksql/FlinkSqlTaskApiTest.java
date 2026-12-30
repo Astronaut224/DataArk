@@ -2,6 +2,7 @@ package com.dataark.server.task.flinksql;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -30,11 +31,21 @@ import com.dataark.server.metadata.DorisKeyModel;
 import com.dataark.server.metadata.IndexInfo;
 import com.dataark.server.metadata.MetadataService;
 import com.dataark.server.metadata.TableSchema;
+import com.dataark.server.security.EncryptedSecret;
 import com.dataark.server.task.TaskRecord;
 import com.dataark.server.task.TaskRepository;
+import com.dataark.server.task.TaskService;
 import com.dataark.server.task.TaskStatus;
 import com.dataark.server.task.TaskVersionRecord;
+import com.dataark.server.task.dto.ColumnMappingRequest;
+import com.dataark.server.task.dto.SaveTaskRequest;
+import com.dataark.server.task.dto.TableRouteRequest;
+import com.dataark.server.task.engine.CdcEngineClient;
 import com.dataark.server.task.flinksql.dto.FlinkSqlSaveTaskRequest;
+import com.dataark.server.task.run.RunRecord;
+import com.dataark.server.task.run.RunRepository;
+import com.dataark.server.task.run.RunStatus;
+import com.dataark.server.task.run.TaskRunService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
@@ -93,6 +104,12 @@ class FlinkSqlTaskApiTest {
     @Autowired
     private FlinkSqlTargetClaimService targetClaims;
     @Autowired
+    private RunRepository runRepository;
+    @Autowired
+    private TaskRunService taskRunService;
+    @Autowired
+    private TaskService cdcTaskService;
+    @Autowired
     private ObjectMapper objectMapper;
 
     @MockitoBean
@@ -105,6 +122,8 @@ class FlinkSqlTaskApiTest {
     private AuditLogRepository auditLogRepository;
     @MockitoBean
     private FlinkSqlRunGuard runGuard;
+    @MockitoBean
+    private CdcEngineClient engineClient;
 
     private static ColumnInfo column(String name, String type, boolean nullable, String key, int position) {
         return new ColumnInfo(name, type, nullable, null, key, null, position);
@@ -116,7 +135,11 @@ class FlinkSqlTaskApiTest {
     }
 
     private static TableSchema dorisSchema() {
-        return new TableSchema("demo", "order_wide", "BASE TABLE", null, "Doris", List.of(
+        return dorisSchema("order_wide");
+    }
+
+    private static TableSchema dorisSchema(String table) {
+        return new TableSchema("demo", table, "BASE TABLE", null, "Doris", List.of(
                 column("order_id", "int", false, null, 1),
                 column("customer_id", "int", false, null, 2),
                 column("amount", "decimal(12,2)", false, null, 3),
@@ -147,6 +170,7 @@ class FlinkSqlTaskApiTest {
         jdbcTemplate.update("DELETE FROM flink_sql_target_claim");
         jdbcTemplate.update("DELETE FROM flink_sql_task_version");
         jdbcTemplate.update("DELETE FROM flink_sql_task");
+        jdbcTemplate.update("DELETE FROM sync_task_run");
         jdbcTemplate.update("DELETE FROM sync_task_version");
         jdbcTemplate.update("DELETE FROM sync_task");
         jdbcTemplate.update("DELETE FROM sync_datasource WHERE id IN ('src', 'sink', 'sink2')");
@@ -158,6 +182,10 @@ class FlinkSqlTaskApiTest {
                 .thenReturn(Optional.of(record("src", DataSourceType.MYSQL, 3306, null)));
         when(dataSourceRepository.findById("sink"))
                 .thenReturn(Optional.of(record("sink", DataSourceType.DORIS, 9030, 8030)));
+        when(dataSourceRepository.findSecret("src"))
+                .thenReturn(Optional.of(new EncryptedSecret("ct-src", "nonce-src", "key1")));
+        when(dataSourceRepository.findSecret("sink"))
+                .thenReturn(Optional.of(new EncryptedSecret("ct-sink", "nonce-sink", "key1")));
         when(metadataService.readTable(eq("src"), eq("orders"))).thenReturn(ordersSchema());
         when(metadataService.readTable(eq("src"), eq("customers"))).thenReturn(
                 mysqlSchema("customers", List.of(
@@ -414,6 +442,12 @@ class FlinkSqlTaskApiTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("FLINK_SQL_TARGET_CONFLICT"))
                 .andExpect(jsonPath("$.message", containsString("第一个任务")));
+        verify(auditLogRepository).recordFailure(eq("FLINK_SQL_TASK_REJECT"),
+                eq("flink_sql_task"), eq("new"),
+                argThat(detail -> detail.contains("FLINK_SQL_TARGET_CONFLICT")
+                        && detail.contains("第二个任务") && detail.contains("第一个任务")
+                        && detail.contains("version=1")
+                        && !detail.contains("password") && !detail.contains("SELECT")));
         assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task"), Integer.class)).isEqualTo(1);
         mvc.perform(get("/api/v1/flink-sql/tasks/{id}", firstId))
                 .andExpect(status().isOk())
@@ -541,6 +575,73 @@ class FlinkSqlTaskApiTest {
         }
     }
 
+    private SaveTaskRequest cdcRequest(String name, String sinkTable,
+                                       List<ColumnMappingRequest> columns,
+                                       boolean partialColumnUpdate) {
+        TableRouteRequest route = new TableRouteRequest("demo.orders", sinkTable, columns);
+        return new SaveTaskRequest(name, "跨通道目标检查", "src", "sink", List.of(route), 1,
+                "lenient", null, null, partialColumnUpdate, true);
+    }
+
+    private Map<String, Object> cdcPayload(String name, String sinkTable,
+                                           List<ColumnMappingRequest> columns,
+                                           boolean partialColumnUpdate) {
+        Map<String, Object> route = new LinkedHashMap<>();
+        route.put("sourceTable", "demo.orders");
+        route.put("sinkTable", sinkTable);
+        route.put("columns", columns.stream()
+                .map(column -> Map.of("sourceColumn", column.sourceColumn(),
+                        "sinkColumn", column.sinkColumn())).toList());
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("name", name);
+        payload.put("description", "跨通道目标审计");
+        payload.put("sourceDatasourceId", "src");
+        payload.put("sinkDatasourceId", "sink");
+        payload.put("tables", List.of(route));
+        payload.put("parallelism", 1);
+        payload.put("schemaChangeBehavior", "lenient");
+        payload.put("partialColumnUpdate", partialColumnUpdate);
+        payload.put("sharedTableWriteAcknowledged", true);
+        return payload;
+    }
+
+    private static List<ColumnMappingRequest> fullCdcColumns() {
+        return List.of(
+                new ColumnMappingRequest("id", "order_id"),
+                new ColumnMappingRequest("customer_id", "customer_id"),
+                new ColumnMappingRequest("amount", "amount"),
+                new ColumnMappingRequest("status", "status"));
+    }
+
+    private static List<ColumnMappingRequest> partialCdcColumns() {
+        return List.of(
+                new ColumnMappingRequest("id", "order_id"),
+                new ColumnMappingRequest("amount", "amount"));
+    }
+
+    private void insertCdcActiveRun(String taskId, int version) {
+        Instant now = Instant.now();
+        runRepository.insert(new RunRecord("run_cdc_old_" + version, taskId, version,
+                "job_cdc_old", RunStatus.RUNNING, "SUBMIT", 1, null, null, null, "running",
+                now, now, null, now));
+    }
+
+    private void insertLegacyFlinkSqlTargetClaim(String name, String targetTable) throws Exception {
+        String taskId = "fsql_legacy_claim";
+        Instant now = Instant.now();
+        flinkSqlTaskRepository.insert(new FlinkSqlTaskRecord(taskId, name, null, "src", "sink",
+                1, "31000-31004", "31005-31009", "tester", now, now));
+        String specJson = objectMapper.writeValueAsString(Map.of(
+                "sinkDatasourceId", "sink", "sinkDatabase", "demo", "sinkTable", targetTable));
+        flinkSqlTaskRepository.insertVersion(new FlinkSqlTaskVersionRecord("fsqlv_" + taskId,
+                taskId, 1, specJson, TaskRepository.checksumOf(specJson), null, now, "tester"));
+        jdbcTemplate.update("""
+                INSERT INTO flink_sql_target_claim
+                    (sink_datasource_id, target_table, task_id, task_version, created_at, updated_at)
+                VALUES ('sink', ?, ?, 1, ?, ?)
+                """, targetTable, taskId, now.toString(), now.toString());
+    }
+
     @Test
     @DisplayName("目标声明表：同一目标无法插入第二个 owner（数据库唯一约束兜底）")
     void targetClaimUniqueConstraintRejectsSecondOwner() throws Exception {
@@ -617,5 +718,98 @@ class FlinkSqlTaskApiTest {
                 """, Integer.class)).isZero();
         assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_target_claim"), Integer.class))
                 .isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("CDC 保存不能绕过 Flink SQL 独占声明：共享写确认与部分列确认均 409")
+    void cdcSaveRejectsFlinkSqlClaimEvenWithSharedWriteAck() throws Exception {
+        createTask("Flink 独占声明", VALID_SQL);
+
+        ApiException shared = catchThrowableOfType(
+                () -> cdcTaskService.create(cdcRequest("CDC 共享写确认", "demo.order_wide",
+                        fullCdcColumns(), false)), ApiException.class);
+        assertThat(shared.code()).isEqualTo(ErrorCodes.FLINK_SQL_TARGET_CONFLICT);
+        assertThat(shared.getMessage()).contains("Flink 独占声明");
+
+        ApiException partial = catchThrowableOfType(
+                () -> cdcTaskService.create(cdcRequest("CDC 部分列确认", "demo.order_wide",
+                        partialCdcColumns(), true)), ApiException.class);
+        assertThat(partial.code()).isEqualTo(ErrorCodes.FLINK_SQL_TARGET_CONFLICT);
+        assertThat(partial.getMessage()).contains("Flink 独占声明");
+        assertThat(jdbcTemplate.queryForObject(countSql("sync_task"), Integer.class)).isZero();
+    }
+
+    @Test
+    @DisplayName("CDC 保存目标冲突写入脱敏审计（TASK_SAVE_REJECT）")
+    void cdcSaveTargetConflictIsAudited() throws Exception {
+        createTask("Flink 独占审计", VALID_SQL);
+        mvc.perform(post("/api/v1/tasks")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(cdcPayload("CDC 保存冲突审计",
+                                "demo.order_wide", fullCdcColumns(), false))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(ErrorCodes.FLINK_SQL_TARGET_CONFLICT))
+                .andExpect(jsonPath("$.message", containsString("Flink 独占审计")));
+        verify(auditLogRepository).recordFailure(eq("TASK_SAVE_REJECT"), eq("task"), eq("new"),
+                argThat(detail -> detail.contains("FLINK_SQL_TARGET_CONFLICT")
+                        && detail.contains("CDC 保存冲突审计")
+                        && detail.contains("Flink 独占审计")
+                        && detail.contains("version=1")
+                        && !detail.contains("password") && !detail.contains("SELECT")));
+        assertThat(jdbcTemplate.queryForObject(countSql("sync_task"), Integer.class)).isZero();
+    }
+
+    @Test
+    @DisplayName("CDC 启动不能绕过 Flink SQL 独占声明：409 并写脱敏审计")
+    void cdcStartRejectsFlinkSqlClaimWithAudit() throws Exception {
+        when(engineClient.configured()).thenReturn(true);
+        String cdcId = cdcTaskService.create(cdcRequest("CDC 启动冲突", "demo.order_wide",
+                fullCdcColumns(), false)).id();
+        insertLegacyFlinkSqlTargetClaim("Flink 启动独占", "demo.order_wide");
+
+        ApiException error = catchThrowableOfType(() -> taskRunService.submit(cdcId, null),
+                ApiException.class);
+        assertThat(error.code()).isEqualTo(ErrorCodes.FLINK_SQL_TARGET_CONFLICT);
+        assertThat(error.getMessage()).contains("Flink 启动独占");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(1) FROM sync_task_run WHERE task_id = ?", Integer.class, cdcId))
+                .isZero();
+        verify(auditLogRepository).recordFailure(eq("TASK_RUN_REJECT"), eq("task"), eq(cdcId),
+                argThat(detail -> detail.contains("FLINK_SQL_TARGET_CONFLICT")
+                        && detail.contains("Flink 启动独占")
+                        && !detail.contains("password") && !detail.contains("SELECT")));
+    }
+
+    @Test
+    @DisplayName("Flink SQL 保存识别 CDC 活跃旧版本：CDC 换目标后旧运行仍占用原目标")
+    void flinkSqlSaveSeesCdcActiveOldTarget() throws Exception {
+        when(metadataService.readTable(eq("sink"), eq("order_wide_v2")))
+                .thenReturn(dorisSchema("order_wide_v2"));
+        String cdcId = cdcTaskService.create(cdcRequest("CDC 活跃旧版本", "demo.order_wide",
+                fullCdcColumns(), false)).id();
+        insertCdcActiveRun(cdcId, 1);
+        cdcTaskService.update(cdcId, cdcRequest("CDC 活跃旧版本", "demo.order_wide_v2",
+                fullCdcColumns(), false));
+
+        mvc.perform(post("/api/v1/flink-sql/tasks")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body("Flink 看到 CDC 活跃旧版本", VALID_SQL)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(ErrorCodes.FLINK_SQL_TARGET_CONFLICT))
+                .andExpect(jsonPath("$.message", containsString("CDC 活跃旧版本")))
+                .andExpect(jsonPath("$.message", containsString("v1")))
+                .andExpect(jsonPath("$.message", containsString("活跃运行")));
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task"), Integer.class)).isZero();
+    }
+
+    @Test
+    @DisplayName("CDC/ETL 共享写政策不变：无 Flink SQL 声明时同表双写确认仍可保存")
+    void cdcSharedWriteBetweenCdcTasksStillAllowed() {
+        cdcTaskService.create(cdcRequest("CDC 共享 A", "demo.order_wide", fullCdcColumns(), false));
+        cdcTaskService.create(cdcRequest("CDC 共享 B", "demo.order_wide", fullCdcColumns(), false));
+
+        assertThat(jdbcTemplate.queryForObject(countSql("sync_task"), Integer.class)).isEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_target_claim"), Integer.class))
+                .isZero();
     }
 }
