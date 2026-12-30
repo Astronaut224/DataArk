@@ -19,6 +19,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -102,6 +103,8 @@ class FlinkSqlRunApiTest {
     @Autowired
     private FlinkSqlRunLifecycle lifecycle;
     @Autowired
+    private FlinkSqlTargetClaimService targetClaims;
+    @Autowired
     private ObjectMapper objectMapper;
     @Autowired
     private ApplicationContext applicationContext;
@@ -169,6 +172,7 @@ class FlinkSqlRunApiTest {
     void setUp() throws Exception {
         Files.createDirectories(stateDir.resolve("lib"));
         clearInvocations(auditLogRepository, dedicatedClusters, runner, secretCipher);
+        jdbcTemplate.update("DELETE FROM flink_sql_target_claim");
         jdbcTemplate.update("DELETE FROM flink_sql_run");
         jdbcTemplate.update("DELETE FROM flink_sql_task_version");
         jdbcTemplate.update("DELETE FROM flink_sql_task");
@@ -526,6 +530,59 @@ class FlinkSqlRunApiTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body("抢旧目标", VALID_SQL, "order_wide")))
                 .andExpect(status().isCreated());
+    }
+
+    @Test
+    @DisplayName("目标声明：回填当前版本与活跃旧版本，重复幂等；终态释放旧目标，删除释放全部")
+    void targetClaimsBackfillAndLifecycleRelease() throws Exception {
+        when(metadataService.readTable(eq("sink"), eq("order_wide_v2")))
+                .thenReturn(dorisSchema("order_wide_v2"));
+        String taskId = createTask("声明生命周期", VALID_SQL, "order_wide");
+        JsonNode started = objectMapper.readTree(
+                start(taskId).getResponse().getContentAsString()).path("data");
+        String runId = started.path("id").asText();
+        mvc.perform(put("/api/v1/flink-sql/tasks/{id}", taskId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body("声明生命周期", VALID_SQL, "order_wide_v2")))
+                .andExpect(status().isOk());
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(1) FROM flink_sql_target_claim WHERE task_id = ?",
+                Integer.class, taskId)).isEqualTo(2);
+
+        // 模拟升级前已有数据：清空声明后全量回填，应重建当前版本 U 与活跃旧版本 T。
+        jdbcTemplate.update("DELETE FROM flink_sql_target_claim");
+        assertThat(targetClaims.reconcileAll()).isGreaterThanOrEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(1) FROM flink_sql_target_claim WHERE task_id = ?",
+                Integer.class, taskId)).isEqualTo(2);
+        assertThat(targetClaims.reconcileAll()).isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(1) FROM flink_sql_target_claim WHERE task_id = ?",
+                Integer.class, taskId)).isEqualTo(2);
+
+        when(runner.status(eq(JOB_ID), eq(ENDPOINT))).thenReturn(
+                new JobStatus(JOB_ID, started.path("jobName").asText(), "CANCELED",
+                        Instant.now(), Instant.now()));
+        mvc.perform(post("/api/v1/flink-sql/runs/{runId}/stop", runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("STOPPING"));
+        lifecycle.reconcileActiveRuns();
+
+        // 旧运行终态后只保留当前版本 U 的声明。
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(1) FROM flink_sql_target_claim WHERE task_id = ?",
+                Integer.class, taskId)).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT target_table FROM flink_sql_target_claim WHERE task_id = ?",
+                String.class, taskId)).isEqualTo("demo.order_wide_v2");
+
+        mvc.perform(delete("/api/v1/flink-sql/tasks/{id}", taskId))
+                .andExpect(status().isOk());
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(1) FROM flink_sql_target_claim WHERE task_id = ?",
+                Integer.class, taskId)).isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(1) FROM flink_sql_target_claim", Integer.class)).isZero();
     }
 
     @Test

@@ -136,6 +136,7 @@ Flink SQL 首期已经能保存不可变版本、离线校验并提交双表 INN
 - 目标身份升级到“数据源 + 库 + 表”后，不同 Doris 数据源上的同名表不再互相冲突；同一数据源同一目标表的冲突仍使用稳定错误码并指出冲突任务。
 - 迁移为现有 Flink SQL 任务保守建立声明：能从当前版本或活跃运行唯一确定 owner 的目标建立声明；存在多写入者或无法唯一判定的目标不自动选赢家、不修改任务，继续阻止新写入，等待人工处理。迁移不触碰 Doris 物理表，不执行任何 DDL/DML。
 - 声明只用于平台治理判断；不自动建表、改列、清空或重写 Doris 数据。
+- 实现落地（R3-R04）：声明表为 `flink_sql_target_claim`，主键 `(sink_datasource_id, target_table)`，`target_table` 为规范化 `库.表`；`task_id` / `task_version` 记录 owner，`task_id IS NULL` 的行是历史多写入者冲突占位。启动时保守全量回填，后台巡检每轮重算并重试释放；并发唯一约束（含 SQLite 未自动翻译的约束异常）统一映射为 `FLINK_SQL_TARGET_CONFLICT`。
 
 ### 4. 契约、审计与界面
 

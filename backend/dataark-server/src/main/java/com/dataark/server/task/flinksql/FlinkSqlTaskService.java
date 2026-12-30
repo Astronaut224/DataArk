@@ -21,8 +21,10 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -48,6 +50,7 @@ public class FlinkSqlTaskService {
     private final FlinkSqlValidateService validateService;
     private final FlinkSqlServerIdAllocator serverIdAllocator;
     private final FlinkSqlRunGuard runGuard;
+    private final FlinkSqlTargetClaimService targetClaims;
     private final TaskService taskService;
     private final AuditLogRepository auditLogRepository;
     private final ObjectMapper objectMapper;
@@ -56,6 +59,7 @@ public class FlinkSqlTaskService {
                                FlinkSqlValidateService validateService,
                                FlinkSqlServerIdAllocator serverIdAllocator,
                                FlinkSqlRunGuard runGuard,
+                               FlinkSqlTargetClaimService targetClaims,
                                TaskService taskService,
                                AuditLogRepository auditLogRepository,
                                ObjectMapper objectMapper) {
@@ -63,6 +67,7 @@ public class FlinkSqlTaskService {
         this.validateService = validateService;
         this.serverIdAllocator = serverIdAllocator;
         this.runGuard = runGuard;
+        this.targetClaims = targetClaims;
         this.taskService = taskService;
         this.auditLogRepository = auditLogRepository;
         this.objectMapper = objectMapper;
@@ -146,6 +151,8 @@ public class FlinkSqlTaskService {
                     "Flink SQL 校验未通过，不能启动", check);
         }
         ensureTargetExclusive(id, check.spec());
+        targetClaims.ensureClaimed(id, FlinkSqlTargetIdentity.of(check.spec()),
+                task.currentVersion());
         serverIdAllocator.ensureAvailable(id, check.spec().leftServerId(),
                 check.spec().rightServerId());
         return new StartableVersion(task, current, check.spec(), check.evaluation());
@@ -219,6 +226,8 @@ public class FlinkSqlTaskService {
                 ids.left(), ids.right(), actor, now, now);
         FlinkSqlTaskVersionRecord version = versionRecord(id, versionNumber, spec, now, actor);
         taskRepository.insert(task);
+        targetClaims.reconcileForTask(id,
+                Map.of(FlinkSqlTargetIdentity.of(spec), versionNumber));
         taskRepository.insertVersion(version);
         auditLogRepository.record("FLINK_SQL_TASK_CREATE", "flink_sql_task", id,
                 "name=" + name + ",version=" + versionNumber + ",target=" + qualifiedTarget(spec));
@@ -242,6 +251,10 @@ public class FlinkSqlTaskService {
         ServerIdPair ids = new ServerIdPair(existing.leftServerId(), existing.rightServerId());
         FlinkSqlTaskSpecDocument spec = buildSpec(evaluation, request.sqlText(), ids, labelPrefix);
         ensureTargetExclusive(id, spec);
+        Map<FlinkSqlTargetIdentity, Integer> desired =
+                new LinkedHashMap<>(targetClaims.activeVersionedTargets(id));
+        desired.put(FlinkSqlTargetIdentity.of(spec), nextVersion);
+        targetClaims.reconcileForTask(id, desired);
 
         Instant now = Instant.now();
         String actor = ActorContext.current();
@@ -267,9 +280,11 @@ public class FlinkSqlTaskService {
             throw new ApiException(HttpStatus.CONFLICT, ErrorCodes.FLINK_SQL_TASK_ACTIVE_RUN,
                     "Flink SQL 任务「" + task.name() + "」存在活跃运行，不能删除；请先停止运行");
         }
+        targetClaims.releaseAllForTask(id);
         if (!taskRepository.deleteById(id)) {
             throw ApiException.notFound("Flink SQL 任务不存在：" + id);
         }
+        targetClaims.reconcileAll();
         auditLogRepository.record("FLINK_SQL_TASK_DELETE", "flink_sql_task", id,
                 "name=" + task.name() + ",version=" + task.currentVersion());
     }
@@ -378,7 +393,7 @@ public class FlinkSqlTaskService {
                 evaluation.targetFingerprint());
     }
 
-    private static String qualifiedTarget(FlinkSqlTaskSpecDocument spec) {
+    static String qualifiedTarget(FlinkSqlTaskSpecDocument spec) {
         if (isBlank(spec.sinkDatabase())) {
             return spec.sinkTable();
         }

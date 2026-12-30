@@ -18,6 +18,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.dataark.engine.flinksql.FlinkSqlCompileResult;
 import com.dataark.engine.flinksql.FlinkSqlOfflineCompiler;
+import com.dataark.server.common.api.ApiException;
+import com.dataark.server.common.api.ErrorCodes;
 import com.dataark.server.common.audit.AuditLogRepository;
 import com.dataark.server.datasource.DataSourceRecord;
 import com.dataark.server.datasource.DataSourceRepository;
@@ -32,6 +34,7 @@ import com.dataark.server.task.TaskRecord;
 import com.dataark.server.task.TaskRepository;
 import com.dataark.server.task.TaskStatus;
 import com.dataark.server.task.TaskVersionRecord;
+import com.dataark.server.task.flinksql.dto.FlinkSqlSaveTaskRequest;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
@@ -39,12 +42,18 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -77,6 +86,12 @@ class FlinkSqlTaskApiTest {
     private JdbcTemplate jdbcTemplate;
     @Autowired
     private TaskRepository cdcTaskRepository;
+    @Autowired
+    private FlinkSqlTaskService taskService;
+    @Autowired
+    private FlinkSqlTaskRepository flinkSqlTaskRepository;
+    @Autowired
+    private FlinkSqlTargetClaimService targetClaims;
     @Autowired
     private ObjectMapper objectMapper;
 
@@ -129,6 +144,7 @@ class FlinkSqlTaskApiTest {
     @BeforeEach
     void setUp() {
         clearInvocations(auditLogRepository);
+        jdbcTemplate.update("DELETE FROM flink_sql_target_claim");
         jdbcTemplate.update("DELETE FROM flink_sql_task_version");
         jdbcTemplate.update("DELETE FROM flink_sql_task");
         jdbcTemplate.update("DELETE FROM sync_task_version");
@@ -482,6 +498,124 @@ class FlinkSqlTaskApiTest {
                 .andExpect(jsonPath("$.data.problems[?(@.code == 'F180')].field")
                         .value(org.hamcrest.Matchers.contains("leftTable")));
         assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task_version"), Integer.class))
+                .isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("目标声明：并发保存同一目标只有一个成功，失败方指出冲突任务且无部分落库")
+    void concurrentSaveSameTargetOnlyOneSucceeds() throws Exception {
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<String> first = pool.submit(() -> save("并发保存A", start));
+            Future<String> second = pool.submit(() -> save("并发保存B", start));
+            start.countDown();
+            String resultA = first.get(30, TimeUnit.SECONDS);
+            String resultB = second.get(30, TimeUnit.SECONDS);
+
+            assertThat(List.of(resultA, resultB)).anyMatch("OK"::equals);
+            String failure = List.of(resultA, resultB).stream()
+                    .filter(value -> !"OK".equals(value)).findFirst().orElseThrow();
+            assertThat(failure).contains(ErrorCodes.FLINK_SQL_TARGET_CONFLICT);
+            assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task"), Integer.class))
+                    .isEqualTo(1);
+            assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task_version"), Integer.class))
+                    .isEqualTo(1);
+            assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_target_claim"), Integer.class))
+                    .isEqualTo(1);
+            String winner = jdbcTemplate.queryForObject("SELECT name FROM flink_sql_task", String.class);
+            assertThat(failure).contains(winner);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private String save(String name, CountDownLatch start) throws Exception {
+        start.await();
+        try {
+            taskService.create(new FlinkSqlSaveTaskRequest(name, "并发保存", "src", "orders",
+                    "customers", "sink", "order_wide", VALID_SQL));
+            return "OK";
+        } catch (ApiException e) {
+            return e.code() + "|" + e.getMessage();
+        }
+    }
+
+    @Test
+    @DisplayName("目标声明表：同一目标无法插入第二个 owner（数据库唯一约束兜底）")
+    void targetClaimUniqueConstraintRejectsSecondOwner() throws Exception {
+        createTask("唯一约束任务", VALID_SQL);
+        Instant now = Instant.now();
+
+        assertThatThrownBy(() -> jdbcTemplate.update("""
+                INSERT INTO flink_sql_target_claim
+                    (sink_datasource_id, target_table, task_id, task_version, created_at, updated_at)
+                VALUES ('sink', 'demo.order_wide', NULL, NULL, ?, ?)
+                """, now.toString(), now.toString()))
+                .isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("flink_sql_target_claim");
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_target_claim"), Integer.class))
+                .isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("迁移回填：历史多写入者不自动选赢家，写冲突占位并阻止新写入；重复执行幂等")
+    void backfillMarksHistoricalMultiWriterConflict() throws Exception {
+        Instant now = Instant.now();
+        String specJson = objectMapper.writeValueAsString(Map.of(
+                "sinkDatasourceId", "sink", "sinkDatabase", "demo", "sinkTable", "order_wide"));
+        flinkSqlTaskRepository.insert(new FlinkSqlTaskRecord("fsql_hist_a", "历史任务A", null,
+                "src", "sink", 1, "20000-20004", "20005-20009", "tester", now, now));
+        flinkSqlTaskRepository.insert(new FlinkSqlTaskRecord("fsql_hist_b", "历史任务B", null,
+                "src", "sink", 1, "20010-20014", "20015-20019", "tester", now, now));
+        flinkSqlTaskRepository.insertVersion(new FlinkSqlTaskVersionRecord("fsqlv_hist_a",
+                "fsql_hist_a", 1, specJson, TaskRepository.checksumOf(specJson), null, now, "tester"));
+        flinkSqlTaskRepository.insertVersion(new FlinkSqlTaskVersionRecord("fsqlv_hist_b",
+                "fsql_hist_b", 1, specJson, TaskRepository.checksumOf(specJson), null, now, "tester"));
+
+        int first = targetClaims.reconcileAll();
+        assertThat(first).isGreaterThanOrEqualTo(1);
+        Map<String, Object> claim = jdbcTemplate.queryForMap("""
+                SELECT task_id, task_version FROM flink_sql_target_claim
+                 WHERE sink_datasource_id = 'sink' AND target_table = 'demo.order_wide'
+                """);
+        assertThat(claim.get("task_id")).isNull();
+        assertThat(claim.get("task_version")).isNull();
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task"), Integer.class)).isEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task_version"), Integer.class))
+                .isEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT name FROM flink_sql_task WHERE id = 'fsql_hist_a'", String.class))
+                .isEqualTo("历史任务A");
+
+        assertThat(targetClaims.reconcileAll()).isZero();
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_target_claim"), Integer.class))
+                .isEqualTo(1);
+        mvc.perform(post("/api/v1/flink-sql/tasks")
+                        .contentType(MediaType.APPLICATION_JSON).content(body("抢历史目标", VALID_SQL)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(ErrorCodes.FLINK_SQL_TARGET_CONFLICT))
+                .andExpect(jsonPath("$.message", containsString("历史任务A")));
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_task"), Integer.class)).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("声明重算：当前版本不再使用的孤立声明会被清理，可重试")
+    void reconcileAllRemovesOrphanClaim() throws Exception {
+        String taskId = createTask("孤立声明任务", VALID_SQL);
+        Instant now = Instant.now();
+        jdbcTemplate.update("""
+                INSERT INTO flink_sql_target_claim
+                    (sink_datasource_id, target_table, task_id, task_version, created_at, updated_at)
+                VALUES ('sink', 'demo.order_orphan', ?, 1, ?, ?)
+                """, taskId, now.toString(), now.toString());
+
+        assertThat(targetClaims.reconcileAll()).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(1) FROM flink_sql_target_claim
+                 WHERE sink_datasource_id = 'sink' AND target_table = 'demo.order_orphan'
+                """, Integer.class)).isZero();
+        assertThat(jdbcTemplate.queryForObject(countSql("flink_sql_target_claim"), Integer.class))
                 .isEqualTo(1);
     }
 }

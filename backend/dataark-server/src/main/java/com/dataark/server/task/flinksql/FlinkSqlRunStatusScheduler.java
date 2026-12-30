@@ -21,12 +21,15 @@ public class FlinkSqlRunStatusScheduler {
     private static final Logger log = LoggerFactory.getLogger(FlinkSqlRunStatusScheduler.class);
 
     private final FlinkSqlRunLifecycle lifecycle;
+    private final FlinkSqlTargetClaimService targetClaims;
     private final boolean statusPollingEnabled;
 
     public FlinkSqlRunStatusScheduler(
             FlinkSqlRunLifecycle lifecycle,
+            FlinkSqlTargetClaimService targetClaims,
             @Value("${dataark.engine.status-poll-enabled:true}") boolean statusPollingEnabled) {
         this.lifecycle = lifecycle;
+        this.targetClaims = targetClaims;
         this.statusPollingEnabled = statusPollingEnabled;
     }
 
@@ -43,6 +46,12 @@ public class FlinkSqlRunStatusScheduler {
         } catch (RuntimeException e) {
             // 单轮失败不能让调度停摆；活跃运行仍在库中，下一轮继续。
             log.warn("Flink SQL 状态巡检失败，将在下一轮重试：{}", e.getMessage());
+        }
+        try {
+            targetClaims.reconcileAll();
+        } catch (RuntimeException e) {
+            // 声明释放/回填失败同样不能停摆；下一轮全量重算继续。
+            log.warn("Flink SQL 目标声明巡检失败，将在下一轮重试：{}", e.getMessage());
         }
     }
 }

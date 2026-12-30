@@ -35,15 +35,18 @@ public class FlinkSqlRunLifecycle {
     private final FlinkSqlJobRunner runner;
     private final DedicatedClusterService dedicatedClusters;
     private final AuditLogRepository auditLogRepository;
+    private final FlinkSqlTargetClaimService targetClaims;
 
     public FlinkSqlRunLifecycle(FlinkSqlRunRepository runRepository,
                                 FlinkSqlJobRunner runner,
                                 DedicatedClusterService dedicatedClusters,
-                                AuditLogRepository auditLogRepository) {
+                                AuditLogRepository auditLogRepository,
+                                FlinkSqlTargetClaimService targetClaims) {
         this.runRepository = runRepository;
         this.runner = runner;
         this.dedicatedClusters = dedicatedClusters;
         this.auditLogRepository = auditLogRepository;
+        this.targetClaims = targetClaims;
     }
 
     /** 启动受理：创建 SUBMITTING 运行记录并写受理审计；提交编排仍由运行入口负责。 */
@@ -86,6 +89,7 @@ public class FlinkSqlRunLifecycle {
                 null, now, now);
         runRepository.update(failed);
         releaseQuietly(run.id(), releaseReason);
+        releaseTargetClaimsQuietly(run.taskId());
         auditLogRepository.recordFailure("FLINK_SQL_RUN_START", "flink_sql_run", run.id(),
                 "task=" + run.taskId() + ",version=" + run.taskVersion() + ",phase=" + phase
                         + ",reason=" + statusMessage);
@@ -144,6 +148,7 @@ public class FlinkSqlRunLifecycle {
                         null, now, now);
                 runRepository.update(canceled);
                 releaseQuietly(runId, "取消时作业已不存在，回收专属集群");
+                releaseTargetClaimsQuietly(run.taskId());
                 auditLogRepository.record("FLINK_SQL_RUN_STOP", "flink_sql_run", runId,
                         "jobId=" + run.jobId() + ",jobGone=true");
                 return canceled;
@@ -168,6 +173,15 @@ public class FlinkSqlRunLifecycle {
             dedicatedClusters.releaseByRun(runId, reason);
         } catch (RuntimeException e) {
             log.warn("回收 Flink SQL 专属集群失败 run={}: {}", runId, safeMessage(e));
+        }
+    }
+
+    /** 运行进入终态后重算任务声明；失败由后台巡检的全量重算继续重试。 */
+    private void releaseTargetClaimsQuietly(String taskId) {
+        try {
+            targetClaims.reconcileTaskClaims(taskId);
+        } catch (RuntimeException e) {
+            log.warn("重算 Flink SQL 目标声明失败 task={}: {}", taskId, safeMessage(e));
         }
     }
 
@@ -197,6 +211,7 @@ public class FlinkSqlRunLifecycle {
                         null, null, now, now);
                 runRepository.update(failed);
                 releaseQuietly(run.id(), "停止超时后收敛为失败，回收专属集群");
+                releaseTargetClaimsQuietly(run.taskId());
                 auditLogRepository.recordFailure("FLINK_SQL_RUN_FAILED", "flink_sql_run", run.id(),
                         "jobId=" + run.jobId() + ",reason=stop-timeout");
                 return true;
@@ -218,6 +233,7 @@ public class FlinkSqlRunLifecycle {
                         null, endedAt, endedAt);
                 runRepository.update(lost);
                 releaseQuietly(lost.id(), "作业已不在 Flink，回收专属集群");
+                releaseTargetClaimsQuietly(lost.taskId());
                 auditLogRepository.recordFailure("FLINK_SQL_RUN_FAILED", "flink_sql_run", lost.id(),
                         "jobId=" + lost.jobId() + ",jobGone=true");
                 return true;
@@ -249,6 +265,7 @@ public class FlinkSqlRunLifecycle {
         runRepository.update(updated);
         if (mapped.terminal()) {
             releaseQuietly(updated.id(), "运行结束（" + mapped + "），回收专属集群");
+            releaseTargetClaimsQuietly(updated.taskId());
         }
         if (mapped == FlinkSqlRunStatus.FAILED && run.status() != FlinkSqlRunStatus.FAILED) {
             auditLogRepository.recordFailure("FLINK_SQL_RUN_FAILED", "flink_sql_run", updated.id(),

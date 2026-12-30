@@ -13,28 +13,34 @@ class FlinkSqlRunStatusSchedulerTest {
     @Test
     void tickDelegatesToLifecycleWhenEnabled() {
         FlinkSqlRunLifecycle lifecycle = mock(FlinkSqlRunLifecycle.class);
+        FlinkSqlTargetClaimService targetClaims = mock(FlinkSqlTargetClaimService.class);
         when(lifecycle.reconcileActiveRuns()).thenReturn(2);
 
-        new FlinkSqlRunStatusScheduler(lifecycle, true).tick();
+        new FlinkSqlRunStatusScheduler(lifecycle, targetClaims, true).tick();
 
         verify(lifecycle).reconcileActiveRuns();
+        verify(targetClaims).reconcileAll();
     }
 
     @Test
     void tickSkipsWhenPollingDisabled() {
         FlinkSqlRunLifecycle lifecycle = mock(FlinkSqlRunLifecycle.class);
+        FlinkSqlTargetClaimService targetClaims = mock(FlinkSqlTargetClaimService.class);
 
-        new FlinkSqlRunStatusScheduler(lifecycle, false).tick();
+        new FlinkSqlRunStatusScheduler(lifecycle, targetClaims, false).tick();
 
         verify(lifecycle, never()).reconcileActiveRuns();
+        verify(targetClaims, never()).reconcileAll();
     }
 
     @Test
     void tickDoesNotPropagateSingleRoundFailure() {
         FlinkSqlRunLifecycle lifecycle = mock(FlinkSqlRunLifecycle.class);
+        FlinkSqlTargetClaimService targetClaims = mock(FlinkSqlTargetClaimService.class);
         when(lifecycle.reconcileActiveRuns()).thenThrow(new IllegalStateException("boom"));
 
-        assertThatCode(() -> new FlinkSqlRunStatusScheduler(lifecycle, true).tick())
+        assertThatCode(() -> new FlinkSqlRunStatusScheduler(lifecycle, targetClaims, true).tick())
                 .doesNotThrowAnyException();
+        verify(targetClaims).reconcileAll();
     }
 }
