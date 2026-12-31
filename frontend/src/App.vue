@@ -5,6 +5,7 @@ import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { APP_NAME_EN, APP_NAME_ZH, APP_VERSION } from '@/constants'
 import { useAuth } from '@/composables/useAuth'
 import { useTheme } from '@/composables/useTheme'
+import { brandAssetsFor } from '@/utils/brand'
 import { notifySuccess } from '@/utils/feedback'
 
 /**
@@ -13,15 +14,18 @@ import { notifySuccess } from '@/utils/feedback'
  * 登录页不显示导航与用户区：未登录时展示菜单等于暗示「这些页面能进」。
  *
  * 视觉结构（2026-12 视觉升级）：
- *   顶部 2px 琥珀品牌线 → 页头（品牌 + 五项一级导航 + 主题/用户）
+ *   顶部 2px 品牌线 → 页头（品牌 + 五项一级导航 + 配色族/主题/用户）
  *   → 内容区（单滚动容器，与页头同宽同边距）→ 页脚（版本与环境说明）
  * 层级只靠一条发丝线与一层顺色表面表达，不使用通栏渐变或悬浮投影。
+ * 配色族（琥珀暖色 / 同系蓝）只换 token，不改变导航结构与信息密度（ADR-0067）。
  */
 const auth = useAuth()
 const router = useRouter()
 const route = useRoute()
 const loggingOut = ref(false)
-const { isDark, toggleTheme } = useTheme()
+const { isDark, palette, toggleTheme, togglePalette } = useTheme()
+/** 品牌标志随配色族切换：琥珀族用原图标，同系蓝用蓝橙同步标志（ADR-0067 补充） */
+const brand = computed(() => brandAssetsFor(palette.value))
 
 const onLoginPage = computed(() => route.name === 'login')
 const showShell = computed(() => auth.isAuthenticated.value && !onLoginPage.value)
@@ -69,7 +73,7 @@ async function onLogout() {
         <div class="app-header-inner">
           <router-link to="/overview" class="brand" :aria-label="`${APP_NAME_ZH} ${APP_NAME_EN} 首页`">
             <span class="brand-mark" aria-hidden="true">
-              <img src="/brand/dataark-mark.png" alt="" width="34" height="34" decoding="async" />
+              <img :src="brand.mark" alt="" width="34" height="34" decoding="async" />
             </span>
             <span class="brand-text">
               <span class="brand-title">
@@ -94,6 +98,18 @@ async function onLogout() {
             </router-link>
           </nav>
           <div class="header-tools">
+            <!-- 配色族切换：琥珀暖色（默认）/ 同系蓝。与明暗正交，两个按钮各管一件事 -->
+            <button
+              class="theme-toggle palette-toggle"
+              type="button"
+              :aria-label="palette === 'blue' ? '切换到琥珀暖色主题' : '切换到同系蓝主题'"
+              :title="palette === 'blue' ? '切换到琥珀暖色主题' : '切换到同系蓝主题'"
+              data-test="app-palette"
+              @click="togglePalette"
+            >
+              <span class="palette-swatch" aria-hidden="true"></span>
+              <span class="theme-toggle__text">{{ palette === 'blue' ? '同系蓝' : '琥珀' }}</span>
+            </button>
             <!-- 主题开关放在登录态之外：未登录时若已是深色，也必须有办法切回浅色 -->
             <button
               class="theme-toggle"
@@ -221,9 +237,10 @@ async function onLogout() {
 }
 
 /*
- * 品牌标做成「应用图标」：暖白底 + 发丝线 + 内阴影。
- * 图标本身是石墨+琥珀的深色图形，直接放在深色页头上会糊成一块，
+ * 品牌标做成「应用图标」：浅色托盘 + 发丝线 + 内阴影。
+ * 图标本身是深色图形，直接放在深色页头上会糊成一块，
  * 给它一个亮底托盘后，浅色/深色主题下都成立（这也是 macOS/Windows 图标托盘的常见做法）。
+ * 托盘与图标都随配色族切换：琥珀族暖白托盘 + 原图标，同系蓝冷白托盘 + 蓝橙同步标志。
  */
 .brand-mark {
   display: inline-flex;
@@ -404,6 +421,15 @@ async function onLogout() {
 .theme-toggle__glyph {
   font-size: 13px;
   line-height: 1;
+}
+
+/* 配色族色点：当前品牌强调色，随 data-palette 自动变化（不写死颜色） */
+.palette-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--da-accent);
+  box-shadow: 0 0 0 2px var(--da-accent-soft);
 }
 
 .app-user {

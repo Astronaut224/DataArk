@@ -119,7 +119,7 @@ class ProcessClusterProvisionerTest {
     }
 
     @Test
-    @DisplayName("每套专属集群 lib：链接 Flink 发行包与 mysql/doris 连接器，不修改共享 lib")
+    @DisplayName("SQL 专属集群 lib：链接 Flink 发行包与 mysql/doris 连接器，不修改共享 lib")
     void prepareLibBuildsPrivateClasspath() throws IOException {
         Path flinkHome = temp.resolve("flink");
         Path flinkLib = Files.createDirectories(flinkHome.resolve("lib"));
@@ -139,7 +139,9 @@ class ProcessClusterProvisionerTest {
                         "http://flink-jm:8081", List.of(), List.of(), 60,
                         "file:///tmp/savepoints", 15, 512, 3600, 30, true, true, 20, 0, 64,
                         null, null, null, 3));
-        ClusterSpec spec = specAt(temp.resolve("cluster"));
+        ClusterSpec spec = new ClusterSpec("cl_test", "task_1", 3, "run_1", 2, 1024, 1024, 512, 512,
+                18500, 19000, temp.resolve("cluster"), "file:///tmp/checkpoints/cl_test",
+                "file:///tmp/savepoints", 0, true);
 
         Path lib = privateProvisioner.prepareLib(spec);
 
@@ -153,6 +155,29 @@ class ProcessClusterProvisionerTest {
                         "mysql-connector-j-8.0.33.jar");
         assertThat(names(flinkLib)).hasSize(2);
         assertThat(names(cdcLib)).hasSize(4);
+    }
+
+    @Test
+    @DisplayName("CDC 专属集群 lib 只链接 Flink 自身：connector 必须由作业 user JAR 提供")
+    void prepareLibForCdcDoesNotPutConnectorsOnSystemClasspath() throws IOException {
+        Path flinkHome = temp.resolve("flink");
+        Path flinkLib = Files.createDirectories(flinkHome.resolve("lib"));
+        Files.writeString(flinkLib.resolve("flink-dist-1.20.1.jar"), "x");
+        Files.writeString(flinkLib.resolve("flink-table-runtime-1.20.1.jar"), "x");
+        ProcessClusterProvisioner cdcProvisioner = new ProcessClusterProvisioner(
+                new DedicatedClusterProperties(true, 2, 4096, 1024, 1024, 512, 512,
+                        18500, 18510, 19000, 19010, 30, 5, 7, temp.resolve("state").toString()),
+                new EngineProperties(temp.resolve("no-cdc-home").toString(), flinkHome.toString(),
+                        "http://flink-jm:8081", List.of(), List.of(), 60,
+                        "file:///tmp/savepoints", 15, 512, 3600, 30, true, true, 20, 0, 64,
+                        null, null, null, 3));
+        ClusterSpec spec = specAt(temp.resolve("cdc-cluster"));
+
+        Path lib = cdcProvisioner.prepareLib(spec);
+
+        assertThat(names(lib))
+                .containsExactlyInAnyOrder("flink-dist-1.20.1.jar",
+                        "flink-table-runtime-1.20.1.jar");
     }
 
     @Test
@@ -172,7 +197,11 @@ class ProcessClusterProvisionerTest {
                         null, null, null, 3));
 
         org.assertj.core.api.Assertions.assertThatThrownBy(
-                        () -> privateProvisioner.prepareLib(specAt(temp.resolve("missing"))))
+                        () -> privateProvisioner.prepareLib(new ClusterSpec(
+                                "cl_test", "task_1", 3, "run_1", 2, 1024, 1024, 512, 512,
+                                18500, 19000, temp.resolve("missing"),
+                                "file:///tmp/checkpoints/cl_test", "file:///tmp/savepoints",
+                                0, true)))
                 .isInstanceOf(IOException.class)
                 .hasMessageContaining("Flink CDC lib 缺少 mysql/doris connector");
     }

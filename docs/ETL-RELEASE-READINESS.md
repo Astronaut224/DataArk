@@ -3,6 +3,10 @@
 - 日期：2026-12-13
 - 口径：按授权要求的**五级分类**给出结论：**已通过 / 部分通过 / 未通过 / 延期验证 / 不适用**
 - 生产开关：`dataark.etl.enabled` **保持 `false`**；生产发布需发布负责人确认
+- 2026-12-30/31 补充：面向正式发布的**可执行验证流程**见 [RELEASE-VERIFICATION](RELEASE-VERIFICATION.md)。
+  该流程在未提交工作区上跑通 static/functional/reliability（run `rel-20261230-233456`，JAR `d95be058…`），
+  并发现/修复了 Flink SQL 改动引入的专属集群 CDC 类加载回归；报告仍判 **NOT_READY**
+  （工作区未提交、缺 72h 长稳或发布签核），本报告的正式生产发布结论不变。详见 DEVELOPMENT-PROGRESS 2026-12-30/31 条目。
 - 关联：[ETL-G-GATE](ETL-G-GATE.md)｜[长稳实测报告](SOAK-14H-REPORT.md)｜[S1 生命周期](S1-LIFECYCLE-REPORT.md)｜
   [主动风险验证](PROACTIVE-RISK-VERIFICATION.md)｜[S2 内存专项](S2-MEMORY-ANALYSIS.md)｜
   [验收交付汇总](ETL-V1.1-ACCEPTANCE-SUMMARY.md)｜[后续开发计划](ETL-NEXT-PLAN.md)

@@ -133,8 +133,10 @@ public class FlinkSqlRunService {
         ClusterInstance cluster;
         ClusterEndpoint endpoint;
         try {
+            // SQL Client 的 FLINK_LIB_DIR 需要 mysql/doris connector；
+            // CDC/ETL 集群不能把 connector 放进 lib（父类加载器会抢先加载并产生类冲突）。
             endpoint = dedicatedClusters.acquire(taskId, run.taskVersion(), runId, 1,
-                    settings.checkpointsRetained());
+                    settings.checkpointsRetained(), true);
             cluster = dedicatedClusters.findByRun(runId)
                     .orElseThrow(() -> new IllegalStateException("专属集群实例未登记：" + runId));
             run = lifecycle.bindCluster(run, cluster, endpoint);

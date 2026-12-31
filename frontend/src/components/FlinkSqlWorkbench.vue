@@ -135,7 +135,7 @@ async function loadCapabilities() {
   } catch (e) {
     capabilities.value = null
     capabilitiesError.value = isFlinkSqlDisabled(e)
-      ? 'Flink SQL 流式任务功能未启用（dataark.flink-sql.enabled=false）。'
+      ? 'Flink SQL 流式任务功能未启用：请联系管理员在「运维中心 → 功能开关」开启。'
       : `读取能力清单失败：${errorMessage(e)}`
   } finally {
     loadingCapabilities.value = false
@@ -236,7 +236,7 @@ async function handleValidate() {
   } catch (e) {
     result.value = null
     if (isFlinkSqlDisabled(e)) {
-      error.value = 'Flink SQL 流式任务功能未启用（dataark.flink-sql.enabled=false）。'
+      error.value = 'Flink SQL 流式任务功能未启用：请联系管理员在「运维中心 → 功能开关」开启。'
     } else {
       error.value = `校验请求失败：${errorMessage(e)}`
       notifyError(error.value)
@@ -268,7 +268,7 @@ async function handleSave() {
     emit('saved', saved)
   } catch (e) {
     saveError.value = isFlinkSqlDisabled(e)
-      ? 'Flink SQL 流式任务功能未启用（dataark.flink-sql.enabled=false）。'
+      ? 'Flink SQL 流式任务功能未启用：请联系管理员在「运维中心 → 功能开关」开启。'
       : `保存失败：${errorMessage(e)}`
     notifyError(saveError.value)
   } finally {

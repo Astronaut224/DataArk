@@ -1,0 +1,22 @@
+{
+  "owner": "<release owner>",
+  "role": "<role>",
+  "approvedAt": "YYYY-MM-DD",
+  "reviewBy": "YYYY-MM-DD",
+  "scope": "DataArk ETL 正式发布",
+  "covers": ["soak", "production-env"],
+  "reason": "说明为什么当前发布窗口内无法完成对应证据，以及为什么仍可放行",
+  "missingEvidence": [
+    "GL14 24h/72h 连续长稳",
+    "真实生产环境容量/HA 验证"
+  ],
+  "residualRisks": [
+    "未完成 72 小时连续运行，存在长周期漂移未被覆盖的风险",
+    "本地参考栈不等同于真实生产拓扑与容量"
+  ],
+  "compensatingControls": [
+    "生产默认使用独立集群，按 S1 的隔离方案运行",
+    "发布后立即执行 tests/smoke/health-smoke.sh 并安排人工巡检",
+    "出现 metastore/metaspace 或任务异常时按回滚手册处理"
+  ]
+}

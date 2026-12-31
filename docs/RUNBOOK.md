@@ -1916,12 +1916,13 @@ curl -sI http://<host>/assets/不存在的文件.js | head -1        # 期望：
 > [ETL-FLINK-SQL-STREAMING-SPEC](ETL-FLINK-SQL-STREAMING-SPEC.md)、
 > [ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md)；接口见 [API.md §5.6](API.md)。
 > **生产默认关闭**：`dataark.flink-sql.enabled=false`；生产/预发开启前必须完成验收与审批。
+> 管理员可在**运维中心 → 功能开关**运行时开启/关闭（ADR-0066，立即生效、无需重启、写审计）。
 
 ### 6.18.1 开关、镜像与前置
 
 | 项 | 要求 / 默认 |
 |---|---|
-| 功能开关 | `DATAARK_FLINK_SQL_ENABLED=true`（`dataark.flink-sql.enabled`，默认 `false`；与 ETL 独立）。关闭时前端 Flink SQL 页签隐藏、`/api/v1/flink-sql/**` 返回 `403 FLINK_SQL_DISABLED`；已运行作业不会被开关自动终止 |
+| 功能开关 | 默认值来自 `DATAARK_FLINK_SQL_ENABLED=true`（`dataark.flink-sql.enabled`，默认 `false`；与 ETL 独立）。**推荐路径**：管理员在「运维中心 → 功能开关」开启/关闭（立即生效、无需重启、写审计 `FEATURE_SWITCH_UPDATE`，ADR-0066）；环境变量只作为默认值。关闭时前端 Flink SQL 页签隐藏、`/api/v1/flink-sql/**` 返回 `403 FLINK_SQL_DISABLED`；已运行作业不会被开关自动终止 |
 | 执行集群 | **只允许每运行专属 Flink 集群**：`DATAARK_ENGINE_DEDICATED_ENABLED=true`（默认 `false`）。关闭或容量不足返回 409，不排队、不降级到共享集群 |
 | 容量参数 | `DATAARK_ENGINE_DEDICATED_MAX_CLUSTERS`（默认 4）、`DATAARK_ENGINE_DEDICATED_MEMORY_BUDGET_MB`（默认 8192）、`DATAARK_ENGINE_DEDICATED_JM_MEMORY_MB` / `TM_MEMORY_MB`（默认各 1024）；按宿主机/容器可用内存调整 |
 | 引擎镜像与类路径 | 镜像需包含 **Flink 1.20.1** 的 `sql-client.sh`、**Flink CDC 3.7.0-1.20**（`flink-cdc-pipeline-connector-mysql.jar`、`flink-cdc-pipeline-connector-doris.jar`、内嵌 Doris connector 25.1.0）及 `mysql-connector-j-8.4.0.jar`；L4 与提交读取 `DATAARK_ENGINE_FLINK_HOME` / `DATAARK_ENGINE_FLINK_CDC_HOME`。缺失时校验为 `L4_UNAVAILABLE`，不得保存/启动 |
@@ -1937,19 +1938,20 @@ curl -sI http://<host>/assets/不存在的文件.js | head -1        # 期望：
 
 ### 6.18.2 操作步骤（UI / API）
 
-1. 在“同步任务”页的任务类型切换中选择 **Flink SQL 流式**（开关关闭时无此页签，不新增顶部导航）。
-2. 选择源 MySQL、两张源表、目标 Doris 与已存在目标表，填写受控 SELECT。能力清单与禁止项来自
+1. 由 ADMIN 在「运维中心 → 功能开关」打开 **Flink SQL 流式任务**（开关关闭时无此页签，不新增顶部导航）。
+2. 在“同步任务”页的任务类型切换中选择 **Flink SQL 流式**。
+3. 选择源 MySQL、两张源表、目标 Doris 与已存在目标表，填写受控 SELECT。能力清单与禁止项来自
    `GET /api/v1/flink-sql/capabilities`（当前阶段 `R3-T05`：开放直通列/别名、受限投影表达式、可选
    WHERE、BIGINT 与四种列类型；函数白名单仍为空）。
-3. 点击“校验”：`PASSED` 才允许保存；`FAILED` 看问题码/字段/建议；`L4_UNAVAILABLE` / `UNVERIFIED`
+4. 点击“校验”：`PASSED` 才允许保存；`FAILED` 看问题码/字段/建议；`L4_UNAVAILABLE` / `UNVERIFIED`
    是“未验证”，不能保存或启动。预览展示本次校验的完整执行计划（运行时 SET、Doris 删除语义、专属集群
    checkpoint 保留数说明）；版本里的预览是保存时历史快照，启动前会按当前设置重新校验。保存时先确认目标声明，再生成不可变版本
    （独立表 `flink_sql_task` / `flink_sql_task_version` / `flink_sql_run`）。
-4. 启动：重验元数据/结构指纹/L4 → 目标表独占（含 CDC/ETL 当前版本与活跃旧版本）与 server-id 复核 → 申请专属集群 → 提交并等待
+5. 启动：重验元数据/结构指纹/L4 → 目标表独占（含 CDC/ETL 当前版本与活跃旧版本）与 server-id 复核 → 申请专属集群 → 提交并等待
    `RUNNING`；运行视图展示平台状态、Flink 原始状态（`RESTARTING` 显示“Flink 重启中”与根因）、
    jobId/作业名。运行状态由后台巡检推进，列表/详情只读；停止请求进入 `STOPPING`，终态后回收专属集群。
-5. 停止：等于**取消**（不生成保存点）；请求进入 `STOPPING`，终态后回收专属集群；终态再次停止幂等返回当前记录。
-6. 需要升级时重新校验并保存新版本；历史版本只读。**禁止**用手工改版本表或绕过指纹校验来“修复”漂移。
+6. 停止：等于**取消**（不生成保存点）；请求进入 `STOPPING`，终态后回收专属集群；终态再次停止幂等返回当前记录。
+7. 需要升级时重新校验并保存新版本；历史版本只读。**禁止**用手工改版本表或绕过指纹校验来“修复”漂移。
 
 > 专属集群的 checkpoint 保留数由执行计划交给集群 `flink-conf`（`execution.checkpointing.num-retained`）；
 > Flink 1.20.1 实测 SQL `SET` 与 SQL Client `flink-conf` 均不生效，不要把它们当作保留数生效依据。

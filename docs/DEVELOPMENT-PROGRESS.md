@@ -7,7 +7,7 @@
 > 产品需求、架构设计、操作步骤与决策依据，**不再重复维护进度与交付状态**；
 > 若与本文档冲突，以本文档为准。
 >
-> 最后更新：2026-12-29
+> 最后更新：2026-12-31
 
 ## 1. 文档约定
 
@@ -424,6 +424,7 @@ L2 未完成时，对外只能说"已按 L1 验证平台侧能力"，不得给�
 | P1 | AF15 删除与实时写入并发 | 真实 Doris 上的语法/影响行数/分块已实测，并发未测 | 持续写入的同时执行多余键修复，逐键核对无丢数 |
 | P1 | AE14 切换真实双跑 | 状态机有覆盖，"无空窗无回退"未在集群上证明 | 双跑期间持续写入，切换后逐键核对 |
 | P1 | B34-L2 产能承诺 | 上线后在低峰窗口用生产规格集群补测 | 3BE + replica3 下的吞吐/SLA 数字（未达成前不得对外承诺产能） |
+| P2 | **单任务多表（Flink SQL 流式任务）** | 一个任务/一个 Flink 作业同步 N 张表；已立项（ADR-0068 + 规格），**PoC 未开始** | 先做 3–5 表真实 PoC（一个 Job ID、checkpoint 恢复）；通过后再排开发；生产开关默认关闭 |
 | 约束 | B37 多实例支持 | 会话/排队推进/巡检都在进程内 | 需先做共享会话 + 分布式调度锁，否则不要多实例部署 |
 | P2 | 未验证项补齐（其余） | Z8 跨文件系统保存点、M12 真实 Kettle 样本、H12 真实单 slot 排队、AH10 E2E 进 CI | 各自见 §5.1 出口条件 |
 | P2 | 任务列表分页 | 语句数已是常数，但响应体随任务数增长 | 前后端一起改，`LIMIT/OFFSET` + 总数 |
@@ -437,6 +438,47 @@ L2 未完成时，对外只能说"已按 L1 验证平台侧能力"，不得给�
 > **交接摘要（2026-12-11 10:30）**：分支 `main`，HEAD `2a62a4b`，**134 个文件已暂存未提交**。
 > P0/P1/P2 功能已验收；P2 生产稳定性未通过；**P3 开发中、不进行阶段验收**；S1 未解决。
 > 完整状态、测试命令、环境恢复与下一步见 **[ETL-HANDOFF](ETL-HANDOFF.md)**。
+
+### 2026-12-30 单任务多表（Flink SQL 流式任务）独立立项
+
+#### 一、立项结论
+
+- 目标：**1 个任务 = N 个表同步单元 = 1 个 Flink 作业**（Statement Set 多条 INSERT），首期 N 默认上限 5。
+- 对象：**Flink SQL 流式任务通道**；现有 CDC pipeline 任务已支持一个任务多表
+  （`TaskSpec.tables` / `FlinkCdcYamlGenerator` 多路由 / `TaskEditDialog.vue` 多选表），不在本项目范围。
+- 依据与交付：[ADR-0068](ADR/ADR-0068-single-task-multi-table.md)、
+  [ETL-FLINK-SQL-MULTI-TABLE-SPEC](ETL-FLINK-SQL-MULTI-TABLE-SPEC.md)。
+- 状态：**立项文档已落库；PoC 未开始、未进入实现**；生产开关默认关闭。
+
+#### 二、现状核对（来自代码，不是推断）
+
+| 项 | 现状 | 影响 |
+|---|---|---|
+| Flink SQL 任务模型 | `FlinkSqlTaskSpecDocument` 只有 `leftTable/rightTable/sinkTable` 与一对 server-id | 一个任务只能一条查询、一个目标 |
+| Flink SQL 方言 | 首期只接受双表 INNER JOIN（`FlinkSqlParser` 明确拒绝缺 JOIN 与第三张表） | “5 张表各自同步”无法表达，需新增单表直连 |
+| 目标声明 | `FlinkSqlTargetClaimService.reconcileForTask(taskId, Map<...>)` 已接受目标集合；任务服务目前只传单目标 | 声明表可复用，首期零 DDL |
+| server-id | `FlinkSqlServerIdAllocator`：每任务固定 10 个号、900 槽位 | 5 单元任务至少需 25–50 个号，必须扩容/改批量分配 |
+| 运行记录 | `flink_sql_run` 一作业一行 | 多单元仍一条运行记录，作业级状态 |
+
+#### 三、首期范围与关键决策
+
+- 单元模式：`SINGLE_TABLE`（新增，单表直连）或 `INNER_JOIN`（沿用 ADR-0065 首期）；
+  单元间独立，不做跨单元 JOIN/聚合/窗口。
+- 首期限制：同一对源/目标数据源；同任务源表/目标表不重复；N 默认上限 5；并行度固定 1。
+- 执行形态：共享 SET + 各单元 CREATE TABLE + 一个 `EXECUTE STATEMENT SET`；
+  **未验证**，先做 3–5 表真实 PoC。
+- 治理：目标表一次性声明、任一冲突整体失败；server-id 批量分配；
+  专属集群/checkpoint/停止回收/审计/凭据隔离沿用。
+- 开关：新增 `dataark.flink-sql.multi-table.enabled`，默认 `false`。
+
+#### 四、待确认（开工前）
+
+1. 通道是否确为 Flink SQL 流式任务；
+2. 首期是否包含单表直连；
+3. 是否接受同源/同目标数据源、源表不重复、上限 5；
+4. 是否先 PoC 再排开发。
+
+本轮仅写立项文档（ADR + 规格 + 计划/进度台账），**未改任何生产代码、未运行测试、未做 PoC**。
 
 ### 2026-12-11（同日三续）P3 正式开发：补数接入 ETL
 
@@ -4435,6 +4477,99 @@ Flink SQL 运行（本轮仅配置渲染验证）；T06 为单并行度、单 TM
 
 ---
 
+## 2026-12-29（Kettle 迁移修复：草稿源连接不再受水位步骤顺序影响）
+
+修复 `MigrationAnalyzer#sourceConnectionName`：此前取「第一个 TableInput」的连接，当转换把
+`last_ts` 水位查询排在业务 `TableInput` 之前时，草稿的 `sourceHostHint` / `sourceDatabaseHint`
+会指向水位所在的目标库（Doris），导致一键建任务时源数据源匹配失败、源表名丢失库名前缀。
+现在跳过参数型输入，优先按映射源表匹配业务 `TableInput`，匹配不到才回退第一个非参数输入。
+
+- 回归：`RealWorldKettleShapeTest#watermarkBeforeBusinessInputStillUsesSourceConnection`。
+- 验证：`mvn -o -B -f backend/pom.xml -pl dataark-migrator -am test` → Tests run: 36, Failures: 0, Errors: 0；
+  `mvn -o -B -f backend/pom.xml -pl dataark-server -am -Dtest=MigrationApiTest -Dsurefire.failIfNoSpecifiedTests=false test` → Tests run: 8, Failures: 0, Errors: 0。
+- 用现场 5 个 KTR 重跑解析：5 条草稿的源连接提示全部落在源库 `sjtt_case`。
+
+---
+
+## 2026-12-30（运维中心运行时功能开关 + 同系蓝配色族）
+
+按用户要求完成两项：① 运维中心可运行时开关 Flink SQL 流式任务；② 基于同系列产品截图总结
+「家族蓝」改造指导并落地为可选配色族（默认仍是琥珀）。两项决策分别见
+[ADR-0066](ADR/ADR-0066-runtime-feature-switch.md)、[ADR-0067](ADR/ADR-0067-family-blue-theme.md)。
+
+### 一、Flink SQL 运行时功能开关（ADR-0066）
+
+| 项 | 实现 |
+|---|---|
+| 迁移 | V040 `feature_switch`（`feature_key` PK / `enabled` 1|0 / `updated_by` / `updated_at`）；`SchemaMigratorTest` 指纹 39→40、V039→V040 |
+| 服务 | `FeatureSwitchService`：配置默认 + 库覆盖；与默认值相同 → 删除覆盖；脏数据按默认值并告警；每次写入审计 `FEATURE_SWITCH_UPDATE` |
+| 接口 | `GET /api/v1/features`（所有登录用户可读）；`PUT /api/v1/features/{key}`（仅 ADMIN，`Role.canManageFeatures()`）；未知 key 404 `FEATURE_NOT_FOUND`；缺 `enabled` 400 |
+| 闸门 | `FlinkSqlGate` 改读 `FeatureSwitchService.enabled(FLINK_SQL)`；默认值仍来自 `dataark.flink-sql.enabled`（默认 false） |
+| L4 装配 | `FlinkSqlL4Config` 不再按启动开关跳过（`fromEnvironment` 只读 env，jar 首次编译才加载），否则运行时打开后 L4 永远不可用 |
+| 前端 | 运维中心新增「功能开关」子页（仅 ADMIN 可见 / 路由 `adminOnly`）：状态、配置默认、是否覆盖、最近修改；关闭前二次确认并说明不终止已运行作业；失败以服务端为准重拉；Flink SQL 关闭提示改为指向该页 |
+| 文档/契约 | `docs/API.md` §0.8 + 错误码；OpenAPI `/v1/features` 与 schema；RUNBOOK §6.18、README、`.env.example` |
+
+### 二、同系蓝配色族与改造指导（ADR-0067）
+
+- 新增 [docs/ui-upgrade/FAMILY-BLUE-STYLE-GUIDE.md](ui-upgrade/FAMILY-BLUE-STYLE-GUIDE.md)：
+  从三张同系列产品截图提炼色板、10 条原则、token 映射、对比度实测与验收清单；
+  明确「借配色不借布局」，顶栏五项与信息密度不变。
+- `base.css` §2.1 新增 `html[data-palette='blue']` 与 `.dark` 两块（只覆盖 `--da-*` 与 EP primary/mask）；
+  新增公共 token `--da-page-glow` / `--da-page-glow-2` / `--da-page-grid` / `--da-panel-glow` /
+  `--da-accent-ring`（四套都给值，已登记 token 基线）；登录/SSO 页的琥珀 rgba 光晕改为 token。
+- `useTheme` 增加配色族（`dataark.palette`，默认 amber，与 `html.dark` 正交）；
+  `App.vue` 页头新增 `data-test="app-palette"` 切换按钮。
+- 关键值：蓝族浅色 primary `#2563eb` / bg `#f3f6fb` / cta `#2563eb`；深色 primary `#6ea8ff` / bg `#0e1624`；
+  登录面板 `#1e5fd0`→`#1544a0`。对比度实测：文字蓝 6.52:1、正文 10.57:1、次要 5.01:1、
+  主按钮 5.17:1、深色链接 8.96:1（其余见指导 §6）。
+
+### 三、测试与验证（实测）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 后端定向 | `mvn -o -B -f backend/pom.xml -pl dataark-server -am "-Dtest=FeatureSwitchApiTest,FeatureSwitchConfigDefaultOnTest,SchemaMigratorTest,FlinkSqlDisabledApiTest" "-Dsurefire.failIfNoSpecifiedTests=false" test` | Tests run: 16, Failures: 0, Errors: 0 |
+| 后端全量 | `mvn -o -B -f backend/pom.xml -pl dataark-server -am test` | dataark-server **877 例全绿**（含 OpenAPI 契约）；migrator 36 例；engine 另行复跑 **208 例（3 skipped）**；BUILD SUCCESS |
+| 前端类型检查 | `cd frontend && pnpm typecheck` | 通过（无错误） |
+| 前端单测 | `cd frontend && pnpm test` | **40 个文件 / 363 例通过**（新增 `theme.spec.ts` 6、`ops-features.spec.ts` 6） |
+| 前端构建 | `cd frontend && pnpm build` | 通过 |
+| 界面门禁 | `bash tests/ci/check-ui-guardrails.sh`（本机 PATH 的 bash 是 WSL 桩，改用 `C:\Program Files\Git\bin\bash.exe` + 临时 python3 shim） | 界面门禁通过 |
+| 真实浏览器 | ego lite（Chromium）+ Vite dev + 桩 API（`frontend/tests/e2e/stub-api.mjs` 已补 `/v1/features` 与 `/v1/flink-sql/capabilities`） | 见下 |
+
+浏览器实测（真实 Chromium；**前端表现用桩 API 验证，后端语义由上述后端测试覆盖**）：
+
+- 琥珀浅色 `--el-color-primary=#ad5508`；切同系蓝浅色 `#2563eb`、`--da-bg=#f3f6fb`、
+  `--da-cta-bg=#2563eb`、`--da-accent-ink=#1b56c9`；再切深色仍为蓝族（`#6ea8ff` / `#0e1624`）；刷新后保持。
+- `/ops/features`：打开开关 → 页面显示「已开启 / 已覆盖默认值 / 最近修改 admin」，
+  `/api/v1/flink-sql/capabilities` 403→200；`/tasks` 出现 `task-kind-tab-flink-sql`；
+  关闭触发二次确认，确认后接口回到 403、重载后覆盖标记消失、配置默认仍为关闭。
+- 1280×800 视口（CDP）：`/ops/features`、`/overview`、`/login` 横向溢出均为 0；
+  2036×982 默认视口同样为 0。登录页同系蓝浅色 `--da-panel-ink-from=#1e5fd0`。
+- 截图仅存本机临时目录，不随仓库分发（含桩账号/数据）。
+
+### 四、风险 / 未验证 / 遗留
+
+- 开关读取无缓存、无版本号：单实例下即时生效；多实例（B37 不支持）与多管理员并发切换 last-write-wins **未验证**。
+- 浏览器验证使用桩 API，不是「真实后端 + 真实浏览器」联跑；生产 compose 镜像中的功能开关页面 **未验证**。
+- 同系蓝主题：Firefox/Safari、系统缩放、高对比度、打印与 12 路由 × 4 组合的逐页人工走查 **未验证**。
+- 已有未提交的 Kettle 迁移修复（`MigrationAnalyzer` / `RealWorldKettleShapeTest` 及对应进度记录）与本轮无关，未改动。
+
+### 五、品牌图标随配色族切换（2026-12-30 补充）
+
+用户反馈：切到同系蓝后原图标（石墨+琥珀）不适配，并提供了一版蓝橙同步标志。
+
+- 新资产：`frontend/public/brand/dataark-mark-blue.png`（由用户提供的 1254px 原图去白底、裁切、768px 透明版）
+  及蓝色 favicon 变体 `favicon-32-blue.png` / `favicon-64-blue.png` / `favicon-blue.ico` /
+  `apple-touch-icon-blue.png`（冷白圆角托盘）。
+- 选择逻辑集中在 `frontend/src/utils/brand.ts` 的 `brandAssetsFor(palette)`：
+  琥珀族仍用 `dataark-mark.png` + 原 favicon；同系蓝用新标志 + 蓝色 favicon。
+- `App.vue` 页头、`LoginView.vue`（品牌面板 + 小屏卡片）、`SsoLandingView.vue` 的产品标志改为
+  `:src="brand.mark"`；`useTheme.applyPalette` 同步切换 `link[rel=icon]` 与 `apple-touch-icon`。
+- 蓝族托盘 `--da-icon-tile` 改为冷白 `#f8fbff`（浅/深一致），与蓝橙图标协调。
+- 测试：`frontend/tests/theme.spec.ts` 6 → **8 例**（新增品牌资产映射、App 图标随配色族切换、favicon 同步切换）。
+  文档：UI-GUIDELINES §1.1/§13、FAMILY-BLUE-STYLE-GUIDE §5/§7、ADR-0067 决策 7。
+
+---
+
 ## 2026-12-30（路线 3 运行可信闭环：R3-R01–R3-R06）
 
 完成父规格 [#18](https://github.com/Astronaut224/DataArk/issues/18) 的 R3-R01–R3-R06（子票 #19–#24）；
@@ -4518,3 +4653,51 @@ R3-R01–R3-R05 的代码、测试与文档已提交，R3-R06 完成真机回归
   R3-R05 自动化覆盖；ETL 复用同一 `TaskService` 检查路径，真机未单独构造 ETL 活跃旧版本；停止超时/失败收敛为
   受控场景；函数白名单、并行度 >1、长稳/吞吐/exactly-once、JobManager 丢失恢复、保存点与生产发布仍未验证。
   详见 R3-R06 证据文件。
+
+### 2026-12-30/31 可执行发布验证流程落地（首个真实 run）
+
+**目的与入口**：把分散的真实环境套件包成一个可复跑的发布验证入口，按证据判定是否能进入发布签核；
+不把“脚本已写 / 短时抽检 / 未执行”折算成通过。新增 `tests/release/`（`verify.py`、`report.py`、
+`gates.json`、`waiver.template.json`、单测 16 例）与 [RELEASE-VERIFICATION](RELEASE-VERIFICATION.md)：
+
+- `verify.py static|functional|reliability|all|soak|report`；证据固定落到
+  `.loop/release/<run-id>/`（manifest / steps.jsonl / logs / evidence / report）；
+- `all` 顺序 static → functional → reliability，前一阶段未全绿不进入下一阶段；`soak` 单列，不混入 `all`；
+- `report.py` 只按步骤证据、git 干净度、72h soak、发布负责人签核判定；签核必须覆盖生产环境与未满足的 soak；
+- 参考栈显式 JM/TM Metaspace 1024m + JM 余量安全网 128m（共享默认 256m 会在多次提交后
+  `OutOfMemoryError: Metaspace`）；专属集群保持 JM/TM 1024m 进程 + 256m Metaspace（512m 会把
+  Total Flink Memory 挤到 320m 而启动失败）；
+- 脚本硬化：GL5 矩阵开始时清理上一套 `g-` 任务（否则 slot 被占表现为功能失败）；`driver.py`
+  断言失败退出码为 1；生命周期校验要求每轮 `submit=RUNNING`、`stop_graceful=STOPPED`、无
+  `stop_timeout`、资源回收；生命周期停止前等待快照写入（本轮源表实测 100 行）再触发保存点，
+  避免平台刚标 RUNNING、Flink 任务尚未全部调度时保存点失败。
+
+**本轮发现并修复的专属集群回归**：`9c8bcad`（Flink SQL）把 mysql/doris connector 与 JDBC 驱动
+放进所有专属集群 `lib`。CDC 任务提交时，Flink 默认 `classloader.parent-first-patterns.default`
+含 `org.apache.flink.`，父加载器从 connector JAR 先加载 `DorisMetadataApplier` / `DorisDataSink`，
+缺少 `flink-cdc-dist` 中的 `MetadataApplier` ⇒ `NoClassDefFoundError`；把 dist 放进 lib 又导致
+`DorisOptions` 在父子类加载器各一份 ⇒ `ClassCastException`。最小类加载器实验复现了两条路径。
+修复：`ClusterSpec` 增加 `cdcConnectorsInLib`；CDC/ETL 专属集群 lib 只放 Flink 自身 JAR（完整
+CDC JAR 由 CLI 随作业 user JAR 上传），Flink SQL 显式传 `true` 保持原行为。
+
+**实测 run**：`rel-20261230-233456`（2026-12-30 23:34 → 2026-12-31 00:33），候选 JAR
+`d95be0583fc111235f5aeabf36b0f56d4faba937589b483474beec4d3964133c`；**工作区未提交，不是正式候选**。
+
+- static：9/9 PASS；后端 dataark-server **900**、dataark-engine **211**（3 skipped）、
+  dataark-migrator **36**，0 failure/error，`BUILD SUCCESS`；前端 40 文件 / 365 项、typecheck、build；
+  Spring 构造器、UI 门禁、package 通过；`static.release_self_test` 16 例通过。
+- functional：stack_shared、GL1（45.62s）、GL2（57.89s）、GL5（44.0s）、GL5 矩阵 12 项（493.3s）、
+  ETL SQL E2E（213.59s）全部 PASS。
+- reliability：stack_dedicated（5.0s）、s1_e2e（124.59s，创建/提交/真实写入/取消/销毁均通过）、
+  s1_lifecycle20（1154.62s，20/20 轮 RUNNING → STOPPED，资源回收，metaspace 增长 0.02MiB）全部 PASS。
+- 报告：**NOT_READY**，阻断项仅剩 3 个：工作区不干净（未提交）；缺 72h 连续长稳或发布负责人签核；
+  缺 `waiver.json`。**未执行 soak**，未代签 waiver。
+
+**下一步**：把本轮的后端修复/测试/文档提交成干净候选，再在同一提交上跑
+`python tests/release/verify.py all`；72h 长稳可用 `soak`，否则按 `tests/release/waiver.template.json`
+由发布负责人签核（必须覆盖 `production-env` 与 `soak`），再生成报告。报告 READY 仅表示可提交发布签核，
+不代表生产环境容量/HA 已验证；仍需按 [RELEASE-VERIFICATION](RELEASE-VERIFICATION.md) 做发布后冒烟与巡检。
+
+**注意**：`CliCdcEngineClient.stop` 的保存点预检把 `state.savepoints.dir` 目标目录当“具体保存点路径”
+检查 `_metadata`，对 `file:///tmp/savepoints` 打非阻断 warning；本轮 20/20 保存点实际成功且 run
+为 STOPPED，预检语义待单独修正。

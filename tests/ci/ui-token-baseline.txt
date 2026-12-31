@@ -3,6 +3,7 @@
 --da-accent
 --da-accent-ink
 --da-accent-line
+--da-accent-ring
 --da-accent-soft
 --da-bg
 --da-bg-sunken
@@ -56,6 +57,10 @@
 --da-on-ink-faint
 --da-on-ink-muted
 --da-on-ink-strong
+--da-page-glow
+--da-page-glow-2
+--da-page-grid
+--da-panel-glow
 --da-panel-ink-from
 --da-panel-ink-to
 --da-radius

@@ -33,4 +33,14 @@ public enum Role {
     public boolean canManageEngine() {
         return this == ADMIN;
     }
+
+    /**
+     * 是否允许修改**运行时功能开关**（运维中心 → 功能开关）。
+     *
+     * <p>打开一个功能等于对所有人开放新的执行通道（例如 Flink SQL 流式任务），
+     * 与用户管理、引擎准入同级，仅 ADMIN。
+     */
+    public boolean canManageFeatures() {
+        return this == ADMIN;
+    }
 }

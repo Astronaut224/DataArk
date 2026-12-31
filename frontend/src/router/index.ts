@@ -101,6 +101,13 @@ const router = createRouter({
       meta: { title: '作业恢复' },
     },
     {
+      // ADR-0066：运行时功能开关（如 Flink SQL 流式任务），仅 ADMIN 可改
+      path: '/ops/features',
+      name: 'ops-features',
+      component: () => import('@/views/OpsFeaturesView.vue'),
+      meta: { title: '功能开关', adminOnly: true },
+    },
+    {
       path: '/ops/audit',
       name: 'ops-audit',
       component: () => import('@/views/AuditLogView.vue'),

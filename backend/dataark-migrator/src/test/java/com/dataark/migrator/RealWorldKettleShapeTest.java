@@ -101,6 +101,49 @@ class RealWorldKettleShapeTest {
     }
 
     @Test
+    @DisplayName("水位步骤排在业务输入之前：草稿源连接仍取业务输入的源库，而不是水位所在的目标库")
+    void watermarkBeforeBusinessInputStillUsesSourceConnection() {
+        String ktr = """
+                <?xml version="1.0"?>
+                <transformation>
+                  <name>watermark_first</name>
+                  <connection>
+                    <name>src</name><server>db.example</server><type>MYSQL</type>
+                    <database>sjtt_case</database><port>3306</port>
+                  </connection>
+                  <connection>
+                    <name>sink</name><server>doris.example</server><type>MYSQL</type>
+                    <database>sichuan</database><port>9030</port>
+                  </connection>
+                  <order>
+                    <hop><from>last_ts</from><to>表输入</to></hop>
+                    <hop><from>表输入</from><to>表输出</to></hop>
+                  </order>
+                  <step>
+                    <name>last_ts</name><type>TableInput</type><connection>sink</connection>
+                    <sql>SELECT IFNULL(MAX(`update_time`), '2026-01-01 00:00:00') AS last_ts FROM `case_visit_info`;</sql>
+                  </step>
+                  <step>
+                    <name>表输入</name><type>TableInput</type><connection>src</connection>
+                    <sql>SELECT `RowGuid`, `update_time` FROM `case_visit_info` WHERE `update_time` >= ?;</sql>
+                  </step>
+                  <step>
+                    <name>表输出</name><type>TableOutput</type><connection>sink</connection>
+                    <table>case_visit_info</table>
+                  </step>
+                </transformation>
+                """;
+
+        MigrationReport report = analyze(ktr, "case_visit_info.ktr");
+
+        assertThat(report.tables()).hasSize(1);
+        assertThat(report.draft().sourceHostHint())
+                .as("水位步骤的 sink 连接不能盖过业务输入的 src 连接").isEqualTo("db.example");
+        assertThat(report.draft().sourceDatabaseHint()).isEqualTo("sjtt_case");
+        assertThat(report.draft().notes()).anySatisfy(n -> assertThat(n).contains("db.example:3306/sjtt_case"));
+    }
+
+    @Test
     @DisplayName("常量水位（select '2026-09-01' as start_date）同样不算数据输入")
     void ignoresConstantWatermark() {
         String ktr = """

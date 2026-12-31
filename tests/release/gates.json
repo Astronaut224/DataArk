@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "name": "DataArk ETL 正式发布验证",
+  "candidate": {
+    "cleanGitRequired": true
+  },
+  "phases": {
+    "static": {
+      "title": "构建与静态门禁",
+      "required": [
+        "static.preflight",
+        "static.release_self_test",
+        "static.backend_verify",
+        "static.frontend_typecheck",
+        "static.frontend_test",
+        "static.frontend_build",
+        "static.spring_constructors",
+        "static.ui_guardrails",
+        "static.package"
+      ]
+    },
+    "functional": {
+      "title": "真实 ETL 功能验证（共享集群，2 TM）",
+      "required": [
+        "functional.preflight",
+        "functional.stack_shared",
+        "functional.etl_gl1",
+        "functional.etl_gl2",
+        "functional.etl_gl5",
+        "functional.etl_sql_e2e",
+        "functional.gl5_matrix"
+      ]
+    },
+    "reliability": {
+      "title": "可靠性与隔离验证（专属集群，20 轮）",
+      "required": [
+        "reliability.preflight",
+        "reliability.stack_dedicated",
+        "reliability.s1_e2e",
+        "reliability.s1_lifecycle20"
+      ]
+    }
+  },
+  "soak": {
+    "legacyGate": "GL14 24h/72h 连续长稳",
+    "requiredContinuousHours": 72,
+    "waivable": true
+  },
+  "production": {
+    "target": "local-reference-stack",
+    "note": "本地参考栈可证明发布候选的构建、真实数据链路与可恢复性；真实生产的容量/HA 仍需在发布后由运维冒烟和巡检确认。"
+  }
+}

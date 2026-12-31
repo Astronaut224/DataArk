@@ -200,12 +200,16 @@ POST /api/v1/flink-sql/runs/{id}/stop → 专属集群 REST cancel → 终态收
   专属集群申请/巡检/回收、审计与脱敏；使用独立表 `flink_sql_task` / `flink_sql_task_version` /
   `flink_sql_run`，不改 `sync_task*` 与既有 CDC/ETL 任务模型。
 - 凭据只在提交路径解密并渲染到 0600 临时 SQL，提交后删除；版本/API/运行/审计/日志只保留脱敏内容。
-- 安全默认：功能开关默认 `false`（关闭时入口隐藏、API 403）；Flink SQL 只走每运行专属集群，不排队、
+- 安全默认：功能开关默认 `false`（关闭时入口隐藏、API 403；管理员可在运维中心 → 功能开关运行时开启，ADR-0066）；Flink SQL 只走每运行专属集群，不排队、
   不降级共享集群；目标表必须人工预建且独占，平台不执行物理 DDL；函数白名单初始为空；不支持的类型与
   表达式在静态校验/L4 拒绝。
 - 前端 `FlinkSqlWorkbench` / `FlinkSqlSnapshotView` / `FlinkSqlTasksPanel` 及运行/版本弹窗复用现有
   `SqlEditor` 与设计 token，不新增顶部导航；功能关闭时任务类型页签不渲染。
 - R3-T06 为首期发布前验收，不新增 SQL 能力；能力清单阶段仍为 `R3-T05`。
+- 后续切片：**单任务多表**（一个任务 N 个表同步单元、一个 Statement Set 作业）已按
+  [ADR-0068](ADR/ADR-0068-single-task-multi-table.md) 独立立项，规格见
+  [ETL-FLINK-SQL-MULTI-TABLE-SPEC](ETL-FLINK-SQL-MULTI-TABLE-SPEC.md)；
+  **PoC 未开始、未实现**，本节单查询链路不变。
 
 ## 5. 部署拓扑
 

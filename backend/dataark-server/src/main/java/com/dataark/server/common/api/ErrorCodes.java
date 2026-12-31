@@ -25,9 +25,11 @@ public final class ErrorCodes {
     /** 查询并发已满：明确拒绝而不是排队，避免浏览器长时间空等。 */
     public static final String QUERY_BUSY = "QUERY_BUSY";
     public static final String ENGINE_CALL_FAILED = "ENGINE_CALL_FAILED";
+    /** 功能开关的 key 不存在（运维中心 → 功能开关，ADR-0066）。 */
+    public static final String FEATURE_NOT_FOUND = "FEATURE_NOT_FOUND";
     /** ETL 能力未启用（服务端开关关闭）；不是用户配置错误。 */
     public static final String ETL_DISABLED = "ETL_DISABLED";
-    /** Flink SQL 流式任务未启用（dataark.flink-sql.enabled=false）；不是用户配置错误。 */
+    /** Flink SQL 流式任务未启用（运行时功能开关关闭，或配置默认值 false）；不是用户配置错误。 */
     public static final String FLINK_SQL_DISABLED = "FLINK_SQL_DISABLED";
     /** Flink SQL 任务保存/更新时，目标 Doris 表已被其它任务占用。 */
     public static final String FLINK_SQL_TARGET_CONFLICT = "FLINK_SQL_TARGET_CONFLICT";

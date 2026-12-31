@@ -153,53 +153,66 @@ public class ProcessClusterProvisioner implements ClusterProvisioner {
     }
 
     /**
-     * 为这一套专属集群准备独立 lib：Flink home/lib 的全部 jar + Flink CDC lib 中
-     * mysql/doris pipeline connector 与 mysql-connector-j。不修改共享 FLINK_HOME/lib。
+     * 为这一套专属集群准备独立 lib：Flink home/lib 的全部 jar；只有
+     * {@link ClusterSpec#cdcConnectorsInLib()} 为 true（Flink SQL）时才额外加入
+     * Flink CDC lib 中的 mysql/doris pipeline connector 与 mysql-connector-j。
+     *
+     * <p>为什么 CDC 任务不能加入这四类 JAR：Flink 默认
+     * {@code classloader.parent-first-patterns.default} 含 {@code org.apache.flink.}，
+     * 作业类加载器会优先从系统类路径加载 connector 类；connector 类又依赖
+     * {@code flink-cdc-dist} 中的 {@code MetadataApplier}，而该 dist 不在集群 lib 中，
+     * 于是专属集群提交时报 {@code NoClassDefFoundError}。若把 dist 也放进 lib，
+     * 则同一 connector / DorisOptions 会被父类与 user JAR 各加载一份，出现
+     * {@code ClassCastException}。CDC 任务由 CLI 把完整 user JAR 随作业上传，
+     * 集群 lib 只需保留 Flink 自身 JAR；Flink SQL Client 不从 user JAR 上传这些
+     * connector，因此仅 SQL 集群把它们放进 lib。
      *
      * <p>使用符号链接（不可用时退回复制）；连接器 jar 也供 SQL Client 进程通过
-     * {@code FLINK_LIB_DIR} 加载。缺少 Flink 发行包或连接器时启动前明确失败。
+     * {@code FLINK_LIB_DIR} 加载。缺少 Flink 发行包或（SQL 场景的）连接器时启动前明确失败。
      */
     Path prepareLib(ClusterSpec spec) throws IOException {
         Path flinkHome = Path.of(engine.flinkHome());
         Path flinkLib = flinkHome.resolve("lib");
-        if (engine.flinkCdcHome() == null || engine.flinkCdcHome().isBlank()) {
-            throw new IOException("未配置 dataark.engine.flink-cdc-home，无法准备 Flink SQL 连接器");
-        }
-        Path cdcHome = Path.of(engine.flinkCdcHome());
-        Path cdcLib = cdcHome.resolve("lib");
         if (!Files.isDirectory(flinkLib)) {
             throw new IOException("Flink home 缺少 lib 目录：" + flinkHome);
         }
-        if (!Files.isDirectory(cdcLib)) {
-            throw new IOException("Flink CDC home 缺少 lib 目录：" + cdcHome);
-        }
         List<Path> flinkJars;
-        List<Path> cdcJars;
         try (var stream = Files.list(flinkLib)) {
             flinkJars = stream.filter(path -> path.getFileName().toString().endsWith(".jar"))
                     .sorted().toList();
-        }
-        try (var stream = Files.list(cdcLib)) {
-            cdcJars = stream.filter(path -> {
-                String name = path.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
-                return name.endsWith(".jar") && (name.startsWith("flink-cdc-pipeline-connector-mysql")
-                        || name.startsWith("flink-cdc-pipeline-connector-doris")
-                        || name.startsWith("mysql-connector-j"));
-            }).sorted().toList();
         }
         if (flinkJars.stream().noneMatch(path -> path.getFileName().toString()
                 .startsWith("flink-dist"))) {
             throw new IOException("Flink lib 缺少 flink-dist jar：" + flinkLib);
         }
-        boolean mysql = cdcJars.stream().anyMatch(path -> path.getFileName().toString()
-                .startsWith("flink-cdc-pipeline-connector-mysql"));
-        boolean doris = cdcJars.stream().anyMatch(path -> path.getFileName().toString()
-                .startsWith("flink-cdc-pipeline-connector-doris"));
-        boolean driver = cdcJars.stream().anyMatch(path -> path.getFileName().toString()
-                .startsWith("mysql-connector-j"));
-        if (!mysql || !doris || !driver) {
-            throw new IOException("Flink CDC lib 缺少 mysql/doris connector 或 mysql-connector-j："
-                    + cdcLib);
+        List<Path> cdcJars = List.of();
+        if (spec.cdcConnectorsInLib()) {
+            if (engine.flinkCdcHome() == null || engine.flinkCdcHome().isBlank()) {
+                throw new IOException("未配置 dataark.engine.flink-cdc-home，无法准备 Flink SQL 连接器");
+            }
+            Path cdcHome = Path.of(engine.flinkCdcHome());
+            Path cdcLib = cdcHome.resolve("lib");
+            if (!Files.isDirectory(cdcLib)) {
+                throw new IOException("Flink CDC home 缺少 lib 目录：" + cdcHome);
+            }
+            try (var stream = Files.list(cdcLib)) {
+                cdcJars = stream.filter(path -> {
+                    String name = path.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+                    return name.endsWith(".jar") && (name.startsWith("flink-cdc-pipeline-connector-mysql")
+                            || name.startsWith("flink-cdc-pipeline-connector-doris")
+                            || name.startsWith("mysql-connector-j"));
+                }).sorted().toList();
+            }
+            boolean mysql = cdcJars.stream().anyMatch(path -> path.getFileName().toString()
+                    .startsWith("flink-cdc-pipeline-connector-mysql"));
+            boolean doris = cdcJars.stream().anyMatch(path -> path.getFileName().toString()
+                    .startsWith("flink-cdc-pipeline-connector-doris"));
+            boolean driver = cdcJars.stream().anyMatch(path -> path.getFileName().toString()
+                    .startsWith("mysql-connector-j"));
+            if (!mysql || !doris || !driver) {
+                throw new IOException("Flink CDC lib 缺少 mysql/doris connector 或 mysql-connector-j："
+                        + cdcLib);
+            }
         }
         Path target = Files.createDirectories(spec.baseDir().resolve("lib"));
         List<Path> all = new ArrayList<>(flinkJars);

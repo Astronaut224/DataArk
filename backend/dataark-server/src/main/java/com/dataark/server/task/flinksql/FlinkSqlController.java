@@ -15,7 +15,8 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * Flink SQL 流式任务接口（首期 T01 只暴露能力清单与草稿校验）。
  *
- * <p>接口受服务端开关 {@code dataark.flink-sql.enabled} 控制；关闭时 403 +
+ * <p>接口受运行时功能开关控制（默认值来自 {@code dataark.flink-sql.enabled=false}，
+ * 管理员可在「运维中心 → 功能开关」运行时开启，ADR-0066）；关闭时 403 +
  * {@code FLINK_SQL_DISABLED}。保存、版本与运行接口在后续切片加入。
  */
 @RestController

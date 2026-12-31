@@ -2070,6 +2070,68 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /v1/features:
+    get:
+      tags: [engine]
+      operationId: listFeatureSwitches
+      summary: 运行时功能开关清单（运维中心 → 功能开关，ADR-0066）
+      description: |
+        返回全部登记的功能开关：当前生效值、配置默认值、是否被页面覆盖、最近修改人与时间。
+        读：所有登录用户可见；写：仅 ADMIN（见 PUT /v1/features/{key}）。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeatureSwitchListEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/features/{key}:
+    put:
+      tags: [engine]
+      operationId: updateFeatureSwitch
+      summary: 修改单个功能开关（仅 ADMIN，立即生效，写审计）
+      description: |
+        与配置默认值相同的写入会删除覆盖（恢复跟随配置文件/环境变量）；
+        修改后下一次请求立即生效，无需重启；不自动终止已运行作业。
+        写审计 `FEATURE_SWITCH_UPDATE`。
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema:
+            type: string
+            example: flink-sql
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateFeatureSwitchRequest'
+      responses:
+        '200':
+          description: 已保存，返回该开关最新状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeatureSwitchEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: 未知功能开关 key（FEATURE_NOT_FOUND）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    example: FEATURE_NOT_FOUND
   /v1/runs/{runId}/retry:
     parameters:
       - $ref: '#/components/parameters/RunId'
@@ -3225,7 +3287,8 @@ paths:
 
         R3-T05 开放两表等值 INNER JOIN、直通列/列别名、受限投影表达式、可选 WHERE 与
         INT/BIGINT/DECIMAL(p,s)/VARCHAR(n)；函数白名单仍为空。前端只展示/守卫该清单，后端强制校验。
-        受服务端开关 `dataark.flink-sql.enabled` 控制（默认 false）：关闭时 403 + FLINK_SQL_DISABLED。
+        受运行时功能开关控制（默认值来自 `dataark.flink-sql.enabled=false`；管理员可在
+        运维中心 → 功能开关开启，ADR-0066）：关闭时 403 + FLINK_SQL_DISABLED。
       responses:
         '200':
           description: 能力清单
@@ -3258,7 +3321,8 @@ paths:
         结构化诊断、能力清单与脱敏生成 SQL 预览。`L4_UNAVAILABLE` 不等于通过，不能保存/启动。
 
         预览与 L4 中的口令固定为 `******`；T01 的 server-id 为预览占位区间，
-        保存时由后续版本分配真实值。受 `dataark.flink-sql.enabled` 控制，关闭时 403。
+        保存时由后续版本分配真实值。受运行时功能开关控制（默认值来自
+        `dataark.flink-sql.enabled=false`，可在运维中心 → 功能开关开启），关闭时 403。
       requestBody:
         required: true
         content:
@@ -5415,6 +5479,70 @@ components:
           type: integer
           minimum: 1
           maximum: 1024
+    FeatureSwitchEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/FeatureSwitchView'
+        traceId:
+          type: string
+    FeatureSwitchListEnvelope:
+      type: object
+      required: [code, message, data, traceId]
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeatureSwitchView'
+        traceId:
+          type: string
+    FeatureSwitchView:
+      type: object
+      description: 运行时功能开关：生效值 + 配置默认 + 是否覆盖 + 最近修改
+      required: [key, name, description, effectHint, enabled, defaultEnabled, overridden]
+      properties:
+        key:
+          type: string
+          example: flink-sql
+        name:
+          type: string
+          example: Flink SQL 流式任务
+        description:
+          type: string
+        effectHint:
+          type: string
+        enabled:
+          type: boolean
+        defaultEnabled:
+          type: boolean
+        overridden:
+          type: boolean
+        updatedBy:
+          type: string
+          nullable: true
+          example: admin
+        updatedAt:
+          type: string
+          format: date-time
+          nullable: true
+    UpdateFeatureSwitchRequest:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+          description: 目标状态；必填（缺省 400 VALIDATION_FAILED）
     ServerIdAssignment:
       type: object
       properties:

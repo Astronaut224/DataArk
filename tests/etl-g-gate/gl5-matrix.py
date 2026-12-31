@@ -492,6 +492,9 @@ def main() -> int:
     only = set(only.split(",")) if only else None
     p3.SECRETS = p3.load_secrets()
     p3.login()
+    # 上一套 g-gate 场景（gl1/gl2/gl5）会留下 g- 任务并占着 slot；矩阵只看 mx-，
+    # 不先清掉它们会让后续任务因 slot 不足排队，表现成“功能失败”。
+    p3.cleanup_previous(prefix="g-")
     cancel_all()
     # 清掉上轮同名任务，避免 server-id 段冲突与残留 slot 占用
     _, listing = p3.api("GET", "/api/v1/tasks")

@@ -64,6 +64,31 @@
 语义色（成功/警告/危险/信息）一律用 `--da-success/warning/danger/info`，
 **不要**再写 `--el-color-success` 之类——EP 的语义色已在本文件映射到 `--da-*`，两级引用只会漂移。
 
+### 1.1 配色族（2026-12-30 起，ADR-0067）
+
+主题由**配色族 × 明暗**两个正交维度组成：
+
+| 配色族 | 选择器 | 主色 | 定位 |
+|---|---|---|---|
+| **琥珀暖色**（默认） | `:root` / `html.dark` | 图形 `#E7801A`、文字 `#AD5508`、深色 `#F0A04B` | 既有品牌，默认不跟随系统 |
+| **同系蓝** | `html[data-palette='blue']` / `html[data-palette='blue'].dark` | 图形 `#2563EB`、文字 `#1B56C9`、深色 `#6EA8FF` | 与同系列产品同色系，页头可切换 |
+
+三条规则：
+
+1. **配色族只覆盖 token 与 EP 映射**（`base.css` §2.1）：不改布局原语、组件皮肤、导航五项与信息密度；
+   新增颜色一律先加 token，四套（琥珀浅/深、蓝族浅/深）都要给值。`--da-*` 仍只增不改名
+   （`--da-brand-amber` 是历史名，蓝族里改值为家族蓝）。
+   **品牌图标同样随配色族切换**：琥珀族用 `dataark-mark.png`，同系蓝用
+   `dataark-mark-blue.png`（蓝橙同步标志）；favicon 与托盘（`--da-icon-tile`：琥珀暖白 / 蓝族冷白）
+   一并跟随，统一由 `frontend/src/utils/brand.ts` 的 `brandAssetsFor(palette)` 选择。
+2. **图形色与文字色继续分离**：`--da-accent` 只做图形/指示/图表；链接、页签、焦点文字用 `--da-accent-ink`。
+   蓝族实心主按钮用家族蓝 + 白字（5.17:1）；深色翻成提亮蓝 + 深字（7.76:1）。
+3. **页面里不得出现按配色族写死的颜色**：光晕/网格/聚焦环已 token 化为
+   `--da-page-glow` / `--da-page-glow-2` / `--da-page-grid` / `--da-panel-glow` / `--da-accent-ring`；
+   新页面直接引用，不再写 `rgba(231,128,26,…)` 这类琥珀字面量。
+
+改造依据与色板见 [docs/ui-upgrade/FAMILY-BLUE-STYLE-GUIDE.md](ui-upgrade/FAMILY-BLUE-STYLE-GUIDE.md)。
+
 ---
 
 ## 2. 文件边界：样式该写在哪
@@ -103,6 +128,8 @@
 --da-dur-fast|dur|dur-slow + --da-ease|ease-out             动效
 --da-chart-line|fill|grid|axis                              图表
 --da-icon-tile / --da-on-ink-* / --da-panel-ink-*           品牌资产与深底文字（不随主题翻转）
+--da-page-glow / --da-page-glow-2 / --da-page-grid          页面背景光晕与网格（随配色族）
+--da-panel-glow / --da-accent-ring                          品牌面板光晕 / 输入聚焦外圈
 ```
 
 ### 3.2 三条铁律
@@ -356,8 +383,10 @@ EP 组件的行为大多由 `--el-*` 驱动。能用变量解决的（颜色、�
 ### 11.1 深色
 
 - 只覆盖 `--da-*` 与少量 `--el-*`（primary 系列、表面、文字、线、表格、遮罩）；
-  **必须显式覆盖 `--el-color-primary`**，否则 EP 的暗色块会把它变成蓝色 `#409eff`。
+  **必须显式覆盖 `--el-color-primary`**，否则 EP 的暗色块会把它变成自带蓝 `#409eff`：
+  默认琥珀族应为 `#f0a04b`，同系蓝族应为 `#6ea8ff`。
 - 暗色下主按钮翻成亮面（`--da-cta-bg` 在暗色里是 `#E9EBEE`），否则石墨按钮会融进背景。
+  蓝族深色主按钮是提亮蓝 `#6ea8ff` + 深字 `#0b1220`。
 - **图标托盘、深底品牌面板不随主题翻转**（`--da-icon-tile` / `--da-on-ink-*`）：
   产品图标是深色图形，只有固定暖白底才能在任何主题下都清晰。
 
@@ -393,9 +422,11 @@ EP 组件的行为大多由 `--el-*` 驱动。能用变量解决的（颜色、�
 
 | 资产 | 位置 | 用法 |
 |---|---|---|
-| 图标母版 | `frontend/public/brand/dataark-mark.png`（768px，透明） | 顶栏 34px、登录页 44px、SSO 落地页 44px |
-| favicon | `favicon-32.png` / `favicon-64.png` / `favicon.ico` / `apple-touch-icon.png` | `index.html` 已接；改图标时四个一起换 |
-| 托盘 | `.brand-mark`（暖白 + 发丝线 + 内高光） | 图标必须放在托盘里，**不要裸放**在深色背景上 |
+| 琥珀族图标母版 | `frontend/public/brand/dataark-mark.png`（768px，透明，石墨+琥珀） | 琥珀配色族：顶栏 34px、登录页 52/34px、SSO 落地页 44px |
+| 同系蓝图标母版 | `frontend/public/brand/dataark-mark-blue.png`（768px，透明，蓝橙同步标志） | 同系蓝配色族；切换配色族时由 `brandAssetsFor(palette)` 自动替换 |
+| 琥珀族 favicon | `favicon-32.png` / `favicon-64.png` / `favicon.ico` / `apple-touch-icon.png` | `index.html` 已接；`useTheme.applyPalette` 运行时切换 |
+| 同系蓝 favicon | `favicon-32-blue.png` / `favicon-64-blue.png` / `favicon-blue.ico` / `apple-touch-icon-blue.png` | 同系蓝配色族；`syncBrandAssets` 切换 `link[rel=icon]` 与 `apple-touch-icon` |
+| 托盘 | `.brand-mark` / `.aside-mark` / `.card-mark` / `.brand-tile`（`--da-icon-tile` + 发丝线 + 内高光） | 琥珀族暖白 `#fdfcf9`，同系蓝冷白 `#f8fbff`（同族内浅/深一致）；图标必须放在托盘里，**不要裸放**在深色背景上 |
 
 **不要在代码里再写文字 Logo**（旧的 `<span class="brand-mark">DA</span>` 已废弃）；
 不要把图标内联成 base64（会让 HTML 变大且无法缓存）。
@@ -413,7 +444,8 @@ EP 组件的行为大多由 `--el-*` 驱动。能用变量解决的（颜色、�
 - [ ] 未接入的指标显示「未接入」+ 原因，**没有填 0**
 - [ ] 所有颜色/间距/圆角来自 token（`grep` 自查见 §15）
 - [ ] 覆盖 EP 的地方优先级 ≥ (0,2,0)：双类或「父类 + 子类」
-- [ ] 深色模式手测通过（主色仍为琥珀，文字可读）
+- [ ] 深色模式手测通过（主色与当前配色族一致：琥珀 `#f0a04b` / 同系蓝 `#6ea8ff`，文字可读）
+- [ ] 浅色/深色 × 琥珀/同系蓝四种组合都检查过，配色族不改变导航与信息密度
 - [ ] 1280 宽度下无横向滚动、无内容被裁切
 - [ ] 键盘 Tab 一遍：焦点环可见，弹窗可 Esc 关闭
 - [ ] `data-test` 与既有文案未被改动（若改动，同步改用例并在 PR 说明）
@@ -445,7 +477,8 @@ bash tests/ci/check-repo-completeness.sh
 // 布局体检：横向溢出必须为 0
 document.documentElement.scrollWidth - document.documentElement.clientWidth
 // 深色主色必须是琥珀
-getComputedStyle(document.documentElement).getPropertyValue('--el-color-primary')  // #f0a04b
+// 默认琥珀族应为 #f0a04b；切到同系蓝后应为 #6ea8ff（浅色为 #2563eb）
+getComputedStyle(document.documentElement).getPropertyValue('--el-color-primary')
 // 弹窗不得超出视口
 (() => { const r = document.querySelector('.el-dialog').getBoundingClientRect(); return r.top >= 0 && r.height <= innerHeight })()
 ```
@@ -457,6 +490,8 @@ getComputedStyle(document.documentElement).getPropertyValue('--el-color-primary'
 | 文档 | 关系 |
 |---|---|
 | [ADR-0059](ADR/ADR-0059-visual-design-system.md) | **为什么**这样定（决策与取舍、对比度实测、未验证边界） |
+| [ADR-0067](ADR/ADR-0067-family-blue-theme.md) | 同系蓝配色族为什么与琥珀并存、如何切换（含对比度实测） |
+| [docs/ui-upgrade/FAMILY-BLUE-STYLE-GUIDE.md](ui-upgrade/FAMILY-BLUE-STYLE-GUIDE.md) | 从同系列产品截图提炼的改造指导（色板、原则、验收清单） |
 | [docs/ui-upgrade/](ui-upgrade/README.md) | 视觉证据（生产镜像 + 真实后端截图、前后对比） |
 | [docs/DEVELOPMENT-PROGRESS.md](DEVELOPMENT-PROGRESS.md) | 开发总标准与进度；本文是它在**界面层**的细化，冲突时以进度文档为准 |
 | [docs/ARCHITECTURE.md](ARCHITECTURE.md) | 模块边界与技术基线 |

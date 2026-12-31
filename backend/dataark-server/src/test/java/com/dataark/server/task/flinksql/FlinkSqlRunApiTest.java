@@ -3,6 +3,7 @@ package com.dataark.server.task.flinksql;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -216,7 +217,8 @@ class FlinkSqlRunApiTest {
 
         when(dedicatedClusters.enabled()).thenReturn(true);
         when(dedicatedClusters.activeInstances()).thenReturn(List.of());
-        when(dedicatedClusters.acquire(anyString(), anyInt(), anyString(), anyInt(), anyInt()))
+        when(dedicatedClusters.acquire(anyString(), anyInt(), anyString(), anyInt(), anyInt(),
+                eq(true)))
                 .thenAnswer(invocation -> cluster(invocation.getArgument(2)).endpoint());
         when(dedicatedClusters.findByRun(anyString()))
                 .thenAnswer(invocation -> Optional.of(cluster(invocation.getArgument(0))));
@@ -323,7 +325,7 @@ class FlinkSqlRunApiTest {
                 .doesNotContain("SET 'execution.checkpointing.num-retained'");
         assertThat(libDir.getValue()).isEqualTo(stateDir.resolve("lib"));
         verify(dedicatedClusters).acquire(eq(taskId), eq(1),
-                argThat(id -> id.startsWith("fsqlrun_")), eq(1), eq(3));
+                argThat(id -> id.startsWith("fsqlrun_")), eq(1), eq(3), eq(true));
         verify(auditLogRepository, atLeast(2)).record(eq("FLINK_SQL_RUN_START"), eq("flink_sql_run"),
                 anyString(), argThat(detail -> !detail.contains(SOURCE_PASSWORD)
                         && !detail.contains(SINK_PASSWORD)));
@@ -368,7 +370,7 @@ class FlinkSqlRunApiTest {
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(1) FROM flink_sql_run", Integer.class))
                 .isZero();
         verify(dedicatedClusters, never()).acquire(anyString(), anyInt(), anyString(), anyInt(),
-                anyInt());
+                anyInt(), anyBoolean());
         verify(runner, never()).submit(anyString(), anyString(), any(ClusterEndpoint.class), any(Path.class));
         verify(auditLogRepository).recordFailure(eq("FLINK_SQL_RUN_REJECT"), eq("flink_sql_task"),
                 eq(taskId), argThat(detail -> detail.contains("FLINK_SQL_DEDICATED_DISABLED")
@@ -380,7 +382,7 @@ class FlinkSqlRunApiTest {
     void capacityFailureMarksFailed() throws Exception {
         doThrow(ApiException.conflict("专属集群内存不足（测试）"))
                 .when(dedicatedClusters).acquire(anyString(), anyInt(), anyString(), anyInt(),
-                        anyInt());
+                        anyInt(), eq(true));
         String taskId = createTask();
         mvc.perform(post("/api/v1/flink-sql/tasks/{id}/runs", taskId))
                 .andExpect(status().isConflict())
@@ -409,7 +411,7 @@ class FlinkSqlRunApiTest {
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(1) FROM flink_sql_run", Integer.class))
                 .isZero();
         verify(dedicatedClusters, never()).acquire(anyString(), anyInt(), anyString(), anyInt(),
-                anyInt());
+                anyInt(), anyBoolean());
         verify(runner, never()).submit(anyString(), anyString(), any(ClusterEndpoint.class), any(Path.class));
         verify(auditLogRepository).recordFailure(eq("FLINK_SQL_RUN_REJECT"), eq("flink_sql_task"),
                 eq(taskId), argThat(detail -> detail.contains("FLINK_SQL_DEDICATED_CAPACITY")

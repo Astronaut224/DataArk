@@ -40,7 +40,7 @@ async function loadVersions(): Promise<void> {
   } catch (e) {
     versions.value = []
     error.value = isFlinkSqlDisabled(e)
-      ? 'Flink SQL 流式任务功能未启用（dataark.flink-sql.enabled=false）。'
+      ? 'Flink SQL 流式任务功能未启用：请联系管理员在「运维中心 → 功能开关」开启。'
       : `读取版本历史失败：${errorMessage(e)}`
   } finally {
     loading.value = false
@@ -55,7 +55,7 @@ async function viewVersion(version: FlinkSqlTaskVersion): Promise<void> {
     selected.value = await getFlinkSqlTaskVersion(props.task.id, version.version)
   } catch (e) {
     error.value = isFlinkSqlDisabled(e)
-      ? 'Flink SQL 流式任务功能未启用（dataark.flink-sql.enabled=false）。'
+      ? 'Flink SQL 流式任务功能未启用：请联系管理员在「运维中心 → 功能开关」开启。'
       : `读取版本详情失败：${errorMessage(e)}`
   } finally {
     detailLoading.value = false

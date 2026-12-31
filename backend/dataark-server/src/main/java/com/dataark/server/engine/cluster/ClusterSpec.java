@@ -24,6 +24,11 @@ import java.nio.file.Path;
  * @param checkpointDir checkpoint 目录（file:// 形式，销毁不删，便于重启恢复）
  * @param savepointDir  全局保存点目录（与共享集群一致，恢复才能跨集群）
  * @param checkpointsRetained 本集群保留的 checkpoint 数；0 表示沿用 Flink 默认
+ * @param cdcConnectorsInLib 是否把 CDC pipeline connector / JDBC 驱动放进该集群的 lib。
+ *                          仅 Flink SQL Client 需要；CDC 任务不能放，否则 Flink 默认的
+ *                          {@code org.apache.flink.} 父子优先加载会让 connector 类从系统类路径
+ *                          抢先加载，缺少 {@code flink-cdc-dist} 中的接口、或造成 DorisOptions
+ *                          类身份分裂。CDC 任务由 CLI 把完整 user JAR 随作业上传。
  */
 public record ClusterSpec(
         String clusterId,
@@ -40,7 +45,8 @@ public record ClusterSpec(
         Path baseDir,
         String checkpointDir,
         String savepointDir,
-        int checkpointsRetained) {
+        int checkpointsRetained,
+        boolean cdcConnectorsInLib) {
 
     public ClusterSpec {
         if (checkpointsRetained < 0) {
@@ -55,7 +61,17 @@ public record ClusterSpec(
                        String savepointDir) {
         this(clusterId, taskId, taskVersion, runId, slots, jmMemoryMb, tmMemoryMb,
                 jmMetaspaceMb, tmMetaspaceMb, restPort, rpcPort, baseDir, checkpointDir,
-                savepointDir, 0);
+                savepointDir, 0, false);
+    }
+
+    /** 兼容既有调用方：不把 CDC connector 放进集群 lib（CDC 任务的正确口径）。 */
+    public ClusterSpec(String clusterId, String taskId, int taskVersion, String runId, int slots,
+                       int jmMemoryMb, int tmMemoryMb, int jmMetaspaceMb, int tmMetaspaceMb,
+                       int restPort, int rpcPort, Path baseDir, String checkpointDir,
+                       String savepointDir, int checkpointsRetained) {
+        this(clusterId, taskId, taskVersion, runId, slots, jmMemoryMb, tmMemoryMb,
+                jmMetaspaceMb, tmMetaspaceMb, restPort, rpcPort, baseDir, checkpointDir,
+                savepointDir, checkpointsRetained, false);
     }
 
     public ClusterEndpoint endpoint() {

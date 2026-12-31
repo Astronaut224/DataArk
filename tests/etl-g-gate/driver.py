@@ -327,10 +327,15 @@ def main() -> int:
     for prefix in ("p3-", "p4-", "p5-", "g-"):
         p3.cleanup_previous(prefix=prefix)
     if args.scenario == "gl2":
-        return gl2_gl3_fault_injection()
-    if args.scenario == "gl5":
-        return gl5_partial_columns_sequence_delete()
-    return gl1_three_way()
+        code = gl2_gl3_fault_injection()
+    elif args.scenario == "gl5":
+        code = gl5_partial_columns_sequence_delete()
+    else:
+        code = gl1_three_way()
+    # 断言失败必须反映为进程失败；否则外层发布验证会把 FAIL 当成 PASS。
+    if code != 0:
+        return code
+    return 0 if p3.FAIL == 0 else 1
 
 
 if __name__ == "__main__":

@@ -342,6 +342,10 @@ INNER JOIN <tableB> [AS] <aliasB>
 - **其它组合**：与 CDC/ETL 任务共享目标表、与补数/核对并发编排、软删除/重建、UDF 维表关联、把 S 的 SQL、能力白名单自动带入本通道等。
 - **性能承诺**：吞吐、延迟、长稳、规模上限、exactly-once、跨版本兼容性承诺；首期只负责语义正确与可恢复（有证据的那部分）。
 
+> 注：本规格中的“多表”指**同一查询内**的 JOIN 表数；**单任务多表**（一个任务/一个 Flink 作业同步多张独立表）
+> 已按 [ADR-0068](ADR/ADR-0068-single-task-multi-table.md) 单独立项，规格见
+> [ETL-FLINK-SQL-MULTI-TABLE-SPEC](ETL-FLINK-SQL-MULTI-TABLE-SPEC.md)，不在本首期规格范围内。
+
 ---
 
 ## Further Notes
@@ -379,6 +383,8 @@ INNER JOIN <tableB> [AS] <aliasB>
 ### 相关文档
 
 - [ADR-0065 Flink SQL 流式任务独立立项与 PoC](ADR/ADR-0065-flink-sql-streaming-task.md)
+- [ADR-0068 单任务多表（Flink SQL）独立立项](ADR/ADR-0068-single-task-multi-table.md)
+- [ETL-FLINK-SQL-MULTI-TABLE-SPEC](ETL-FLINK-SQL-MULTI-TABLE-SPEC.md)（单任务多表立项规格，另行评审/实施）
 - [ETL-NEXT-PLAN](ETL-NEXT-PLAN.md) 批次 E、批次 S
 - [ETL-PLAN](ETL-PLAN.md) §6.9（SQL 任务权限模型）、§7.1（P6 预研）
 - [ETL-SQL-TABLE-INPUT-SPEC](ETL-SQL-TABLE-INPUT-SPEC.md)（S 的正式规格与范围外说明）

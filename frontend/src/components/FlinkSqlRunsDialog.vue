@@ -91,7 +91,7 @@ async function load(silent = false): Promise<void> {
     error.value = ''
   } catch (e) {
     const message = isFlinkSqlDisabled(e)
-      ? 'Flink SQL 流式任务功能未启用（dataark.flink-sql.enabled=false）。'
+      ? 'Flink SQL 流式任务功能未启用：请联系管理员在「运维中心 → 功能开关」开启。'
       : `读取运行记录失败：${errorMessage(e)}`
     if (silent) {
       throw e
@@ -132,7 +132,7 @@ async function onStart(): Promise<void> {
     }
   } catch (e) {
     const message = isFlinkSqlDisabled(e)
-      ? 'Flink SQL 流式任务功能未启用（dataark.flink-sql.enabled=false）。'
+      ? 'Flink SQL 流式任务功能未启用：请联系管理员在「运维中心 → 功能开关」开启。'
       : errorMessage(e, '启动 Flink SQL 运行失败')
     error.value = message
     notifyError(message)

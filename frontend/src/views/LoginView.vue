@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '@/composables/useAuth'
+import { useTheme } from '@/composables/useTheme'
+import { brandAssetsFor } from '@/utils/brand'
 import { errorMessage } from '@/utils/feedback'
 
 /**
@@ -17,6 +19,9 @@ import { errorMessage } from '@/utils/feedback'
 const auth = useAuth()
 const router = useRouter()
 const route = useRoute()
+const { palette } = useTheme()
+/** 品牌标志随配色族切换（ADR-0067 补充）：琥珀族原图标 / 同系蓝蓝橙标志 */
+const brand = computed(() => brandAssetsFor(palette.value))
 
 const form = reactive({ username: '', password: '' })
 const submitting = ref(false)
@@ -58,7 +63,7 @@ async function onSubmit() {
       <aside class="login-aside">
         <div class="aside-brand">
           <span class="aside-mark" aria-hidden="true">
-            <img src="/brand/dataark-mark.png" alt="" width="52" height="52" decoding="async" />
+            <img :src="brand.mark" alt="" width="52" height="52" decoding="async" />
           </span>
           <span class="aside-title">
             载数方舟<small>DataArk</small>
@@ -78,7 +83,7 @@ async function onSubmit() {
       <div class="login-card">
         <div class="card-brand">
           <span class="card-mark" aria-hidden="true">
-            <img src="/brand/dataark-mark.png" alt="" width="34" height="34" decoding="async" />
+            <img :src="brand.mark" alt="" width="34" height="34" decoding="async" />
           </span>
           <span class="card-title">
             <b>载数方舟</b>
@@ -151,10 +156,10 @@ async function onSubmit() {
   min-height: 100%;
   padding: 5vh var(--da-space-4);
   background-image:
-    radial-gradient(1000px 420px at 82% -10%, rgba(231, 128, 26, 0.1), transparent 70%),
-    radial-gradient(760px 380px at 6% 108%, rgba(43, 48, 55, 0.08), transparent 72%),
-    linear-gradient(var(--da-border) 1px, transparent 1px),
-    linear-gradient(90deg, var(--da-border) 1px, transparent 1px);
+    radial-gradient(1000px 420px at 82% -10%, var(--da-page-glow), transparent 70%),
+    radial-gradient(760px 380px at 6% 108%, var(--da-page-glow-2), transparent 72%),
+    linear-gradient(var(--da-page-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--da-page-grid) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px;
   background-position: center, center, -1px -1px, -1px -1px;
 }
@@ -176,7 +181,7 @@ async function onSubmit() {
   padding: var(--da-space-5);
   border-radius: var(--da-radius-xl);
   background:
-    radial-gradient(520px 260px at 110% 0%, rgba(231, 128, 26, 0.28), transparent 62%),
+    radial-gradient(520px 260px at 110% 0%, var(--da-panel-glow), transparent 62%),
     linear-gradient(160deg, var(--da-panel-ink-from) 0%, var(--da-brand-ink) 46%, var(--da-panel-ink-to) 100%);
   color: var(--da-on-ink);
   box-shadow: var(--da-shadow-lg);
@@ -398,20 +403,10 @@ async function onSubmit() {
   }
 }
 
-/* 深色下背景网格几乎不可见，改用更弱的网格线（scoped 下写 html.dark 前缀即可命中根元素） */
-html.dark .login-page {
-  background-image:
-    radial-gradient(1000px 420px at 82% -10%, rgba(240, 160, 75, 0.12), transparent 70%),
-    radial-gradient(760px 380px at 6% 108%, rgba(255, 255, 255, 0.03), transparent 72%),
-    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px;
-}
-
 html.dark .login-aside {
   /* 暗色下品牌面板改用主题表面色：石墨面板在深色页面里会「消失」，需要比页面稍亮一档 */
   background:
-    radial-gradient(520px 260px at 110% 0%, rgba(240, 160, 75, 0.2), transparent 62%),
+    radial-gradient(520px 260px at 110% 0%, var(--da-panel-glow), transparent 62%),
     linear-gradient(160deg, var(--da-surface-3) 0%, var(--da-surface) 55%, var(--da-bg) 100%);
   border: 1px solid var(--da-border);
 }

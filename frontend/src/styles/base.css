@@ -164,6 +164,13 @@
   --da-chart-grid: #e8e3da;
   --da-chart-axis: #8a9099;
 
+  /* ── 页面光晕 / 网格 / 焦点环（登录页、SSO 落地页、输入框共用；随配色族切换） ── */
+  --da-page-glow: rgba(231, 128, 26, 0.1);
+  --da-page-glow-2: rgba(43, 48, 55, 0.08);
+  --da-panel-glow: rgba(231, 128, 26, 0.28);
+  --da-page-grid: #e5e0d7;
+  --da-accent-ring: rgba(231, 128, 26, 0.14);
+
   --da-font-mono: 'JetBrains Mono', 'Cascadia Code', 'SFMono-Regular', Consolas, ui-monospace, monospace;
   --da-font-sans: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
 
@@ -232,6 +239,12 @@ html.dark {
   --da-chart-fill: rgba(240, 160, 75, 0.16);
   --da-chart-grid: #2c3138;
   --da-chart-axis: #7e858e;
+
+  --da-page-glow: rgba(240, 160, 75, 0.12);
+  --da-page-glow-2: rgba(255, 255, 255, 0.03);
+  --da-panel-glow: rgba(240, 160, 75, 0.2);
+  --da-page-grid: rgba(255, 255, 255, 0.035);
+  --da-accent-ring: rgba(240, 160, 75, 0.18);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
@@ -441,6 +454,150 @@ html.dark {
 
   --el-dialog-bg-color: var(--da-surface);
   --el-color-primary-rgb: 240, 160, 75;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+ * §2.1 同系蓝配色族（html[data-palette="blue"]，ADR-0067）
+ *
+ * 依据 docs/ui-upgrade/FAMILY-BLUE-STYLE-GUIDE.md 从同系列产品截图提炼：
+ * 冷白纸面 + 白卡 + 家族蓝（图形 #2563eb / 文字 #1b56c9 / 实心主按钮 #2563eb）。
+ * 只覆盖 token 与 EP 映射，不改布局、组件皮肤与信息密度。
+ *
+ * 选择器说明：
+ * - 必须放在 §1/§2 之后：`html[data-palette='blue']` 与 `html.dark` 同为 (0,1,1)，
+ *   同优先级靠书写顺序覆盖默认琥珀值；
+ * - `html[data-palette='blue'].dark` 为 (0,2,1)，优先于两者；
+ * - `--da-brand-amber` 是历史 token 名（只增不改名），在蓝色族里改值为家族蓝。
+ * ═══════════════════════════════════════════════════════════════════════ */
+html[data-palette='blue'] {
+  --da-brand-ink: #123a7a;
+  --da-brand-amber: #2563eb;
+
+  --da-bg: #f3f6fb;
+  --da-bg-sunken: #e9eef6;
+  --da-surface: #ffffff;
+  --da-surface-2: #f6f9fd;
+  --da-surface-3: #edf2fa;
+  --da-border: #e2e8f0;
+  --da-border-strong: #c9d4e3;
+  --da-border-ink: #17233a;
+
+  --da-text-strong: #17233a;
+  --da-text: #2f3a4d;
+  --da-text-muted: #5b6b82;
+  --da-text-faint: #8794a8;
+  --da-text-invert: #f8fbff;
+
+  --da-accent: #2563eb;
+  --da-accent-ink: #1b56c9;
+  --da-accent-soft: #eaf2ff;
+  --da-accent-line: #b9d1ff;
+
+  /* 同系蓝用冷白托盘配合蓝橙图标；托盘在浅/深两态一致（不随明暗翻转） */
+  --da-icon-tile: #f8fbff;
+  --da-on-ink-strong: #f4f7fc;
+  --da-on-ink: #c6d2e4;
+  --da-on-ink-muted: #a9b7cc;
+  --da-on-ink-faint: #8f9fb8;
+  --da-panel-ink-from: #1e5fd0;
+  --da-panel-ink-to: #1544a0;
+
+  --da-cta-bg: #2563eb;
+  --da-cta-bg-hover: #1d4fd7;
+  --da-cta-bg-active: #1a44b8;
+  --da-cta-fg: #ffffff;
+
+  --da-shadow-xs: 0 1px 1px rgba(23, 58, 107, 0.05);
+  --da-shadow-sm: 0 1px 2px rgba(23, 58, 107, 0.07), 0 1px 3px rgba(23, 58, 107, 0.05);
+  --da-shadow-md: 0 6px 16px -8px rgba(23, 58, 107, 0.2), 0 2px 6px rgba(23, 58, 107, 0.06);
+  --da-shadow-lg: 0 24px 48px -24px rgba(15, 42, 82, 0.34), 0 8px 20px -12px rgba(15, 42, 82, 0.16);
+  --da-shadow-inset-hair: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+
+  --da-chart-line: #2563eb;
+  --da-chart-fill: rgba(37, 99, 235, 0.14);
+  --da-chart-grid: #e4ebf5;
+  --da-chart-axis: #7c8aa0;
+
+  --da-page-glow: rgba(37, 99, 235, 0.1);
+  --da-page-glow-2: rgba(24, 84, 180, 0.08);
+  --da-panel-glow: rgba(71, 146, 235, 0.28);
+  --da-page-grid: #e2e8f0;
+  --da-accent-ring: rgba(37, 99, 235, 0.16);
+
+  --el-color-primary: #2563eb;
+  --el-color-primary-light-3: #5b8bf2;
+  --el-color-primary-light-5: #8aadf7;
+  --el-color-primary-light-7: #b9cefb;
+  --el-color-primary-light-8: #d0defc;
+  --el-color-primary-light-9: #e8f0fe;
+  --el-color-primary-dark-2: #1d4fd7;
+  --el-color-primary-rgb: 37, 99, 235;
+  --el-mask-color: rgba(243, 246, 251, 0.72);
+  --el-mask-color-extra-light: rgba(243, 246, 251, 0.36);
+}
+
+html[data-palette='blue'].dark {
+  --da-brand-ink: #1b3f73;
+  --da-brand-amber: #6ea8ff;
+
+  /* 同系蓝冷白托盘：与浅色蓝族一致，不随明暗翻转 */
+  --da-icon-tile: #f8fbff;
+
+  --da-bg: #0e1624;
+  --da-bg-sunken: #0a111c;
+  --da-surface: #141d2c;
+  --da-surface-2: #1a2537;
+  --da-surface-3: #202d42;
+  --da-border: #27344a;
+  --da-border-strong: #364660;
+  --da-border-ink: #dbe6f7;
+
+  --da-text-strong: #e8eef8;
+  --da-text: #c2cee0;
+  --da-text-muted: #93a2b8;
+  --da-text-faint: #6b7a90;
+  --da-text-invert: #0e1624;
+
+  --da-accent: #6ea8ff;
+  --da-accent-ink: #8ab8ff;
+  --da-accent-soft: #172a4a;
+  --da-accent-line: #2f4f80;
+
+  --da-panel-ink-from: #1a3f7a;
+  --da-panel-ink-to: #12305e;
+
+  --da-cta-bg: #6ea8ff;
+  --da-cta-bg-hover: #8ab8ff;
+  --da-cta-bg-active: #5b96ef;
+  --da-cta-fg: #0b1220;
+
+  --da-shadow-xs: 0 1px 1px rgba(0, 0, 0, 0.32);
+  --da-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.44), 0 1px 3px rgba(0, 0, 0, 0.32);
+  --da-shadow-md: 0 6px 18px -8px rgba(0, 0, 0, 0.62), 0 2px 6px rgba(0, 0, 0, 0.42);
+  --da-shadow-lg: 0 28px 56px -28px rgba(0, 0, 0, 0.82), 0 8px 22px -14px rgba(0, 0, 0, 0.62);
+  --da-shadow-inset-hair: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+
+  --da-chart-line: #6ea8ff;
+  --da-chart-fill: rgba(110, 168, 255, 0.16);
+  --da-chart-grid: #27344a;
+  --da-chart-axis: #7c8aa0;
+
+  --da-page-glow: rgba(110, 168, 255, 0.12);
+  --da-page-glow-2: rgba(255, 255, 255, 0.03);
+  --da-panel-glow: rgba(110, 168, 255, 0.2);
+  --da-page-grid: rgba(255, 255, 255, 0.035);
+  --da-accent-ring: rgba(110, 168, 255, 0.2);
+
+  --el-color-primary: #6ea8ff;
+  --el-color-primary-light-3: #4f82c8;
+  --el-color-primary-light-5: #3a6195;
+  --el-color-primary-light-7: #2b476b;
+  --el-color-primary-light-8: #223853;
+  --el-color-primary-light-9: #1b2c42;
+  --el-color-primary-dark-2: #8ab8ff;
+  --el-color-primary-rgb: 110, 168, 255;
+  --el-mask-color: rgba(14, 22, 36, 0.8);
+  --el-mask-color-extra-light: rgba(14, 22, 36, 0.4);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
@@ -1230,7 +1387,7 @@ textarea:focus-visible,
 
 .el-input__wrapper.is-focus,
 .el-textarea__inner.el-textarea__inner:focus {
-  box-shadow: 0 0 0 1px var(--da-accent-ink) inset, 0 0 0 3px rgba(231, 128, 26, 0.14);
+  box-shadow: 0 0 0 1px var(--da-accent-ink) inset, 0 0 0 3px var(--da-accent-ring);
 }
 
 .el-input.is-disabled .el-input__wrapper,

@@ -25,6 +25,7 @@ KJB/KTR 只做配置解析并转换为平台 TaskSpec，**不在平台内运行 
 - 编排与治理：暂停实时 → 补数 → 恢复、配置升级「先起后停」、多余键修复、三角色鉴权与审计。
 - Flink SQL 流式任务（路线 3，**默认关闭**）：同一 MySQL 数据源两表 INNER JOIN → 人工预建的 Doris
   UNIQUE KEY 表；受控 SELECT（表达式/WHERE/BIGINT）、不可变版本、L4 离线校验、每运行专属 Flink 集群、
+  **管理员可在运维中心 → 功能开关运行时开启/关闭（立即生效、无需重启，ADR-0066）**；
   TM 丢失后 checkpoint 自动恢复。开启前置、操作与限制见 [RUNBOOK §6.18](docs/RUNBOOK.md)。
 - 界面与设计体系：一套设计 token（石墨 · 暖白 · 琥珀）驱动全站与深色主题，
   布局原语与组件皮肤集中在 `frontend/src/styles/base.css`；决策见

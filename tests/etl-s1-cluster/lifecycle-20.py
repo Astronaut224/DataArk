@@ -257,6 +257,7 @@ def run_dedicated_rounds(rounds: int, src_ds: str, sink_ds: str) -> dict:
         return {"mode": "dedicated", "skipped": True,
                 "reason": "dataark.engine.dedicated.enabled=false（未开启专属集群）",
                 "capacity": cap0}
+    expected_rows = int(scalar(f"SELECT COUNT(*) FROM {DB}.{TABLE}", mysql))
     before = s1_vitals()
     per_round = []
     for index in range(1, rounds + 1):
@@ -264,8 +265,19 @@ def run_dedicated_rounds(rounds: int, src_ds: str, sink_ds: str) -> dict:
         task = create_task(name, src_ds, sink_ds, f"{28000 + index * 10}-{28000 + index * 10 + 9}", True)
         row: dict = {"round": index, "task": task, "steps": {}}
         try:
+            # 平台在 CLI 返回成功时就把 run 标成 RUNNING，此时 Flink 任务可能还没真正
+            # 全部调度起来；立即 stop-with-savepoint 会触发 Flink 的
+            # "Not all required tasks are currently running"（2026-12-30 实测）。
+            # 先清空目标表并等首轮快照的 200 行写入，确认任务真的在跑，再优雅停止。
+            doris(f"TRUNCATE TABLE {DB}.s1life_dst;")
+            p3.wait_until(lambda: scalar(f"SELECT COUNT(*) FROM {DB}.s1life_dst") == "0",
+                          60, f"第 {index} 轮前清空目标表", interval=1.0)
             run = submit(task)
             row["steps"]["submit"] = wait_status(run["id"], {"RUNNING", "FAILED"}, 600).get("status")
+            p3.wait_until(lambda: scalar(f"SELECT COUNT(*) FROM {DB}.s1life_dst") == str(expected_rows),
+                          240, f"第 {index} 轮快照写入 {expected_rows} 行", interval=2.0)
+            row["snapshot_rows"] = expected_rows
+            time.sleep(2)
             clusters = cluster_capacity()
             row["clusters_after_submit"] = clusters.get("_active")
             row["destroyed_records"] = clusters.get("_destroyedRecords")

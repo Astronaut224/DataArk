@@ -12,9 +12,11 @@ const exchangedTickets = new Set<string>()
 </script>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '@/composables/useAuth'
+import { useTheme } from '@/composables/useTheme'
+import { brandAssetsFor } from '@/utils/brand'
 import { errorMessage } from '@/utils/feedback'
 
 /**
@@ -32,6 +34,8 @@ import { errorMessage } from '@/utils/feedback'
 const auth = useAuth()
 const router = useRouter()
 const route = useRoute()
+const { palette } = useTheme()
+const brand = computed(() => brandAssetsFor(palette.value))
 
 const error = ref('')
 
@@ -63,11 +67,11 @@ onMounted(async () => {
   <section class="sso-landing" data-test="sso-landing">
     <div class="sso-card">
       <!--
-        品牌托盘与页头、登录页同一个处理：图标是石墨+琥珀的深色图形，
-        直接压在背景上会在暗色模式糊掉，加一层暖白托盘后两种主题都成立。
+        品牌托盘与页头、登录页同一个处理：图标随配色族切换（琥珀 / 蓝橙），
+        直接压在背景上会在暗色模式糊掉，加一层浅色托盘后两种主题都成立。
       -->
       <span class="brand-tile" aria-hidden="true">
-        <img src="/brand/dataark-mark.png" alt="" width="44" height="44" decoding="async" />
+        <img :src="brand.mark" alt="" width="44" height="44" decoding="async" />
       </span>
 
       <p class="eyebrow">统一登录 · Single Sign-On</p>
@@ -107,9 +111,9 @@ onMounted(async () => {
   padding: var(--da-space-4);
   background-color: var(--da-bg);
   background-image:
-    radial-gradient(900px 380px at 78% -12%, rgba(231, 128, 26, 0.1), transparent 70%),
-    linear-gradient(var(--da-border) 1px, transparent 1px),
-    linear-gradient(90deg, var(--da-border) 1px, transparent 1px);
+    radial-gradient(900px 380px at 78% -12%, var(--da-page-glow), transparent 70%),
+    linear-gradient(var(--da-page-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--da-page-grid) 1px, transparent 1px);
   background-size: 100% 100%, 44px 44px, 44px 44px;
   background-position: center, -1px -1px, -1px -1px;
   color: var(--da-text);
@@ -212,11 +216,4 @@ h1 {
   outline-offset: 2px;
 }
 
-html.dark .sso-landing {
-  background-image:
-    radial-gradient(900px 380px at 78% -12%, rgba(240, 160, 75, 0.12), transparent 70%),
-    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
-  background-size: 100% 100%, 44px 44px, 44px 44px;
-}
 </style>

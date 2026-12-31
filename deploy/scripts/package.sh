@@ -38,14 +38,19 @@ cp -r "$DIST"/. "$PKG/frontend/"
 cp -r "$ROOT_DIR/deploy"/. "$PKG/deploy/"
 for doc in ETL-RELEASE-READINESS.md ETL-NEXT-PLAN.md ETL-G-GATE.md SOAK-14H-REPORT.md S1-LIFECYCLE-REPORT.md \
            PROACTIVE-RISK-VERIFICATION.md S2-MEMORY-ANALYSIS.md ETL-V1.1-ACCEPTANCE-SUMMARY.md \
-           DEVELOPMENT-PROGRESS.md ETL-HANDOFF.md UI-GUIDELINES.md; do
+           DEVELOPMENT-PROGRESS.md ETL-HANDOFF.md UI-GUIDELINES.md RELEASE-VERIFICATION.md; do
   [[ -f "$ROOT_DIR/docs/$doc" ]] && cp "$ROOT_DIR/docs/$doc" "$PKG/docs/"
 done
 mkdir -p "$PKG/docs/evidence"
 cp -r "$ROOT_DIR/docs/evidence"/. "$PKG/docs/evidence/" 2>/dev/null || true
 cp -r "$ROOT_DIR/tests/etl-soak" "$PKG/tests/" 2>/dev/null || true
 cp -r "$ROOT_DIR/tests/etl-g-gate" "$PKG/tests/" 2>/dev/null || true
+cp -r "$ROOT_DIR/tests/release" "$PKG/tests/" 2>/dev/null || true
+cp -r "$ROOT_DIR/tests/smoke" "$PKG/tests/" 2>/dev/null || true
 cp "$ROOT_DIR/tests/etl-s1-cluster/soak-analyze.py" "$PKG/tests/" 2>/dev/null || true
+
+# 源码目录里的 Python 缓存不进交付包；它们是本机产物，不是发布内容。
+find "$PKG/tests" -type d -name '__pycache__' -prune -exec rm -rf {} + 2>/dev/null || true
 
 cat > "$PKG/BUILD-INFO.txt" <<EOF
 包名             : $NAME

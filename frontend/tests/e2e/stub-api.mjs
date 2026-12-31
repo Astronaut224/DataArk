@@ -56,6 +56,19 @@ const capabilities = {
   ],
 }
 
+// 运维中心 → 功能开关（ADR-0066）。仅本地浏览器验证用：真实语义由后端 FeatureSwitchApiTest 覆盖。
+const featureSwitches = [{
+  key: 'flink-sql',
+  name: 'Flink SQL 流式任务',
+  description: '开启后，同步任务页显示「Flink SQL 流式」页签，可新建、编辑、查看版本并运行 mysql-cdc → Flink SQL → Doris 任务。',
+  effectHint: '关闭时入口隐藏，/api/v1/flink-sql/** 返回 403；已运行的作业不会被自动终止。配置文件 dataark.flink-sql.enabled 只作为默认值。',
+  enabled: false,
+  defaultEnabled: false,
+  overridden: false,
+  updatedBy: null,
+  updatedAt: null,
+}]
+
 /** 极简表达式渲染：只覆盖验证用到的几种形态（真实渲染在服务端）。 */
 function render(node, dialect) {
   if (!node) return ''
@@ -223,6 +236,39 @@ const server = http.createServer((req, res) => {
       return send(res, 200, { token: 'stub-token', expiresAt: '2099-01-01T00:00:00Z', user: U })
     }
     if (path === '/v1/auth/me') return send(res, 200, { username: 'admin', role: 'ADMIN' })
+    if (path === '/v1/features' && method === 'GET') return send(res, 200, featureSwitches)
+    if (/^\/v1\/features\/[^/]+$/.test(path) && method === 'PUT') {
+      const key = path.split('/').pop()
+      const item = featureSwitches.find((feature) => feature.key === key)
+      if (!item) {
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ code: 'FEATURE_NOT_FOUND', message: `未知功能开关：${key}`, traceId: 'stub' }))
+        return
+      }
+      item.enabled = body.enabled === true
+      item.overridden = item.enabled !== item.defaultEnabled
+      item.updatedBy = item.overridden ? 'admin' : null
+      item.updatedAt = item.overridden ? new Date().toISOString() : null
+      return send(res, 200, item)
+    }
+    if (path === '/v1/flink-sql/capabilities' && method === 'GET') {
+      if (!featureSwitches[0].enabled) {
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({
+          code: 'FLINK_SQL_DISABLED',
+          message: '本环境未启用 Flink SQL 流式任务能力：请联系管理员在「运维中心 → 功能开关」开启',
+          traceId: 'stub',
+        }))
+        return
+      }
+      return send(res, 200, {
+        enabled: true,
+        functions: [],
+        types: ['INT', 'BIGINT', 'DECIMAL(p,s)', 'VARCHAR(n)'],
+        limits: {},
+        forbidden: [],
+      })
+    }
     if (path === '/v1/health') return send(res, 200, { status: 'UP', version: 'stub' })
     if (path === '/v1/datasources') return send(res, 200, datasources)
     if (/^\/v1\/datasources\/[^/]+\/tables$/.test(path)) {

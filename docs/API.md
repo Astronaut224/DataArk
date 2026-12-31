@@ -170,6 +170,35 @@ PUT  /api/v1/auth/sso/setting     # 保存，立即生效，不需要重启
 `verifyUrl` 必须是 http(s) 绝对地址（否则 400）；`defaultLandingPath` 非法值会被归一化为 `/overview`。
 每次保存写一条审计 `SSO_SETTING_SAVED`，detail 只记 `secret=set|rotated|kept|cleared|absent`，**不记密钥**。
 
+### 0.8 运行时功能开关（ADMIN，立即生效，ADR-0066）
+
+```http
+GET  /api/v1/features              # 全部功能开关：生效值 + 配置默认 + 是否覆盖 + 最近修改
+PUT  /api/v1/features/{key}        # 修改单个开关，body: {"enabled": true}；仅 ADMIN
+```
+
+运维中心 → 功能开关。当前登记的 key 只有 `flink-sql`（Flink SQL 流式任务）：
+
+```json
+{ "code": "OK",
+  "data": [{
+    "key": "flink-sql", "name": "Flink SQL 流式任务",
+    "description": "开启后，同步任务页显示「Flink SQL 流式」页签……",
+    "effectHint": "关闭时入口隐藏，/api/v1/flink-sql/** 返回 403；已运行的作业不会被自动终止……",
+    "enabled": false, "defaultEnabled": false, "overridden": false,
+    "updatedBy": null, "updatedAt": null
+  }],
+  "traceId": "..." }
+```
+
+**语义**（与引擎准入策略同构）：
+
+- 配置文件（如 `dataark.flink-sql.enabled`）只提供**默认值**；
+- 与默认值不同的写入落库（`feature_switch`），**改回默认值 = 删除覆盖**，以后改 yml/环境变量仍生效；
+- 修改后**下一次请求立即生效**，无需重启；不自动终止已运行作业；
+- 读：所有登录用户可见；写：**仅 ADMIN**（`Role.canManageFeatures()`），写审计 `FEATURE_SWITCH_UPDATE`；
+- 未知 key → `404 FEATURE_NOT_FOUND`；缺 `enabled` → `400 VALIDATION_FAILED`。
+
 ### 0.5 操作者归属（B41，ADR-0021）
 
 写操作的审计行（`sync_audit_log.actor`）与任务版本（`sync_task_version.created_by`）
@@ -235,8 +264,9 @@ PUT  /api/v1/auth/sso/setting     # 保存，立即生效，不需要重启
 | `NOT_FOUND` | 404 | 数据源/接口不存在 |
 | `CONFLICT` | 409 | 名称重复等唯一性冲突 |
 | `FORBIDDEN` | 403 | 主机不在白名单内 |
+| `FEATURE_NOT_FOUND` | 404 | 功能开关 key 不存在（运维中心 → 功能开关，ADR-0066） |
 | `ETL_DISABLED` | 403 | 实时 ETL 能力未启用（`dataark.etl.enabled=false`） |
-| `FLINK_SQL_DISABLED` | 403 | Flink SQL 流式任务未启用（`dataark.flink-sql.enabled=false`） |
+| `FLINK_SQL_DISABLED` | 403 | Flink SQL 流式任务未启用（运行时功能开关关闭；默认值来自 `dataark.flink-sql.enabled=false`） |
 | `FLINK_SQL_TARGET_CONFLICT` | 409 | Flink SQL 任务保存/更新时，目标 Doris 表已被其它任务占用（消息列出冲突任务） |
 | `FLINK_SQL_SERVER_ID_CONFLICT` | 409 | Flink SQL 任务保存/更新时，两侧 server-id 区间与其它任务重叠（消息列出占用任务/区间） |
 | `FLINK_SQL_TASK_ACTIVE_RUN` | 409 | Flink SQL 任务已有活跃运行（启动/删除时拒绝） |
@@ -632,8 +662,10 @@ SQL 模式（批次 S）下：
 独立任务类型与命名空间（`/api/v1/flink-sql/**`），不改现有 CDC 任务、批次 S/ETL 的接口与模型。
 首期规格见 [ETL-FLINK-SQL-STREAMING-SPEC](ETL-FLINK-SQL-STREAMING-SPEC.md)（Issue #11）。
 
-**开关**：`dataark.flink-sql.enabled` 默认 `false`；关闭时前端入口隐藏，下列接口返回
-`403 FLINK_SQL_DISABLED`（语义是“本环境未启用该能力”，不是参数错误）。与 `dataark.etl.enabled` 独立。
+**开关**：默认值来自 `dataark.flink-sql.enabled=false`；自 ADR-0066 起管理员可在
+**运维中心 → 功能开关**（`PUT /api/v1/features/flink-sql`）运行时开启/关闭，立即生效、无需重启。
+关闭时前端入口隐藏，下列接口返回 `403 FLINK_SQL_DISABLED`（语义是“本环境未启用该能力”，
+不是参数错误）；已运行作业不会被开关自动终止。与 `dataark.etl.enabled` 独立。
 
 当前切片（R3-T01–R3-T05）提供能力/校验、独立任务/不可变版本、最小运行闭环、运行可靠性与治理，
 以及受限投影表达式、可选 WHERE 与 BIGINT：

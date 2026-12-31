@@ -80,6 +80,18 @@ public class DedicatedClusterService {
      */
     public ClusterEndpoint acquire(String taskId, int taskVersion, String runId, int parallelism,
                                    int checkpointsRetained) {
+        return acquire(taskId, taskVersion, runId, parallelism, checkpointsRetained, false);
+    }
+
+    /**
+     * 获取集群，并显式指定是否把 CDC connector 放进集群 lib。
+     *
+     * <p>CDC/ETL 任务必须为 {@code false}：CLI 会把完整的 CDC user JAR 随作业上传，
+     * 集群 lib 只保留 Flink 自身 JAR，避免父类加载器抢先加载 connector 类。
+     * Flink SQL Client 依赖 {@code FLINK_LIB_DIR} 中的 mysql/doris connector，传 {@code true}。
+     */
+    public ClusterEndpoint acquire(String taskId, int taskVersion, String runId, int parallelism,
+                                   int checkpointsRetained, boolean cdcConnectorsInLib) {
         if (!properties.enabled()) {
             throw ApiException.badRequest("专属执行模式未开启：请先在配置里打开 dataark.engine.dedicated.enabled，"
                     + "或把任务改回共享模式（不做任何架构变更）");
@@ -118,7 +130,7 @@ public class DedicatedClusterService {
                 parallelism, null, now, now);
         repository.insert(instance);
 
-        ClusterSpec spec = specOf(instance, checkpointsRetained);
+        ClusterSpec spec = specOf(instance, checkpointsRetained, cdcConnectorsInLib);
         try {
             ClusterProvisioner.StartedCluster started = provisioner.start(spec);
             ClusterInstance running = new ClusterInstance(clusterId, taskId, taskVersion, runId,
@@ -298,6 +310,11 @@ public class DedicatedClusterService {
     }
 
     private ClusterSpec specOf(ClusterInstance instance, int checkpointsRetained) {
+        return specOf(instance, checkpointsRetained, false);
+    }
+
+    private ClusterSpec specOf(ClusterInstance instance, int checkpointsRetained,
+                               boolean cdcConnectorsInLib) {
         Path baseDir = Path.of(instance.stateDir()).toAbsolutePath();
         Path checkpointDir = Path.of(properties.stateDir()).toAbsolutePath().resolve("checkpoints")
                 .resolve(instance.id());
@@ -305,7 +322,7 @@ public class DedicatedClusterService {
                 instance.runId(), instance.slots(), instance.jmMemoryMb(), instance.tmMemoryMb(),
                 properties.jmMetaspaceMb(), properties.tmMetaspaceMb(), instance.restPort(),
                 instance.rpcPort(), baseDir, checkpointDir.toUri().toString(),
-                engine.savepointDirectory(), checkpointsRetained);
+                engine.savepointDirectory(), checkpointsRetained, cdcConnectorsInLib);
     }
 
     static boolean processAlive(long pid) {

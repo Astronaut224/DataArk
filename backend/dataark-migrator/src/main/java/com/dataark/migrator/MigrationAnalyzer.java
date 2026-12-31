@@ -755,14 +755,34 @@ public final class MigrationAnalyzer {
                 List.copyOf(notes));
     }
 
-    /** 源连接沿用原逻辑：取第一个 TableInput 的连接；这里用映射的源表无关，保持兼容。 */
+    /**
+     * 源连接取业务数据输入（而非水位/参数查询）的连接。
+     *
+     * <p>现场不少转换把 {@code last_ts} 水位查询排在业务 TableInput 前面；若简单取第一个
+     * TableInput，会把水位所在的 Doris 目标库误当成源库，草稿的
+     * {@code sourceHostHint}/{@code sourceDatabaseHint} 便指向目标库，一键建任务时源数据源
+     * 匹配失败、源表名也会丢掉库名前缀。这里优先按映射的源表匹配业务输入，匹配不到时
+     * 退回第一个非参数 TableInput。
+     */
     private static String sourceConnectionName(KettleFile file, TableMappingDraft mapping) {
+        String fallback = null;
         for (Step step : file.steps()) {
-            if ("TableInput".equals(step.type())) {
-                return step.connection();
+            if (!"TableInput".equals(step.type()) || isParameterInput(step)) {
+                continue;
+            }
+            if (fallback == null) {
+                fallback = step.connection();
+            }
+            if (mapping != null && mapping.sourceTable() != null) {
+                SelectShape shape = parseSelect(step);
+                if (!shape.unsupported() && !shape.join()
+                        && mapping.sourceTable().equalsIgnoreCase(shape.table())
+                        && step.connection() != null && !step.connection().isBlank()) {
+                    return step.connection();
+                }
             }
         }
-        return null;
+        return fallback;
     }
 
     private static Connection findConnection(KettleFile file, String name) {

@@ -46,7 +46,7 @@ async function load(): Promise<void> {
   } catch (e) {
     tasks.value = []
     error.value = isFlinkSqlDisabled(e)
-      ? 'Flink SQL 流式任务功能未启用（dataark.flink-sql.enabled=false）。'
+      ? 'Flink SQL 流式任务功能未启用：请联系管理员在「运维中心 → 功能开关」开启。'
       : `读取 Flink SQL 任务失败：${errorMessage(e)}`
   } finally {
     loading.value = false
@@ -114,7 +114,7 @@ async function handleDelete(task: FlinkSqlTask): Promise<void> {
     await load()
   } catch (e) {
     notifyError(isFlinkSqlDisabled(e)
-      ? 'Flink SQL 流式任务功能未启用（dataark.flink-sql.enabled=false）。'
+      ? 'Flink SQL 流式任务功能未启用：请联系管理员在「运维中心 → 功能开关」开启。'
       : `删除失败：${errorMessage(e)}`)
   } finally {
     deletingId.value = ''
