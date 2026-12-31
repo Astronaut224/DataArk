@@ -1,7 +1,7 @@
 # ETL 运行时功能开关（CDC 任务）正式规格
 
 - 日期：2026-12-31
-- 状态：正式规格（待实现；生产默认仍为 `false`）
+- 状态：已实现（2026-12-31；生产默认仍为 `false`；真实证据见 DEVELOPMENT-PROGRESS 同日条目）
 - 发布：[#25](https://github.com/Astronaut224/DataArk/issues/25)
 - 范围：把 **CDC 任务 ETL 数据转换能力** 的总开关从启动配置迁移到运维中心「功能开关」；不改变 ETL 的转换语义、能力清单与默认关闭策略
 - 关联：[ADR-0066](ADR/ADR-0066-runtime-feature-switch.md)、[ADR-0065](ADR/ADR-0065-flink-sql-streaming-task.md)、[ETL-SQL-TABLE-INPUT-SPEC](ETL-SQL-TABLE-INPUT-SPEC.md)、[RUNBOOK](RUNBOOK.md)
@@ -160,7 +160,7 @@ ETL 数据转换（计算列、行过滤、SQL 模式与后续已开放能力）
 
 ## Further Notes
 
-- **现有实现事实**（2026-12-31 核对）：
+- **实现前基线**（2026-12-31 核对；以下为开工前代码事实，已完成项与证据见 DEVELOPMENT-PROGRESS 同日条目）：
   - `FeatureSwitchService.defaultEnabled` 目前只处理 `FLINK_SQL`，`EtlGate.enabled` 直接读 `EtlProperties`；
   - `EtlL4Config.etlL4Validator` 在 `dataark.etl.enabled=false` 时提前返回 `L4Validator.unavailable()`；
   - `EtlController`、`TaskService` 的 ETL 闸门均在服务端；前端 `TaskEditDialog.loadEtlCapabilities` 在 `ETL_DISABLED` 时会把 `form.etlEnabled` 设为 `false`，这正是 D4 要封闭的静默剥离路径；
@@ -168,4 +168,5 @@ ETL 数据转换（计算列、行过滤、SQL 模式与后续已开放能力）
 - 该功能与 ADR-0066 的 Flink SQL 开关同构，但关闭语义更窄：Flink SQL 的整套 API/运行入口在其命名空间下，而 ETL 是 CDC 任务的一个配置维度。**不要**在实现时顺手给 TaskRunService/补数/核对加上开关判断，否则需要同时定义排队、恢复、切换和错误码，超出本规格。
 - 若将来产品要求“关闭后已有 ETL 任务也不能启动或继续补数”，请新建规格，列出所有启动/恢复/排队入口、正在运行作业是否终止、队列中 run 的处置（失败/保留/标记）、补数与核对的影响以及审计/错误码。不要以本开关的名义只拦一半入口。
 - 本规格的生产默认值不改变；当前发布门禁仍以 [RELEASE-VERIFICATION](RELEASE-VERIFICATION.md) 与 [ETL-RELEASE-READINESS](ETL-RELEASE-READINESS.md) 为准，本规格不声称已验证生产环境。
+- **验证状态**：本轮按 Testing Decisions 完成后端/前端自动化；未新增真实 Flink/CDC 数据链路 E2E（开关不改变转换语义），生产环境未验证。
 - 相关实现与测试入口：`FeatureKey`、`FeatureSwitchService`、`EtlGate`、`EtlL4Config`、`EtlController`、`TaskService`、`TaskEditDialog.vue`、`OpsFeaturesView.vue`；既有测试先例为 `FeatureSwitchApiTest`、`FeatureSwitchConfigDefaultOnTest`、`EtlDisabledApiTest`、`EtlValidateApiTest`、`EtlPublishApiTest`、`EtlLaunchGuardTest`。

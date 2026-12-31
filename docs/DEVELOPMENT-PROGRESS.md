@@ -4701,3 +4701,86 @@ CDC JAR 由 CLI 随作业 user JAR 上传），Flink SQL 显式传 `true` 保持
 **注意**：`CliCdcEngineClient.stop` 的保存点预检把 `state.savepoints.dir` 目标目录当“具体保存点路径”
 检查 `_metadata`，对 `file:///tmp/savepoints` 打非阻断 warning；本轮 20/20 保存点实际成功且 run
 为 STOPPED，预检语义待单独修正。
+
+---
+
+## 2026-12-31（#25–#31：ETL 运行时开关与 CDC 完整授权 SQL）
+
+本轮按远端 open issues 的依赖顺序实现：#27/#29（ETL 运行时开关与关闭保护）、#28/#30（CDC 完整授权
+SQL 后端/前端）、#31（真实 MySQL 多库授权验证）。#11（Flink SQL 流式任务首期）已由既有 R3 提交交付，
+本轮未重复实现；生产默认开关保持 `dataark.etl.enabled=false`、`dataark.flink-sql.enabled=false`。
+
+### 一、ETL 运行时开关（#25 / #27 / #29）
+
+- 后端：`FeatureKey` 追加 `ETL`（key=`etl`，位于 `FLINK_SQL` 之后）；
+  `FeatureSwitchService.defaultEnabled(ETL)` 读取现有 `EtlProperties.etlEnabled()`；
+  `EtlGate.enabled()` 改读运行时开关，`l4Required()` 仍读属性；
+  `EtlL4Config` 始终装配 `CdcClasspathL4Validator.fromEnvironment()`，不再因启动期
+  `dataark.etl.enabled=false` 提前返回占位实现；依赖缺失仍如实 `L4_UNAVAILABLE`。
+  `ETL_DISABLED` 文案改为指向运维中心「功能开关」。
+- 关闭保护：`TaskService.update` 在写新版本前读取当前版本；开关关闭且当前版本 `etlEnabled=true` 时，
+  即使请求体去掉 ETL 也返回 `403 ETL_DISABLED`，当前版本号与内容不变。新建/修改带 ETL 配置仍按既有
+  闸门拒绝；非 ETL 任务编辑不受影响；已保存 ETL 任务的列表/详情/版本/运行记录可读、删除可用；
+  未新增提交/恢复/队列/补数/核对闸门，也不自动终止运行中作业。
+- 前端：`TaskEditDialog` 在能力清单返回 `ETL_DISABLED` 且当前任务 `etlEnabled=true` 时显示明确说明、
+  禁用保存并阻断 `onSave`，不再把 `form.etlEnabled` 静默重置为 `false`；非 ETL 任务仍隐藏 ETL 入口且
+  保存不带 ETL 字段。
+- 自动化：`FeatureSwitchApiTest`（ETL 项、PUT 开启立即生效、审计、恢复默认）、
+  `EtlFeatureSwitchConfigDefaultOnTest`（属性默认 true 时页面可关闭/恢复）、
+  `EtlRuntimeSwitchApiTest`（默认关闭、非 ETL 可编辑、运行时开启/关闭、去 ETL 版本被拒且不增版本、
+  重开可编辑、读取/删除可用）、`EtlL4ConfigTest`（启动关闭仍装配、依赖缺失仍不可用）、
+  `EtlDisabledApiTest`；前端 `ops-features.spec.ts`（7）、`task-etl-payload.spec.ts`（5）。
+- 文档：`API.md` §0.8/§5.5/§6、OpenAPI 功能开关与 ETL/task 描述、`RUNBOOK.md` §6.19、
+  `ADR-0066` 补记、ETL 规格状态。
+
+### 二、CDC 完整授权 SQL（#26 / #28 / #30 / #31）
+
+- 后端：`CdcReadiness` 新增 `grantScript`（非 null；未生成时为空串），保留原字段；
+  `grantStatements` 改为同一完整全局基线的可执行语句列表（只含 `GRANT ...;`，不含注释）。
+  `MysqlCdcReadiness` 用同一 `GrantPlan` 生成两者：生成条件为 `CURRENT_USER()` 可读且
+  （任一必需权限为 `MISSING`/`UNKNOWN`，或缺少全局 `SELECT`）；固定全局基线
+  `SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT ON *.*`；快照加锁才含 `RELOAD`
+  （注释给出 `FLUSH_TABLES` 二选一替代），快照不加锁不含 `RELOAD`/`FLUSH_TABLES`；
+  不再生成默认库范围的 SELECT。账号/主机沿用 `quoteAccount` 反引号转义；脚本不含密码、
+  `WITH GRANT OPTION`、`CREATE USER`；仅 binlog 阻断且全局基线已满足时不生成。
+  notes 更新表级/库级范围提示，删除旧的“再补 SHOW DATABASES”兜底。
+- 前端：`ConnectionTestResultPanel` 以 `grantScript` 单块 `<pre>` 展示，只保留一个“复制完整 SQL”，
+  复制内容与 `grantScript` 完全一致；空脚本隐藏授权块；账号未知显示手工处理说明；
+  保留权限/binlog 表格与 success/WARN 语义；`CdcReadiness` 类型增加 `grantScript`。
+- 自动化：`MysqlCdcReadinessTest` 24 例（含仅表级/仅库级 SELECT、缺 RELOAD/复制权限、快照不加锁、
+  账号/host 转义、`CURRENT_USER()` 为空、`SHOW GRANTS` 不可读、仅 binlog 阻断、确定性与无凭据）；
+  `DefaultConnectionTestServiceTest` 11 例；前端 `datasource-list.spec.ts` 18 例（含复制全部/失败、
+  空脚本、账号未知、状态保持）。
+- 真实 MySQL：`tests/datasource-grant/run.sh` 启动一次性 `mysql:8.0.46`；
+  `MysqlGrantScriptLiveTest` 从 `DriverManagerJdbcProbe` + `MysqlCdcReadiness` 取得完整脚本，
+  root 只执行脚本中的 2 条语句一次（无手工库级/表级补授权）。授权前受限账号看不到/读不到第二个
+  合成库；授权后可见并可读、`SHOW MASTER STATUS` / `SHOW BINLOG EVENTS` /
+  `FLUSH TABLES WITH READ LOCK` 可用，重新预检不再生成脚本。`Tests run: 1, Failures: 0, Errors: 0`。
+  证据：[T03 结论](evidence/T03-mysql-grant-2026-12-31.md)、
+  [原始输出](evidence/t03-mysql-grant-2026-12-31.txt)（137 行，SHA-256
+  `376ECF806DB990FFCD6E297D437377A621A23AED03526814D16ABCAD41C7215E`；生成的加锁脚本 SHA-256
+  `A3A40140BE0123714F10199E20D81F679BAAB420D1E039A163D8153D65529A35`）。
+- 文档：`API.md` 连接测试章节、OpenAPI `CdcReadiness`（`required` 增加 `grantScript`、
+  说明 `grantStatements` 语义变更）、`RUNBOOK.md` §6.5/§6.6.15、规格状态、证据台账。
+
+### 三、质量门禁（本轮实测）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 后端全量 | `mvn -f backend/pom.xml -B clean verify` | BUILD SUCCESS；dataark-server **914**（1 skipped：真实环境测试按环境变量门控）、dataark-engine **211**（3 skipped）、dataark-migrator **36**，0 failures/errors；含 `OpenApiContractTest` 2、`FullContextStartupTest` 1 |
+| 前端类型检查 | `cd frontend && pnpm typecheck` | 通过 |
+| 前端单测 | `cd frontend && pnpm test` | **40 个文件 / 371 例通过** |
+| 前端构建 | `cd frontend && pnpm build` | 通过 |
+| 界面门禁 | `bash tests/ci/check-ui-guardrails.sh`（Git Bash + python3） | 通过 |
+| Spring 构造器门禁 | `bash tests/ci/check-spring-constructors.sh` | `[SPRING-CTOR] OK`（131 个 Spring 组件 / 401 个源文件） |
+| 真实 MySQL 授权 | `bash tests/datasource-grant/run.sh` | MySQL 8.0.46，`MysqlGrantScriptLiveTest` 1 PASS / 0 FAIL |
+
+### 四、风险 / 未验证 / 遗留
+
+- 真实 MySQL 只验证了 **8.0.46**；**8.4.x 未验证**，不得把结论扩张到 8.4。
+- 未执行生产发布；两个功能开关的生产默认值仍为 `false`。未连接或修改任何生产库。
+- 前端新增的授权单块展示与 ETL 关闭提示由 Vitest 组件测试覆盖；**未做真实浏览器走查**。
+- ETL 关闭时已保存任务的停止/取消未构造真实运行验证；本轮只验证读取/删除与“禁止修改”；
+  代码未向运行路径新增开关闸门。
+- 多管理员并发切换（last-write-wins）与生产 compose 镜像中的页面操作仍未验证。
+- #11 的既有 Flink SQL 首期实现与证据未改动；本轮不宣称重新验证其真机 E2E。

@@ -177,27 +177,41 @@ GET  /api/v1/features              # 全部功能开关：生效值 + 配置默�
 PUT  /api/v1/features/{key}        # 修改单个开关，body: {"enabled": true}；仅 ADMIN
 ```
 
-运维中心 → 功能开关。当前登记的 key 只有 `flink-sql`（Flink SQL 流式任务）：
+运维中心 → 功能开关。当前登记的 key 有 `flink-sql`（Flink SQL 流式任务）与
+`etl`（ETL 数据转换，CDC 任务）：
 
 ```json
 { "code": "OK",
-  "data": [{
-    "key": "flink-sql", "name": "Flink SQL 流式任务",
-    "description": "开启后，同步任务页显示「Flink SQL 流式」页签……",
-    "effectHint": "关闭时入口隐藏，/api/v1/flink-sql/** 返回 403；已运行的作业不会被自动终止……",
-    "enabled": false, "defaultEnabled": false, "overridden": false,
-    "updatedBy": null, "updatedAt": null
-  }],
+  "data": [
+    {
+      "key": "flink-sql", "name": "Flink SQL 流式任务",
+      "description": "开启后，同步任务页显示「Flink SQL 流式」页签……",
+      "effectHint": "关闭时入口隐藏，/api/v1/flink-sql/** 返回 403；已运行的作业不会被自动终止……",
+      "enabled": false, "defaultEnabled": false, "overridden": false,
+      "updatedBy": null, "updatedAt": null
+    },
+    {
+      "key": "etl", "name": "ETL 数据转换（CDC 任务）",
+      "description": "开启后，CDC 任务的编辑表单开放 ETL 配置与校验……",
+      "effectHint": "dataark.etl.enabled 只作为默认值；关闭不会自动终止已运行作业，也不会删除已保存的任务、版本或运行记录。",
+      "enabled": false, "defaultEnabled": false, "overridden": false,
+      "updatedBy": null, "updatedAt": null
+    }
+  ],
   "traceId": "..." }
 ```
 
 **语义**（与引擎准入策略同构）：
 
-- 配置文件（如 `dataark.flink-sql.enabled`）只提供**默认值**；
+- 配置文件（`dataark.flink-sql.enabled` / `dataark.etl.enabled`）只提供**默认值**；
 - 与默认值不同的写入落库（`feature_switch`），**改回默认值 = 删除覆盖**，以后改 yml/环境变量仍生效；
 - 修改后**下一次请求立即生效**，无需重启；不自动终止已运行作业；
 - 读：所有登录用户可见；写：**仅 ADMIN**（`Role.canManageFeatures()`），写审计 `FEATURE_SWITCH_UPDATE`；
 - 未知 key → `404 FEATURE_NOT_FOUND`；缺 `enabled` → `400 VALIDATION_FAILED`。
+- ETL 开关的关闭语义：`/api/v1/etl/**` 返回 403 `ETL_DISABLED`；新建/修改带 ETL 配置的任务被拒绝；
+  **修改当前版本已启用 ETL 的任务也被拒绝**（即使请求体去掉 ETL，避免静默生成“去 ETL”的新版本）。
+  已保存 ETL 任务的读取、停止/取消、删除仍按既有生命周期规则可用；关闭不会自动终止运行中作业，
+  也不是阻断提交/恢复/补数/核对的运行期 kill switch。
 
 ### 0.5 操作者归属（B41，ADR-0021）
 
@@ -265,7 +279,7 @@ PUT  /api/v1/features/{key}        # 修改单个开关，body: {"enabled": true
 | `CONFLICT` | 409 | 名称重复等唯一性冲突 |
 | `FORBIDDEN` | 403 | 主机不在白名单内 |
 | `FEATURE_NOT_FOUND` | 404 | 功能开关 key 不存在（运维中心 → 功能开关，ADR-0066） |
-| `ETL_DISABLED` | 403 | 实时 ETL 能力未启用（`dataark.etl.enabled=false`） |
+| `ETL_DISABLED` | 403 | 实时 ETL 能力未启用（运行时功能开关 `etl` 关闭；默认值来自 `dataark.etl.enabled=false`） |
 | `FLINK_SQL_DISABLED` | 403 | Flink SQL 流式任务未启用（运行时功能开关关闭；默认值来自 `dataark.flink-sql.enabled=false`） |
 | `FLINK_SQL_TARGET_CONFLICT` | 409 | Flink SQL 任务保存/更新时，目标 Doris 表已被其它任务占用（消息列出冲突任务） |
 | `FLINK_SQL_SERVER_ID_CONFLICT` | 409 | Flink SQL 任务保存/更新时，两侧 server-id 区间与其它任务重叠（消息列出占用任务/区间） |
@@ -375,14 +389,42 @@ Doris : TCP 连通性 → JDBC 认证 + SELECT 1 → FE HTTP 端口(/api/health)
    `RELOAD` 只能依据授权文本判断，并接受动态权限 `FLUSH_TABLES` 等价。
 
 按要求判定：`SELECT`（全局或目标库级）、`SHOW DATABASES`、`REPLICATION CLIENT`、`REPLICATION SLAVE`、
-`RELOAD`（仅在快照加锁时；开启「快照不加锁」后不再要求）。缺失项生成可直接执行的语句，账号取自
-`CURRENT_USER()`，例如：
+`RELOAD`（仅在快照加锁时；开启「快照不加锁」后不再要求）。**表级/库级 SELECT 仍判为 GRANTED**
+（当前默认库可用，不误报为缺失），但范围不足时 notes 会明确提示改用完整授权 SQL。
+
+**完整授权输出（`grantScript` / `grantStatements`，2026-12-31 起）**
+
+- 响应新增 `grantScript`（string，不为 null）：包含账号/用途/安全说明注释与全部可执行 GRANT 的
+  **完整全局基线脚本**；`grantStatements` 改为同一基线的**可执行语句列表**（只含 `GRANT ...;`，
+  不含注释）。两者由同一生成结果构造、顺序稳定、同输入确定。
+- 生成条件：`CURRENT_USER()` 可读，且（任一必需权限判定为 `MISSING`/`UNKNOWN`，或当前账号不具备
+  全局 `SELECT ON *.*`）。当前默认库仅表级/库级 SELECT 时即使单项判定 GRANTED 也会生成完整脚本；
+  仅有 binlog 阻断而全局基线已满足时不生成 GRANT 脚本；账号不可读时 `grantScript=""`、
+  `grantStatements=[]` 并说明原因。
+- 脚本固定使用全局 `ON *.*`：`SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT`；
+  快照加锁时另含 `RELOAD`，并在注释中给出 `FLUSH_TABLES` 替代说明（默认只授 RELOAD，二选一）；
+  快照不加锁时不含 `RELOAD` / `FLUSH_TABLES`。**不再生成默认库范围（如 `ON demo.*`）的 SELECT**。
+- 账号取自 `CURRENT_USER()` 并沿用现有反引号/主机转义；不含密码、连接串、`WITH GRANT OPTION`、
+  `CREATE USER`，平台不会自动执行 GRANT。脚本可重复执行（幂等）。
+- 安全取舍：全局 SELECT 会覆盖该 MySQL 上所有业务库，范围大于按库最小权限；DBA 如只批准指定库，
+  应走人工审批并另立最小权限需求，不能把全局脚本称为“最小权限”。
+- 前端结果面板以 `grantScript` 单块展示，只保留一个“复制完整 SQL”主操作；复制内容与 `grantScript`
+  完全一致（含注释与全部语句），不再按条复制。
+- `grantStatements` 的语义变化（缺项增量 → 完整全局基线）是对旧 API 消费方的行为变更；字段类型不变。
+
+示例（快照加锁）：
 
 ```sql
-GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO `reader`@`%`;
-GRANT SELECT ON `demo`.* TO `reader`@`%`;
--- 或者用动态权限代替 RELOAD（二选一即可）：
-GRANT FLUSH_TABLES ON *.* TO `reader`@`%`;
+-- DataArk CDC 源库账号的完整授权脚本
+-- 适用账号：reader@%（来自 CURRENT_USER()）
+-- 本脚本覆盖该 MySQL 的所有数据库（全局 SELECT / SHOW DATABASES）；执行后请回到数据源「测试连接」重新检测。
+-- 本脚本不处理 binlog 参数（log_bin / binlog_format / binlog_row_image 等）。
+-- 可重复执行；不会创建账号、不会授予 GRANT OPTION、不会修改数据。
+-- 当前使用默认快照加锁：包含 RELOAD。若 DBA 只愿授予动态权限，可用下一行替代 RELOAD（二选一，不要同时授予）：
+-- GRANT FLUSH_TABLES ON *.* TO `reader`@`%`;
+
+GRANT SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO `reader`@`%`;
+GRANT RELOAD ON *.* TO `reader`@`%`;
 ```
 
 > 实测事实（MySQL 8.0.46）：`SHOW GRANTS` 本身的读取不需要额外权限；`SHOW MASTER STATUS` 需要
@@ -579,7 +621,8 @@ Doris 表结构响应片段：
 
 ## 5.5 实时 ETL 校验与试算（P2）
 
-> 受服务端开关 `dataark.etl.enabled` 控制，**默认关闭**；关闭时两个接口都返回 `403 ETL_DISABLED`
+> 受运行时功能开关 `etl` 控制（默认值来自 `dataark.etl.enabled`，默认关闭；管理员可在
+> 运维中心 → 功能开关修改）；关闭时接口返回 `403 ETL_DISABLED`
 > （语义是"本环境未启用该能力"，不是参数错误）。生产环境在 G 门禁通过前必须保持关闭。
 
 ### 5.5.1 能力清单
@@ -632,7 +675,7 @@ SQL 模式（批次 S）下：
 
 ### 5.5.3 编辑方式转换（T07）
 
-`POST /api/v1/etl/convert`（**只读、不落库、不提交作业**；受 `dataark.etl.enabled` 控制，关闭时 403）
+`POST /api/v1/etl/convert`（**只读、不落库、不提交作业**；受运行时功能开关 `etl` 控制，关闭时 403）
 
 把单表路由在 `BUILDER` / `SQL` 两种输入方式之间转换，仅生成编辑候选：
 
@@ -903,6 +946,11 @@ JOIN key 变化、TM 丢失后的 checkpoint 恢复与继续追平；T05 证据�
 | GET | `/api/v1/tasks/{id}/versions` | 版本列表（倒序） |
 | GET | `/api/v1/tasks/{id}/versions/{version}` | 单个版本（含脱敏 YAML） |
 | POST | `/api/v1/tasks/{id}/validate` | 重新校验已保存任务的当前版本 |
+
+> ETL 运行时开关关闭时，`POST/PUT /api/v1/tasks` 带 ETL 配置会被 `403 ETL_DISABLED` 拒绝；
+> `PUT /api/v1/tasks/{id}` 若当前版本 `etlEnabled=true`，即使请求体刻意去掉 ETL 也会被拒绝且不增长版本，
+> 避免静默生成“去 ETL”的新版本。非 ETL 任务编辑不受影响；已保存 ETL 任务的读取、停止/取消、删除
+> 仍按既有生命周期规则可用；该开关不是阻断提交/恢复/补数/核对的运行期 kill switch。
 
 ### 6.1 版本语义（不可变）
 

@@ -38,7 +38,7 @@ tags:
   - name: datasource
     description: 数据源登记与连接测试
   - name: etl
-    description: 实时 ETL 校验与试算（受 dataark.etl.enabled 控制）
+    description: 实时 ETL 校验与试算（受运行时功能开关 etl 控制，默认值来自 dataark.etl.enabled）
   - name: metadata
     description: 表与字段元数据只读读取
   - name: task
@@ -77,7 +77,8 @@ paths:
       description: |
         函数白名单与限制的**唯一真源**，前端不得重复维护一套规则。
 
-        受服务端开关 `dataark.etl.enabled` 控制：关闭时返回 **403 + ETL_DISABLED**
+        受运行时功能开关 `etl` 控制（默认值来自 `dataark.etl.enabled`；管理员可在运维中心 → 功能开关修改）：
+        关闭时返回 **403 + ETL_DISABLED**
         （语义是"本环境未启用该能力"，不是参数错误）。
       responses:
         '200':
@@ -277,7 +278,7 @@ paths:
         计数失败（超时/无权限）时 `estimated=false` 且 `risk=UNKNOWN`：
         **不得**把"估不出来"显示成"没有影响"。
 
-        受服务端开关 `dataark.etl.enabled` 控制：关闭时 403 + ETL_DISABLED。
+        受运行时功能开关 `etl` 控制（默认值来自 `dataark.etl.enabled`）：关闭时 403 + ETL_DISABLED。
       parameters:
         - name: taskId
           in: path
@@ -331,7 +332,7 @@ paths:
         `status` 四态：`PASSED` / `FAILED` / `L4_UNAVAILABLE` / `UNVERIFIED`。
         **`L4_UNAVAILABLE` 不等于通过**，前端必须显示"未验证"。
 
-        受服务端开关 `dataark.etl.enabled` 控制：关闭时 403 + ETL_DISABLED。
+        受运行时功能开关 `etl` 控制（默认值来自 `dataark.etl.enabled`）：关闭时 403 + ETL_DISABLED。
       requestBody:
         required: true
         content:
@@ -486,7 +487,7 @@ paths:
         - `problems` 非空表示转换被阻止，调用方**不得**应用 `route`，只能展示问题并保留原配置；
         - 目标模式为 SQL 时转换结果只作为编辑候选，保存与治理仍走既有任务校验/保存流程。
 
-        受服务端开关 `dataark.etl.enabled` 控制：关闭时 403 + ETL_DISABLED。
+        受运行时功能开关 `etl` 控制（默认值来自 `dataark.etl.enabled`）：关闭时 403 + ETL_DISABLED。
       requestBody:
         required: true
         content:
@@ -1436,6 +1437,8 @@ paths:
       tags: [task]
       operationId: createTask
       summary: 新建任务（产生 v1）
+      description: |
+        ETL 运行时开关关闭时，带 ETL 配置的新建请求返回 403 ETL_DISABLED；非 ETL 任务不受影响。
       requestBody:
         required: true
         content:
@@ -1451,6 +1454,12 @@ paths:
                 $ref: '#/components/schemas/TaskEnvelope'
         '400':
           $ref: '#/components/responses/ValidationError'
+        '403':
+          description: ETL 运行时开关关闭（ETL_DISABLED）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
         '409':
           description: 目标表已被 Flink SQL 独占声明占用（FLINK_SQL_TARGET_CONFLICT）；共享写确认/部分列确认/严格模式不能绕过
           content:
@@ -1502,6 +1511,9 @@ paths:
       tags: [task]
       operationId: updateTask
       summary: 修改任务（追加新版本，历史版本只读）
+      description: |
+        ETL 运行时开关关闭时：若当前版本已启用 ETL，即使请求体去掉 ETL 也返回 403 ETL_DISABLED，
+        且不增长版本；带 ETL 配置的修改同样 403。非 ETL 任务编辑不受影响。
       requestBody:
         required: true
         content:
@@ -1517,6 +1529,12 @@ paths:
                 $ref: '#/components/schemas/TaskEnvelope'
         '400':
           $ref: '#/components/responses/ValidationError'
+        '403':
+          description: ETL 运行时开关关闭（ETL_DISABLED）；或当前版本已启用 ETL 且开关关闭
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -2077,6 +2095,7 @@ paths:
       summary: 运行时功能开关清单（运维中心 → 功能开关，ADR-0066）
       description: |
         返回全部登记的功能开关：当前生效值、配置默认值、是否被页面覆盖、最近修改人与时间。
+        当前登记 `flink-sql`（Flink SQL 流式任务）与 `etl`（ETL 数据转换，CDC 任务）两项。
         读：所有登录用户可见；写：仅 ADMIN（见 PUT /v1/features/{key}）。
       responses:
         '200':
@@ -2103,6 +2122,7 @@ paths:
           schema:
             type: string
             example: flink-sql
+            description: 开关 key；当前支持 `flink-sql` 与 `etl`
       requestBody:
         required: true
         content:
@@ -4504,7 +4524,7 @@ components:
           example: 在 my.cnf 的 [mysqld] 段加 log_bin=ON（只读系统变量，必须重启 mysqld 生效）
     CdcReadiness:
       type: object
-      required: [privileges, binlogChecks, grantStatements, blockers, notes]
+      required: [privileges, binlogChecks, grantStatements, grantScript, blockers, notes]
       properties:
         privileges:
           type: array
@@ -4516,11 +4536,28 @@ components:
             $ref: '#/components/schemas/BinlogCheck'
         grantStatements:
           type: array
-          description: 按缺失项生成的授权语句（可直接交给 DBA 执行；已具备则不生成）
+          description: |
+            完整全局基线的可执行 GRANT 语句（只含可执行行，不含 `--` 注释）。
+            与 `grantScript` 由同一生成结果构造；已满足全局基线、账号不可读或只需处理 binlog 时为空。
+            语义已由“缺项增量 + 默认库 SELECT”改为“完整全局基线”。
           items:
             type: string
           example:
-            - "GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO `reader`@`%`;"
+            - "GRANT SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO `reader`@`%`;"
+            - "GRANT RELOAD ON *.* TO `reader`@`%`;"
+        grantScript:
+          type: string
+          description: |
+            完整授权脚本文本（含账号/用途/安全说明注释与全部可执行 GRANT）。
+            仅当 `CURRENT_USER()` 可读且（存在必需权限 MISSING/UNKNOWN 或缺少全局 SELECT）时生成；
+            否则为空串（不为 null）。前端“复制完整 SQL”复制该字段原文，不自动执行。
+            快照不加锁时不包含 RELOAD/FLUSH_TABLES；快照加锁时包含 RELOAD，
+            并在注释中给出 FLUSH_TABLES 替代说明（二选一）。
+          example: |
+            -- DataArk CDC 源库账号的完整授权脚本
+            -- 适用账号：reader@%（来自 CURRENT_USER()）
+            GRANT SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO `reader`@`%`;
+            GRANT RELOAD ON *.* TO `reader`@`%`;
         blockers:
           type: array
           description: 不解决就跑不起来的条目（人类可读）

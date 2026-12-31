@@ -97,22 +97,41 @@ public final class MysqlCdcReadiness {
         if (binlogChecks.stream().anyMatch(check -> check.severity() == BinlogCheck.Severity.WARNING)) {
             notes.add("binlog 预检有非阻断建议项，详见上方表格。");
         }
-        // 表级授权不是整库授权：现有表能跑，新增表会缺权限——这条必须显式提示
+        // 表级/库级授权能让当前默认库跑起来，但不覆盖其它库/新增表——提示使用完整全局基线脚本
         if (db != null && privileges.stream().anyMatch(check ->
                 PRIV_SELECT.equals(check.privilege())
                         && check.state() == PrivilegeCheck.GrantState.GRANTED)
                 && hasOnlyTableLevel(grantLines, PRIV_SELECT, db)) {
-            notes.add("SELECT 为**表级授权**：只覆盖授权时列出的表。新增同步表前需让 DBA 补 GRANT，"
-                    + "否则该表读不到；建议改为库级授权 GRANT SELECT ON `" + db + "`.* TO …");
+            notes.add("SELECT 当前为表级授权：只覆盖授权时列出的表；新增同步表或其它库前，"
+                    + "请执行完整授权 SQL（全局 SELECT 覆盖该 MySQL 所有库）。");
+        } else if (db != null && privileges.stream().anyMatch(check ->
+                PRIV_SELECT.equals(check.privilege())
+                        && check.state() == PrivilegeCheck.GrantState.GRANTED)
+                && hasDatabaseLevel(grantLines, PRIV_SELECT, db)) {
+            notes.add("SELECT 当前为库级授权（仅 `" + db + "`.*）：只覆盖默认库；"
+                    + "如需其它库，请执行完整授权 SQL（全局 SELECT 覆盖该 MySQL 所有库）。");
         }
 
-        List<String> statements = grantStatements(privileges, db, safeFacts.currentUser());
-        if (statements.isEmpty() && !grantsReadable
-                && safeFacts.currentUser() == null) {
-            notes.add("未读到当前账号与授权信息，无法生成 GRANT 语句；请按实际账号手工补权限。");
+        String currentUser = safeFacts.currentUser();
+        boolean globalSelect = hasGlobal(grantLines, PRIV_SELECT);
+        boolean requiredProblem = privileges.stream().anyMatch(check -> check.required()
+                && (check.state() == PrivilegeCheck.GrantState.MISSING
+                || check.state() == PrivilegeCheck.GrantState.UNKNOWN));
+        GrantPlan grant = currentUser == null || currentUser.isBlank()
+                || (!requiredProblem && globalSelect)
+                ? GrantPlan.empty()
+                : buildGrantPlan(currentUser, snapshotLockingNone);
+
+        if (currentUser == null || currentUser.isBlank()) {
+            notes.add("未读到当前账号（CURRENT_USER() 为空），无法生成账号级 GRANT 脚本；"
+                    + "请按实际账号手工补权限。");
+        } else if (!grantsReadable) {
+            notes.add("未能读取现有授权（SHOW GRANTS 不可读或仅通过角色获得权限）："
+                    + "已按全局基线生成完整授权脚本，请 DBA 核对后执行。");
         }
 
-        return new CdcReadiness(privileges, binlogChecks, statements, blockers, notes);
+        return new CdcReadiness(privileges, binlogChecks, grant.statements(), grant.script(),
+                blockers, notes);
     }
 
     // ------------------------------------------------------------------ 权限
@@ -136,7 +155,7 @@ public final class MysqlCdcReadiness {
      * <p>MySQL 语义：{@code SHOW DATABASES} 列出的是**当前账号有权限的库**；有全局权限则全部可见。
      * 所以只要满足其一即视为可用：① 存在任意全局授权；② 存在覆盖该库的库级/表级授权。
      *
-     * <p>若界面仍看不到库列表，再让 DBA 显式授予 {@code GRANT SHOW DATABASES ON *.*}。
+     * <p>若界面仍看不到库列表，请使用完整授权脚本（显式包含全局 {@code SHOW DATABASES}）。
      */
     private static PrivilegeCheck resolveShowDatabases(
             boolean grantsReadable, List<GrantLine> grants, String database) {
@@ -144,14 +163,14 @@ public final class MysqlCdcReadiness {
         boolean scopeAny = database != null && grants.stream()
                 .anyMatch(line -> line.databases().contains(database));
         boolean granted = globalAny || scopeAny;
-        String purpose = "元数据浏览（列出库）：MySQL 只列出有权限的库，全局/库级/表级授权均可";
+        String purpose = "元数据浏览（列出库）：MySQL 只列出有权限的库；完整授权脚本会显式授予全局 SHOW DATABASES";
         String evidence;
         if (!grantsReadable) {
             evidence = "未读到授权信息，无法判定";
         } else if (globalAny) {
             evidence = "依据：存在全局授权（ON *.*），所有库可见";
         } else if (scopeAny) {
-            evidence = "依据：存在覆盖该库的库级/表级授权（MySQL 只列出有权限的库）";
+            evidence = "依据：存在覆盖该库的库级/表级授权（MySQL 只列出有权限的库）；完整脚本可覆盖全部库";
         } else {
             evidence = "SHOW GRANTS 未列出任何全局或覆盖该库的授权";
         }
@@ -389,41 +408,41 @@ public final class MysqlCdcReadiness {
 
     // ------------------------------------------------------------------ GRANT
 
-    private static List<String> grantStatements(
-            List<PrivilegeCheck> privileges, String database, String currentUser) {
-        if (currentUser == null || currentUser.isBlank()) {
-            return List.of();
-        }
+    /**
+     * 生成完整全局基线脚本：不再按“缺项增量”拼语句，也不再把 SELECT 收缩到默认库。
+     *
+     * <p>同一份 {@link GrantPlan} 同时给出可执行语句与带注释的整段脚本，避免两处漂移。
+     * 脚本不含时间戳等不稳定内容；快照不加锁分支不出现 RELOAD/FLUSH_TABLES 字样。
+     */
+    private static GrantPlan buildGrantPlan(String currentUser, boolean snapshotLockingNone) {
         String account = quoteAccount(currentUser);
-        LinkedHashSet<String> globals = new LinkedHashSet<>();
-        boolean needSelect = false;
-        for (PrivilegeCheck privilege : privileges) {
-            if (privilege.state() == PrivilegeCheck.GrantState.GRANTED || !privilege.required()) {
-                continue;
-            }
-            if (PRIV_SELECT.equals(privilege.privilege())) {
-                needSelect = true;
-            } else if (PRIV_RELOAD.equals(privilege.privilege())) {
-                globals.add(PRIV_RELOAD);
-            } else {
-                globals.add(privilege.privilege());
-            }
-        }
         List<String> statements = new ArrayList<>();
-        if (!globals.isEmpty()) {
-            statements.add("GRANT " + String.join(", ", globals) + " ON *.* TO " + account + ";");
+        statements.add("GRANT " + PRIV_SELECT + ", " + PRIV_SHOW_DATABASES + ", "
+                + PRIV_REPLICATION_SLAVE + ", " + PRIV_REPLICATION_CLIENT
+                + " ON *.* TO " + account + ";");
+        if (!snapshotLockingNone) {
+            statements.add("GRANT " + PRIV_RELOAD + " ON *.* TO " + account + ";");
         }
-        if (needSelect) {
-            statements.add(database == null
-                    ? "GRANT SELECT ON *.* TO " + account + ";"
-                    : "GRANT SELECT ON " + quoteIdentifier(database) + ".* TO " + account + ";");
+
+        StringBuilder script = new StringBuilder();
+        script.append("-- DataArk CDC 源库账号的完整授权脚本\n");
+        script.append("-- 适用账号：").append(currentUser).append("（来自 CURRENT_USER()）\n");
+        script.append("-- 本脚本覆盖该 MySQL 的所有数据库（全局 SELECT / SHOW DATABASES）；")
+                .append("执行后请回到数据源「测试连接」重新检测。\n");
+        script.append("-- 本脚本不处理 binlog 参数（log_bin / binlog_format / binlog_row_image 等）。\n");
+        script.append("-- 可重复执行；不会创建账号、不会授予 GRANT OPTION、不会修改数据。\n");
+        if (snapshotLockingNone) {
+            script.append("-- 当前已启用「快照不加锁」：无需全局读锁权限；")
+                    .append("代价是初始快照不保证时间点一致。\n");
+        } else {
+            script.append("-- 当前使用默认快照加锁：包含 ").append(PRIV_RELOAD)
+                    .append("。若 DBA 只愿授予动态权限，可用下一行替代 ")
+                    .append(PRIV_RELOAD).append("（二选一，不要同时授予）：\n");
+            script.append("-- GRANT ").append(PRIV_FLUSH_TABLES).append(" ON *.* TO ")
+                    .append(account).append(";\n");
         }
-        // RELOAD 与动态权限 FLUSH_TABLES 二选一：DBA 往往更愿意给后者
-        if (globals.contains(PRIV_RELOAD)) {
-            statements.add("-- 或者用动态权限代替 RELOAD（二选一即可）：\n"
-                    + "GRANT FLUSH_TABLES ON *.* TO " + account + ";");
-        }
-        return statements;
+        script.append('\n').append(String.join("\n", statements)).append('\n');
+        return new GrantPlan(script.toString(), List.copyOf(statements));
     }
 
     /** {@code reader@10.0.%} → {@code `reader`@`10.0.%`}。 */
@@ -544,6 +563,16 @@ public final class MysqlCdcReadiness {
         return hasTable;
     }
 
+    /** 该库的此权限是否有库级授权（全局不算；表级与库级并存时仍算库级）。 */
+    private static boolean hasDatabaseLevel(List<GrantLine> grants, String privilege, String database) {
+        if (hasGlobal(grants, privilege)) {
+            return false;
+        }
+        return grants.stream().anyMatch(line -> line.covers(privilege)
+                && line.databases().contains(database)
+                && line.tables().isEmpty());
+    }
+
     private static String describeScope(List<GrantLine> grants, String privilege, String database) {
         if (hasGlobal(grants, privilege)) {
             return "全局授权 ON *.*";
@@ -611,5 +640,13 @@ public final class MysqlCdcReadiness {
     }
 
     private record Scope(boolean global, Set<String> databases, Set<String> tables) {
+    }
+
+    /** 一次完整基线生成的结果：script 与 statements 同源。 */
+    private record GrantPlan(String script, List<String> statements) {
+
+        static GrantPlan empty() {
+            return new GrantPlan("", List.of());
+        }
     }
 }

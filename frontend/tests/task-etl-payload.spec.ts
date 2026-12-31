@@ -45,6 +45,7 @@ vi.mock('@/api/etl', () => ({
 }))
 
 const createMock = vi.mocked(taskApi.createTask)
+const updateMock = vi.mocked(taskApi.updateTask)
 const capabilitiesMock = vi.mocked(etlApi.getEtlCapabilities)
 const listTablesMock = vi.mocked(metadataApi.listTables)
 const readSchemaMock = vi.mocked(metadataApi.readTableSchema)
@@ -114,7 +115,9 @@ function mountDialog(visible = true, taskValue: SyncTask | null = task()) {
 describe('任务保存时的 ETL 字段', () => {
   beforeEach(() => {
     createMock.mockReset()
+    updateMock.mockReset()
     capabilitiesMock.mockReset()
+    vi.mocked(etlApi.isEtlDisabled).mockReturnValue(false)
     listTablesMock.mockResolvedValue([{ name: 'orders', type: 'BASE TABLE' }] as never)
     readSchemaMock.mockResolvedValue({
       database: 'shop',
@@ -168,12 +171,54 @@ describe('任务保存时的 ETL 字段', () => {
       response: { status: 403, data: { code: 'ETL_DISABLED' } },
     })
     vi.mocked(etlApi.isEtlDisabled).mockReturnValue(true)
+    updateMock.mockResolvedValue(task())
 
-    const wrapper = mountDialog()
+    const wrapper = mountDialog(false)
+    await wrapper.setProps({ modelValue: true })
     await flushPromises()
 
     expect(wrapper.find('[data-test="etl-enabled-switch"]').exists()).toBe(false)
     expect(wrapper.find('[data-test^="etl-panel-"]').exists()).toBe(false)
+    const save = wrapper.get('[data-test="task-save"]')
+    expect((save.element as HTMLButtonElement).disabled).toBe(false)
+    await save.trigger('click')
+    await flushPromises()
+    expect(updateMock).toHaveBeenCalledTimes(1)
+    const payload = updateMock.mock.calls[0][1] as unknown as Record<string, unknown>
+    expect(payload).not.toHaveProperty('etlEnabled')
+    wrapper.unmount()
+  })
+
+  it('ETL 关闭但当前任务已启用 ETL：显示明确说明并禁用保存，不提交去 ETL 载荷', async () => {
+    capabilitiesMock.mockRejectedValue({
+      response: { status: 403, data: { code: 'ETL_DISABLED' } },
+    })
+    vi.mocked(etlApi.isEtlDisabled).mockReturnValue(true)
+    const etlTask = {
+      ...task(),
+      etlEnabled: true,
+      tables: [{
+        ...task().tables[0],
+        etl: {
+          computedColumns: [{ sinkColumn: 'c', expression: { type: 'column', name: 'amount' } }],
+        },
+      }],
+    } as unknown as SyncTask
+
+    const wrapper = mountDialog(false, etlTask)
+    await wrapper.setProps({ modelValue: true })
+    await flushPromises()
+
+    const alert = wrapper.find('[data-test="etl-locked-alert"]')
+    expect(alert.exists()).toBe(true)
+    expect(alert.text()).toContain('ETL 当前关闭')
+    expect(alert.text()).toContain('功能开关')
+    expect(wrapper.find('[data-test="etl-enabled-switch"]').exists()).toBe(false)
+    const save = wrapper.get('[data-test="task-save"]')
+    expect((save.element as HTMLButtonElement).disabled).toBe(true)
+    await save.trigger('click')
+    await flushPromises()
+    expect(updateMock).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

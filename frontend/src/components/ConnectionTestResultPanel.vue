@@ -57,14 +57,26 @@ const alertType = computed(() => (props.result?.success ? 'success' : 'error'))
 const readiness = computed<CdcReadiness | null>(() => props.result?.cdcReadiness ?? null)
 /** 有 WARN 步骤时即使 success 也要显眼提示，不能只靠绿色的“连接测试通过” */
 const hasWarn = computed(() => (props.result?.steps ?? []).some((step) => step.status === 'WARN'))
+/** 账号未知 / 无法生成脚本时，给出手工处理说明；完整基线已满足时不会误报。 */
+const grantUnavailable = computed(() => {
+  const value = readiness.value
+  if (!value || value.grantScript) {
+    return false
+  }
+  return value.notes.some((note) => note.includes('无法生成') || note.includes('CURRENT_USER'))
+})
 
-async function copyStatement(text: string): Promise<void> {
+async function copyGrantScript(): Promise<void> {
   try {
+    const text = readiness.value?.grantScript ?? ''
+    if (!text) {
+      throw new Error('grant script unavailable')
+    }
     if (!navigator.clipboard?.writeText) {
       throw new Error('clipboard unavailable')
     }
     await navigator.clipboard.writeText(text)
-    notifySuccess('GRANT 语句已复制')
+    notifySuccess('完整授权 SQL 已复制')
   } catch {
     notifyError('复制失败，请手动选中文本复制')
   }
@@ -178,25 +190,26 @@ function binlogRows(): BinlogCheck[] {
         </el-table-column>
       </el-table>
 
-      <div v-if="readiness.grantStatements.length" class="grants" data-test="cdc-grants">
+      <div v-if="readiness.grantScript" class="grants" data-test="cdc-grants">
         <div class="grants-head">
-          <span class="grants-title">按缺失项生成的授权语句（请 DBA 执行）</span>
+          <span class="grants-title">完整授权 SQL（覆盖该 MySQL 的所有库，请 DBA 执行一次）</span>
           <span class="grants-actions">
             <el-button
-              v-for="(statement, index) in readiness.grantStatements"
-              :key="index"
               link
               type="primary"
               data-test="cdc-grant-copy"
-              @click="copyStatement(statement)"
+              @click="copyGrantScript"
             >
-              复制第 {{ index + 1 }} 条
+              复制完整 SQL
             </el-button>
           </span>
         </div>
         <!-- GRANT 语句是「要原样抄给 DBA」的文本：等宽 + 凹陷底，复制按钮紧贴其上，不让人误抄了别的内容 -->
-        <pre v-for="(statement, index) in readiness.grantStatements" :key="index" class="grant-code">{{ statement }}</pre>
+        <pre class="grant-code" data-test="cdc-grant-script">{{ readiness.grantScript }}</pre>
       </div>
+      <p v-else-if="grantUnavailable" class="grants-unavailable" data-test="cdc-grant-unavailable">
+        当前账号未知，无法生成账号级 GRANT 脚本；请按实际账号手工补权限，并查看上方说明。
+      </p>
 
       <ul v-if="readiness.notes.length" class="cdc-notes">
         <li v-for="(note, index) in readiness.notes" :key="index">{{ note }}</li>
@@ -426,6 +439,13 @@ function binlogRows(): BinlogCheck[] {
   line-height: var(--da-line-relaxed);
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+.grants-unavailable {
+  margin: var(--da-space-2) 0 0;
+  color: var(--da-text-muted);
+  font-size: var(--da-font-sm);
+  line-height: var(--da-line-relaxed);
 }
 
 .cdc-notes {

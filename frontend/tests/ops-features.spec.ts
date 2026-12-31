@@ -92,6 +92,24 @@ describe('运维中心 → 功能开关（ADR-0066）', () => {
     expect(wrapper.find('[data-test="feature-flink-sql-override"]').exists()).toBe(false)
   })
 
+  it('服务端返回 ETL 项时渲染第二个开关（通用页面不写死 Flink SQL）', async () => {
+    getMock.mockResolvedValue([
+      feature(),
+      feature({
+        key: 'etl',
+        name: 'ETL 数据转换（CDC 任务）',
+        description: '开启后，CDC 任务的编辑表单开放 ETL 配置与校验。',
+        effectHint: '关闭不会自动终止已运行作业，也不会删除已保存的任务、版本或运行记录。',
+      }),
+    ])
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="feature-etl"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('ETL 数据转换（CDC 任务）')
+    expect(wrapper.find('[data-test="feature-etl-switch"]').exists()).toBe(true)
+  })
+
   it('管理员打开开关：调用 PUT，成功后以服务端返回更新页面', async () => {
     updateMock.mockResolvedValue(
       feature({ enabled: true, overridden: true, updatedBy: 'admin', updatedAt: '2026-12-30T02:00:00Z' }),

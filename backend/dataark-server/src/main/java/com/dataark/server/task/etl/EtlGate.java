@@ -1,5 +1,7 @@
 package com.dataark.server.task.etl;
 
+import com.dataark.server.feature.FeatureKey;
+import com.dataark.server.feature.FeatureSwitchService;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
@@ -12,15 +14,17 @@ import org.springframework.stereotype.Component;
 @Component
 public class EtlGate {
 
+    private final FeatureSwitchService featureSwitchService;
     private final EtlProperties properties;
 
-    public EtlGate(EtlProperties properties) {
+    public EtlGate(FeatureSwitchService featureSwitchService, EtlProperties properties) {
+        this.featureSwitchService = featureSwitchService;
         this.properties = properties;
     }
 
-    /** 是否启用（供界面/健康检查读取，不抛异常）。 */
+    /** 是否启用（读运行时开关；供界面/健康检查读取，不抛异常）。 */
     public boolean enabled() {
-        return properties.etlEnabled();
+        return featureSwitchService.enabled(FeatureKey.ETL);
     }
 
     /** 是否要求 L4 校验。 */
@@ -31,7 +35,7 @@ public class EtlGate {
     /**
      * 断言 ETL 已启用；未启用时抛 403。
      *
-     * <p>错误文案要说明"这是部署开关"，避免用户以为是自己配置错了。
+     * <p>错误文案指向运维中心「功能开关」，避免用户以为只能改配置文件重启。
      */
     public void requireEnabled() {
         if (!enabled()) {
@@ -43,7 +47,7 @@ public class EtlGate {
     public static class EtlDisabledException extends RuntimeException {
 
         public EtlDisabledException() {
-            super("本环境未启用 ETL 能力（dataark.etl.enabled=false），请联系管理员在服务端开启");
+            super("ETL 能力当前未启用，请联系管理员在「运维中心 → 功能开关」开启后重试");
         }
 
         public HttpStatus status() {

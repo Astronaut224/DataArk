@@ -77,9 +77,59 @@ class FeatureSwitchApiTest {
                 .andExpect(jsonPath("$.data[0].description").isNotEmpty())
                 .andExpect(jsonPath("$.data[0].effectHint").isNotEmpty());
 
+        mockMvc.perform(auth(get("/api/v1/features"), token))
+                .andExpect(jsonPath("$.data[1].key").value("etl"))
+                .andExpect(jsonPath("$.data[1].name").value("ETL 数据转换（CDC 任务）"))
+                .andExpect(jsonPath("$.data[1].enabled").value(false))
+                .andExpect(jsonPath("$.data[1].defaultEnabled").value(false))
+                .andExpect(jsonPath("$.data[1].overridden").value(false));
+
         mockMvc.perform(auth(get("/api/v1/flink-sql/capabilities"), token))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("FLINK_SQL_DISABLED"));
+    }
+
+    @Test
+    @DisplayName("ETL 开关：页面打开后 /api/v1/etl/** 立即可用，关闭后 403，恢复默认删除覆盖并留审计")
+    void etlSwitchTakesEffectAndAudited() throws Exception {
+        String token = login(ADMIN, ADMIN_PASSWORD);
+        int auditsBefore = audits();
+
+        mockMvc.perform(auth(get("/api/v1/etl/capabilities"), token))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ETL_DISABLED"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("运维中心")));
+
+        mockMvc.perform(auth(put("/api/v1/features/etl"), token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.key").value("etl"))
+                .andExpect(jsonPath("$.data.enabled").value(true))
+                .andExpect(jsonPath("$.data.overridden").value(true))
+                .andExpect(jsonPath("$.data.updatedBy").value(ADMIN));
+
+        mockMvc.perform(auth(get("/api/v1/etl/capabilities"), token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("OK"));
+        assertThat(rows()).as("ETL 覆盖应落库").isEqualTo(1);
+        assertThat(audits()).isEqualTo(auditsBefore + 1);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT object_id FROM sync_audit_log WHERE action = 'FEATURE_SWITCH_UPDATE'"
+                        + " ORDER BY created_at DESC LIMIT 1", String.class))
+                .isEqualTo("etl");
+
+        mockMvc.perform(auth(put("/api/v1/features/etl"), token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.enabled").value(false))
+                .andExpect(jsonPath("$.data.overridden").value(false));
+        assertThat(rows()).as("恢复默认应删除覆盖行").isZero();
+        mockMvc.perform(auth(get("/api/v1/etl/capabilities"), token))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ETL_DISABLED"));
+        assertThat(audits()).isEqualTo(auditsBefore + 2);
     }
 
     @Test

@@ -90,6 +90,9 @@ interface EditableRoute {
  * 直接来自引擎能力定义——两边不各写一套规则。
  */
 const etlCapabilities = ref<EtlCapabilities | null>(null)
+/** ETL 关闭但当前任务已启用 ETL：禁止保存，避免静默提交“去 ETL”的新版本。 */
+const etlLocked = ref(false)
+const ETL_LOCKED_MESSAGE = 'ETL 当前关闭，已启用 ETL 的任务暂不可编辑，请管理员在功能开关开启后重试'
 
 /** 上一版本的过滤条件（只有编辑已有任务时才有）：用于提示"改过滤不会清理残留"。 */
 const previousFilters = ref<Record<string, string>>({})
@@ -101,11 +104,17 @@ async function loadEtlCapabilities() {
   } catch (error) {
     if (isEtlDisabled(error)) {
       etlCapabilities.value = null
-      form.etlEnabled = false
+      if (props.task?.etlEnabled) {
+        etlLocked.value = true
+      } else {
+        etlLocked.value = false
+        form.etlEnabled = false
+      }
       return
     }
     // 其它失败（网络/500）也不该阻断任务编辑：退化为"不显示 ETL 区"
     etlCapabilities.value = null
+    etlLocked.value = false
   }
 }
 
@@ -268,6 +277,7 @@ function reset() {
   form.partialColumnUpdate = task?.partialColumnUpdate ?? false
   form.sharedTableWriteAcknowledged = task?.sharedTableWriteAcknowledged ?? false
   form.etlEnabled = task?.etlEnabled ?? false
+  etlLocked.value = false
   // 记录上一版每张表的过滤条件（只用于"改过滤有残留风险"的提示，不参与提交）
   const previous: Record<string, string> = {}
   for (const table of task?.tables ?? []) {
@@ -706,6 +716,10 @@ async function onValidate() {
 }
 
 async function onSave() {
+  if (etlLocked.value) {
+    notifyError(ETL_LOCKED_MESSAGE)
+    return
+  }
   if (!form.name.trim()) {
     notifyError('请填写任务名称')
     return
@@ -852,6 +866,16 @@ const columnCount = computed(() =>
             description="按旧规则写入、新规则已不匹配的行会留在 Doris 里；平台不会自动清空目标表，目标表非空时服务端会拒绝保存过滤变更。"
           />
         </el-form-item>
+        <el-alert
+          v-if="etlLocked"
+          class="etl-risk"
+          type="warning"
+          :closable="false"
+          show-icon
+          data-test="etl-locked-alert"
+          title="ETL 当前关闭，已启用 ETL 的任务暂不可编辑"
+          description="请管理员在「运维中心 → 功能开关」开启 ETL 后重试；当前版本不会被修改或移除 ETL。"
+        />
         <el-form-item label="同步表" required>
           <el-select
             :model-value="form.tables.map((table) => table.sourceTable)"
@@ -1190,7 +1214,13 @@ const columnCount = computed(() =>
       <el-button :loading="schemaChecking" data-test="task-schema-check" @click="onCheckSchema">检查表结构</el-button>
       <el-button :loading="validating" data-test="task-validate" @click="onValidate">试校验</el-button>
       <el-button @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="saving" data-test="task-save" @click="onSave">
+      <el-button
+        type="primary"
+        :loading="saving"
+        :disabled="etlLocked"
+        data-test="task-save"
+        @click="onSave"
+      >
         {{ isEdit ? '保存新版本' : '创建任务' }}
       </el-button>
     </template>

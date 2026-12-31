@@ -132,7 +132,10 @@ export interface BinlogCheck {
 export interface CdcReadiness {
   privileges: PrivilegeCheck[]
   binlogChecks: BinlogCheck[]
+  /** 完整全局基线的可执行语句（不含注释；已满足基线或账号不可读时为空） */
   grantStatements: string[]
+  /** 完整授权脚本（含说明注释与全部可执行语句；未生成时为空串，不为 null） */
+  grantScript: string
   blockers: string[]
   notes: string[]
 }

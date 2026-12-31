@@ -67,6 +67,7 @@ class DefaultConnectionTestServiceTest {
         assertThat(result.steps().get(3).name()).isEqualTo("binlog 配置预检");
         assertThat(result.cdcReadiness()).isNotNull();
         assertThat(result.cdcReadiness().blockers()).isEmpty();
+        assertThat(result.cdcReadiness().grantScript()).isEmpty();
         assertThat(result.checkedAt()).isNotNull();
     }
 
@@ -93,6 +94,9 @@ class DefaultConnectionTestServiceTest {
         assertThat(result.cdcReadiness().blockers()).anyMatch(text -> text.contains("REPLICATION CLIENT"));
         assertThat(result.cdcReadiness().grantStatements()).anyMatch(text ->
                 text.startsWith("GRANT ") && text.contains("REPLICATION CLIENT") && text.contains("ON *.*"));
+        assertThat(result.cdcReadiness().grantScript())
+                .contains("SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT")
+                .contains("GRANT RELOAD ON *.*");
     }
 
     @Test

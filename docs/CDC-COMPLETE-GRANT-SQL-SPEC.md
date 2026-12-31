@@ -1,7 +1,7 @@
 # CDC 权限预检：面向 DBA 的完整授权 SQL 正式规格
 
 - 日期：2026-12-31
-- 状态：正式规格（待实现）
+- 状态：已实现（2026-12-31；真实 MySQL 8.0.46 已验收，MySQL 8.4.x 未验证；证据见 `docs/evidence/T03-mysql-grant-2026-12-31.md`）
 - 发布：[#26](https://github.com/Astronaut224/DataArk/issues/26)
 - 范围：MySQL **源数据源**「测试连接 → CDC 权限预检」的授权输出与前端展示；不涉及 Doris 目标权限、源库 binlog 参数修改、自动执行授权
 - 关联：[ADR-0055](ADR/ADR-0055-cdc-prerequisites-precheck.md)、[ADR-0007](ADR/ADR-0007-cdc-engine-boundary.md)、[RUNBOOK §6.5/§6.6.15](RUNBOOK.md)、`MysqlCdcReadiness`、`CdcReadiness`、`ConnectionTestResultPanel.vue`
@@ -154,7 +154,7 @@ GRANT RELOAD ON *.* TO `reader`@`%`;
 **真实 MySQL 验证（必须，结果写入证据）**：
 
 - 使用一次性 MySQL 实例（不得对生产源库执行 GRANT；测试账号在测试后删除），至少覆盖 8.0.46；如环境允许，同法验证 8.4.x，未验证的版本必须标注“未验证”。
-- 准备同一个 MySQL 上两个合成库（如 `grant_demo_a`、`grant_demo_b`）、一个受限测试账号：具备全局复制权限，但对默认库只给**表级 SELECT**（不授予 SHOW DATABASES 全局）且不授予 SELECT 到另一个库；通过平台预检得到完整脚本。
+- 准备同一个 MySQL 上两个合成库（如 `grant_demo_a`、`grant_demo_b`）、一个受限测试账号：对默认库只给**表级 SELECT**（不授予 SHOW DATABASES 全局）且不授予 SELECT 到另一个库；复制权限可预先不授（本次实测即如此，可同时证明脚本补齐复制权限；另在一次性实例上实测：全局复制权限本身不会让 `SHOW DATABASES` 看到无权限库）；通过平台预检得到完整脚本。
 - 用有 GRANT OPTION 的测试 DBA/root 执行**一次性**生成的 `grantScript`，不手工补任何第二段库级 GRANT。
 - 执行后以受限账号验证：
   - `SHOW DATABASES` 能列出两个库（以及该实例的非系统库）；
@@ -179,12 +179,12 @@ GRANT RELOAD ON *.* TO `reader`@`%`;
 
 ## Further Notes
 
-- **代码事实**（2026-12-31 核对）：
+- **实现前基线**（2026-12-31 核对；以下为开工前代码事实，实现与验证见 DEVELOPMENT-PROGRESS 同日条目）：
   - `MysqlCdcReadiness.grantStatements()` 只遍历 `state != GRANTED && required` 的权限；SELECT 存在默认库时生成 `GRANT SELECT ON \`<database>\`.*`，而 `resolveShowDatabases()` 只要存在任意全局或覆盖该库的授权即判为 `GRANTED`，因此不会生成 `SHOW DATABASES` 的授权；
   - `resolveDatabaseScoped()` 对默认库的表级/库级 SELECT 判定为已具备，因此“表级授权新增表会缺权”目前只出现在 notes，没有对应的 SQL 补齐；这正是本次要把范围提升做成完整脚本的原因；
   - `ConnectionTestResultPanel.vue` 当前按 `grantStatements` 渲染多个 `<pre>` 与“复制第 N 条”，没有“复制完整脚本”；
   - `DefaultConnectionTestService` 只把 `target.database()` 传给 `MysqlCdcReadiness.evaluate`；一个数据源没有“多个目标库”字段，不能靠它推导多库清单。
 - **与 RUNBOOK 对齐**：RUNBOOK §6.5.1 的推荐授权矩阵原本就是 `GRANT SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT ON *.*`；本规格让生成器与该矩阵一致，并用 ADR-0055 的快照不加锁分支排除 RELOAD。RUNBOOK §6.6.15 中关于“有任意权限即可见 DB”的说明仍是 MySQL 语义事实，但需要区分“当前默认库可用”与“覆盖全部库的完整基线”，并说明完整脚本的选择。
 - **安全取舍**：全局 SELECT 会让该账号能读取该 MySQL 上的所有业务库，范围比按库授权大；这是“一次脚本后可覆盖全部来源库、避免反复补 DBA 工单”的必要选择。DBA 如只批准指定业务库，应保留人工审批并另立最小权限需求；本规格不得把全局权限称为“最小权限”。
-- **未验证声明**：真实 MySQL 多库的一次性授权证据必须由实现阶段按 Testing Decisions 真实执行；本规格本身不声称已在 8.0.46/8.4.x 或任何生产库验证。当前现场症状的用户报告与上述代码路径解释了根因线索，但不能把“已修复”写成已完成。
+- **验证状态**：实现阶段已按 Testing Decisions 在一次性 MySQL 8.0.46 上执行；8.4.x 未验证；证据见 `docs/evidence/T03-mysql-grant-2026-12-31.md`。本规格不因该次执行把结论扩张到 8.4 或任何生产库。
 - **相关文档/实现**：`MysqlCdcReadinessTest`、`DefaultConnectionTestServiceTest`、`ConnectionTestResultPanel`、`frontend/src/types/datasource.ts`；`docs/API.md` 的连接测试字段；`docs/openapi/dataark-api-v1.yaml`；`RUNBOOK.md` 的权限矩阵与故障排查；[ADR-0055](ADR/ADR-0055-cdc-prerequisites-precheck.md)。

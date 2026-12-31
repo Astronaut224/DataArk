@@ -1,0 +1,137 @@
+[INFO] 启动一次性 MySQL 容器（image=mysql:8.0.46）
+Unable to find image 'mysql:8.0.46' locally
+8.0.46: Pulling from library/mysql
+Digest: sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
+Status: Downloaded newer image for mysql:8.0.46
+[INFO] 等待 MySQL 就绪（127.0.0.1:59526）
+[PASS] MySQL 已就绪
+[INFO] 运行真实授权验证（环境变量仅在当前进程内）
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] dataark-backend                                                    [pom]
+[INFO] dataark-engine                                                     [jar]
+[INFO] dataark-migrator                                                   [jar]
+[INFO] dataark-server                                                     [jar]
+[INFO] 
+[INFO] --------------------< com.dataark:dataark-backend >---------------------
+[INFO] Building dataark-backend 0.3.0                                     [1/4]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ---------------------< com.dataark:dataark-engine >---------------------
+[INFO] Building dataark-engine 0.3.0                                      [2/4]
+[INFO]   from dataark-engine\pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- maven-resources-plugin:3.3.1:resources (default-resources) @ dataark-engine ---
+[INFO] skip non existing resourceDirectory D:\workspace\Github-project\DataArk\backend\dataark-engine\src\main\resources
+[INFO] skip non existing resourceDirectory D:\workspace\Github-project\DataArk\backend\dataark-engine\src\main\resources
+[INFO] 
+[INFO] --- maven-compiler-plugin:3.14.1:compile (default-compile) @ dataark-engine ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- maven-resources-plugin:3.3.1:testResources (default-testResources) @ dataark-engine ---
+[INFO] skip non existing resourceDirectory D:\workspace\Github-project\DataArk\backend\dataark-engine\src\test\resources
+[INFO] 
+[INFO] --- maven-compiler-plugin:3.14.1:testCompile (default-testCompile) @ dataark-engine ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- maven-surefire-plugin:3.5.6:test (default-test) @ dataark-engine ---
+[INFO] 
+[INFO] --------------------< com.dataark:dataark-migrator >--------------------
+[INFO] Building dataark-migrator 0.3.0                                    [3/4]
+[INFO]   from dataark-migrator\pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- maven-resources-plugin:3.3.1:resources (default-resources) @ dataark-migrator ---
+[INFO] skip non existing resourceDirectory D:\workspace\Github-project\DataArk\backend\dataark-migrator\src\main\resources
+[INFO] skip non existing resourceDirectory D:\workspace\Github-project\DataArk\backend\dataark-migrator\src\main\resources
+[INFO] 
+[INFO] --- maven-compiler-plugin:3.14.1:compile (default-compile) @ dataark-migrator ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- maven-resources-plugin:3.3.1:testResources (default-testResources) @ dataark-migrator ---
+[INFO] skip non existing resourceDirectory D:\workspace\Github-project\DataArk\backend\dataark-migrator\src\test\resources
+[INFO] 
+[INFO] --- maven-compiler-plugin:3.14.1:testCompile (default-testCompile) @ dataark-migrator ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- maven-surefire-plugin:3.5.6:test (default-test) @ dataark-migrator ---
+[INFO] 
+[INFO] ---------------------< com.dataark:dataark-server >---------------------
+[INFO] Building dataark-server 0.3.0                                      [4/4]
+[INFO]   from dataark-server\pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- maven-resources-plugin:3.3.1:resources (default-resources) @ dataark-server ---
+[INFO] Copying 1 resource from src\main\resources to target\classes
+[INFO] Copying 42 resources from src\main\resources to target\classes
+[INFO] 
+[INFO] --- maven-compiler-plugin:3.14.1:compile (default-compile) @ dataark-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- maven-resources-plugin:3.3.1:testResources (default-testResources) @ dataark-server ---
+[INFO] Copying 1 resource from src\test\resources to target\test-classes
+[INFO] 
+[INFO] --- maven-compiler-plugin:3.14.1:testCompile (default-testCompile) @ dataark-server ---
+[INFO] Recompiling the module because of changed source code.
+[INFO] Compiling 126 source files with javac [debug parameters release 21] to target\test-classes
+[INFO] /D:/workspace/Github-project/DataArk/backend/dataark-server/src/test/java/com/dataark/server/task/CrossChannelStrictModeApiTest.java: 某些输入文件使用或覆盖了已过时的 API。
+[INFO] /D:/workspace/Github-project/DataArk/backend/dataark-server/src/test/java/com/dataark/server/task/CrossChannelStrictModeApiTest.java: 有关详细信息, 请使用 -Xlint:deprecation 重新编译。
+[INFO] /D:/workspace/Github-project/DataArk/backend/dataark-server/src/test/java/com/dataark/server/repair/ExtraKeyRepairApiTest.java: 某些输入文件使用了未经检查或不安全的操作。
+[INFO] /D:/workspace/Github-project/DataArk/backend/dataark-server/src/test/java/com/dataark/server/repair/ExtraKeyRepairApiTest.java: 有关详细信息, 请使用 -Xlint:unchecked 重新编译。
+[INFO] 
+[INFO] --- maven-surefire-plugin:3.5.6:test (default-test) @ dataark-server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running com.dataark.server.datasource.probe.MysqlGrantScriptLiveTest
+[INFO] MySQL version=8.0.46
+[PASS] 授权前：受限账号的 SHOW DATABASES 看不到 grant_demo_b
+[PASS] 授权前：受限账号读取 grant_demo_b.t_b 被拒绝
+[PASS] 平台预检生成完整全局脚本（加锁）与不含 RELOAD/FLUSH_TABLES 的不加锁脚本
+[INFO] grantScript SHA-256=A3A40140BE0123714F10199E20D81F679BAAB420D1E039A163D8153D65529A35
+----- generated grantScript (synthetic account) -----
+-- DataArk CDC 源库账号的完整授权脚本
+-- 适用账号：dataark_grant_probe@%（来自 CURRENT_USER()）
+-- 本脚本覆盖该 MySQL 的所有数据库（全局 SELECT / SHOW DATABASES）；执行后请回到数据源「测试连接」重新检测。
+-- 本脚本不处理 binlog 参数（log_bin / binlog_format / binlog_row_image 等）。
+-- 可重复执行；不会创建账号、不会授予 GRANT OPTION、不会修改数据。
+-- 当前使用默认快照加锁：包含 RELOAD。若 DBA 只愿授予动态权限，可用下一行替代 RELOAD（二选一，不要同时授予）：
+-- GRANT FLUSH_TABLES ON *.* TO `dataark_grant_probe`@`%`;
+
+GRANT SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO `dataark_grant_probe`@`%`;
+GRANT RELOAD ON *.* TO `dataark_grant_probe`@`%`;
+
+----- end generated grantScript -----
+[PASS] root 仅执行平台生成脚本中的 2 条语句一次
+[PASS] 授权后重新预检：全局基线已满足，不再生成 GRANT 脚本
+[PASS] 授权后：同一受限账号的 SHOW DATABASES 能看到 grant_demo_a 与 grant_demo_b
+[PASS] 授权后：同一受限账号可读取原先无权限的 grant_demo_b.t_b
+[PASS] 授权后：SHOW MASTER STATUS 可用
+[PASS] 授权后：SHOW BINLOG EVENTS 可用
+[PASS] 授权后：SHOW GRANTS 包含 SELECT / SHOW DATABASES / 复制权限 / RELOAD
+[PASS] 授权后：一次性实例上 FLUSH TABLES WITH READ LOCK 可用（仅测试环境）
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.065 s -- in com.dataark.server.datasource.probe.MysqlGrantScriptLiveTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for dataark-backend 0.3.0:
+[INFO] 
+[INFO] dataark-backend .................................... SUCCESS [  0.003 s]
+[INFO] dataark-engine ..................................... SUCCESS [  0.738 s]
+[INFO] dataark-migrator ................................... SUCCESS [  0.042 s]
+[INFO] dataark-server ..................................... SUCCESS [ 11.305 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  12.372 s
+[INFO] Finished at: 2026-12-31T15:33:29+08:00
+[INFO] ------------------------------------------------------------------------

@@ -67,6 +67,62 @@ function successfulTest(success = true) {
   }
 }
 
+const FULL_GRANT_SCRIPT = [
+  '-- DataArk CDC 源库账号的完整授权脚本',
+  '-- 适用账号：`reader`@`%`（来自 CURRENT_USER()）',
+  '-- 本脚本覆盖该 MySQL 的所有数据库（全局 SELECT / SHOW DATABASES）；执行后请回到数据源「测试连接」重新检测。',
+  'GRANT SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO `reader`@`%`;',
+  'GRANT RELOAD ON *.* TO `reader`@`%`;',
+].join('\n')
+
+function cdcResult(overrides: {
+  grantScript?: string
+  grantStatements?: string[]
+  notes?: string[]
+  blockers?: string[]
+} = {}) {
+  return {
+    success: true,
+    summary: '连接可用，但 CDC 前置条件有 2 项需处理（MySQL 8.0.46）',
+    serverVersion: 'MySQL 8.0.46',
+    checkedAt: '2026-11-24T00:00:00Z',
+    steps: [
+      { name: 'TCP 连通性', status: 'PASS' as const, detail: '可建连', durationMs: 2 },
+      { name: 'JDBC 认证与查询', status: 'PASS' as const, detail: 'SELECT 1 通过', durationMs: 5 },
+      { name: 'CDC 权限预检', status: 'WARN' as const, detail: '缺少 REPLICATION CLIENT', durationMs: 4 },
+      { name: 'binlog 配置预检', status: 'WARN' as const, detail: '不满足 log_bin=OFF', durationMs: 3 },
+    ],
+    cdcReadiness: {
+      privileges: [
+        {
+          privilege: 'REPLICATION CLIENT',
+          state: 'MISSING' as const,
+          required: true,
+          purpose: '读取 binlog 位点',
+          evidence: '实测被拒',
+        },
+      ],
+      binlogChecks: [
+        {
+          variable: 'log_bin',
+          actual: 'OFF',
+          expected: 'ON',
+          severity: 'BLOCKER' as const,
+          needsRestart: true,
+          remedy: '在 my.cnf 加 log_bin=ON 后重启 mysqld',
+        },
+      ],
+      grantStatements: overrides.grantStatements ?? [
+        'GRANT SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO `reader`@`%`;',
+        'GRANT RELOAD ON *.* TO `reader`@`%`;',
+      ],
+      grantScript: overrides.grantScript ?? FULL_GRANT_SCRIPT,
+      blockers: overrides.blockers ?? ['账号缺少 REPLICATION CLIENT（读取 binlog 位点）'],
+      notes: overrides.notes ?? ['DBA 不肯给 RELOAD 时，可开启「快照不加锁」。'],
+    },
+  }
+}
+
 function render() {
   return mount(DataSourceListView, { global: { plugins: [ElementPlus] } })
 }
@@ -305,44 +361,9 @@ describe('DataSourceListView', () => {
     expect(wrapper.text()).toContain('快照不加锁')
   })
 
-  it('CDC 预检 WARN：展示缺失权限、binlog 结论与可复制的 GRANT 语句', async () => {
+  it('CDC 预检 WARN：展示缺失权限、binlog 结论与单块完整授权 SQL', async () => {
     listMock.mockResolvedValue([row()])
-    testStoredMock.mockResolvedValue({
-      success: true,
-      summary: '连接可用，但 CDC 前置条件有 2 项需处理（MySQL 8.0.46）',
-      serverVersion: 'MySQL 8.0.46',
-      checkedAt: '2026-11-24T00:00:00Z',
-      steps: [
-        { name: 'TCP 连通性', status: 'PASS', detail: '可建连', durationMs: 2 },
-        { name: 'JDBC 认证与查询', status: 'PASS', detail: 'SELECT 1 通过', durationMs: 5 },
-        { name: 'CDC 权限预检', status: 'WARN', detail: '缺少 REPLICATION CLIENT', durationMs: 4 },
-        { name: 'binlog 配置预检', status: 'WARN', detail: '不满足 log_bin=OFF', durationMs: 3 },
-      ],
-      cdcReadiness: {
-        privileges: [
-          {
-            privilege: 'REPLICATION CLIENT',
-            state: 'MISSING',
-            required: true,
-            purpose: '读取 binlog 位点',
-            evidence: '实测被拒',
-          },
-        ],
-        binlogChecks: [
-          {
-            variable: 'log_bin',
-            actual: 'OFF',
-            expected: 'ON',
-            severity: 'BLOCKER',
-            needsRestart: true,
-            remedy: '在 my.cnf 加 log_bin=ON 后重启 mysqld',
-          },
-        ],
-        grantStatements: ["GRANT REPLICATION CLIENT ON *.* TO `reader`@`%`;"],
-        blockers: ['账号缺少 REPLICATION CLIENT（读取 binlog 位点）'],
-        notes: ['DBA 不肯给 RELOAD 时，可开启「快照不加锁」。'],
-      },
-    })
+    testStoredMock.mockResolvedValue(cdcResult())
 
     const wrapper = render()
     await flushPromises()
@@ -354,6 +375,90 @@ describe('DataSourceListView', () => {
     expect(wrapper.text()).toContain('缺失')
     expect(wrapper.text()).toContain('log_bin')
     expect(wrapper.text()).toContain('需重启 mysqld')
-    expect(wrapper.get('[data-test="cdc-grants"]').text()).toContain('GRANT REPLICATION CLIENT')
+    expect(wrapper.get('[data-test="cdc-grants"]').text()).toContain('GRANT SELECT')
+    expect(wrapper.get('[data-test="cdc-grant-script"]').text()).toContain('-- DataArk CDC')
+    expect(wrapper.get('[data-test="cdc-grant-script"]').text()).toContain('GRANT RELOAD ON *.*')
+    expect(wrapper.findAll('[data-test="cdc-grant-copy"]')).toHaveLength(1)
+    expect(wrapper.get('[data-test="cdc-grant-copy"]').text()).toContain('复制完整 SQL')
+    expect(wrapper.text()).not.toContain('复制第 1 条')
+  })
+
+  it('复制完整 SQL：剪贴板写入内容与 grantScript 完全一致，不只是第一条', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+    listMock.mockResolvedValue([row()])
+    testStoredMock.mockResolvedValue(cdcResult())
+
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('[data-test="ds-row-test"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-test="cdc-grant-copy"]').trigger('click')
+    await flushPromises()
+
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText).toHaveBeenCalledWith(FULL_GRANT_SCRIPT)
+  })
+
+  it('复制失败：提示手工复制，不抛未捕获异常', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'))
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+    listMock.mockResolvedValue([row()])
+    testStoredMock.mockResolvedValue(cdcResult())
+
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('[data-test="ds-row-test"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-test="cdc-grant-copy"]').trigger('click')
+    await flushPromises()
+
+    expect(notifyError).toHaveBeenCalledWith('复制失败，请手动选中文本复制')
+  })
+
+  it('grantScript 为空：不显示授权块，但保留权限/binlog 表格与 WARN 状态', async () => {
+    listMock.mockResolvedValue([row()])
+    testStoredMock.mockResolvedValue(cdcResult({
+      grantScript: '',
+      grantStatements: [],
+      notes: [],
+      blockers: [],
+    }))
+
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('[data-test="ds-row-test"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="cdc-grants"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="cdc-grant-unavailable"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="cdc-privileges"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="cdc-binlog"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('需处理')
+  })
+
+  it('账号未知导致无法生成脚本：不显示授权块，但显示手工处理说明', async () => {
+    listMock.mockResolvedValue([row()])
+    testStoredMock.mockResolvedValue(cdcResult({
+      grantScript: '',
+      grantStatements: [],
+      notes: ['未读到当前账号（CURRENT_USER() 为空），无法生成账号级 GRANT 脚本；请按实际账号手工补权限。'],
+      blockers: ['账号缺少 SELECT'],
+    }))
+
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('[data-test="ds-row-test"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="cdc-grants"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="cdc-grant-unavailable"]').text()).toContain('无法生成')
+    expect(wrapper.get('[data-test="cdc-grant-unavailable"]').text()).toContain('手工补权限')
   })
 })

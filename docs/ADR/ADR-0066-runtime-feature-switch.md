@@ -3,9 +3,10 @@
 - 状态：已采纳（2026-12-30）
 - 日期：2026-12-30
 - 关联：[ADR-0065](ADR-0065-flink-sql-streaming-task.md)、[RUNBOOK §6.18](../RUNBOOK.md)、
+  [RUNBOOK §6.19](../RUNBOOK.md)、[ETL-RUNTIME-FEATURE-SWITCH-SPEC](../ETL-RUNTIME-FEATURE-SWITCH-SPEC.md)、
   [API.md §0.8](../API.md)、`FeatureSwitchService`、`feature_switch`（V040）
 - 影响面：新增 `feature_switch` 表、`/api/v1/features` 两个接口、运维中心「功能开关」页；
-  Flink SQL 闸门改为读运行时开关；L4 装配不再依赖启动开关。**不改**任务/版本/运行模型。
+  Flink SQL 与 ETL 闸门改为读运行时开关；两者的 L4 装配不再依赖启动开关。**不改**任务/版本/运行模型。
 
 ## 背景
 
@@ -37,6 +38,20 @@ Flink SQL 流式任务（R3-T01–T06）已经具备保存、版本、运行与�
 5. **前端**：运维中心新增「功能开关」子页签（仅 ADMIN 显示、路由 `adminOnly`），
    每项同时显示「当前状态 / 配置默认 / 是否覆盖 / 最近修改人时间」；关闭前二次确认并说明不影响已运行作业；
    失败时重新拉取服务端状态，不在本地假装成功。Flink SQL 关闭提示改为指向该页面。
+
+## ETL 作为第二个开关（2026-12-31 补记）
+
+- `FeatureKey.ETL`（key=`etl`）追加在 `FLINK_SQL` 之后；`FeatureSwitchService.defaultEnabled(ETL)`
+  读取现有 `EtlProperties.etlEnabled()`，不新增配置前缀、数据库迁移、接口或角色。
+- `EtlGate.enabled()` 改读 `FeatureSwitchService.enabled(ETL)`；`l4Required()` 仍读 `EtlProperties`。
+  `EtlL4Config` 不再按启动期 `dataark.etl.enabled` 提前返回 `L4Validator.unavailable()`，而是始终装配
+  `CdcClasspathL4Validator.fromEnvironment()`；依赖缺失仍如实返回不可用，不伪造通过。
+- 关闭语义：`/api/v1/etl/**` 与带 ETL 配置的新建/修改返回 `403 ETL_DISABLED`；**当前版本已启用 ETL
+  的任务禁止修改**（即使请求体去掉 ETL），前端显示说明并禁用保存，防止静默剥离 ETL。已保存 ETL 任务
+  仍可读、停止/取消、删除；不自动停作业，也不新增对提交/恢复/队列/补数/核对的闸门——它不是运行期 kill switch。
+- 自动化证据：`FeatureSwitchApiTest`、`EtlFeatureSwitchConfigDefaultOnTest`、`EtlRuntimeSwitchApiTest`、
+  `EtlL4ConfigTest`、`EtlDisabledApiTest` 与前端 `ops-features.spec.ts`、`task-etl-payload.spec.ts`；
+  真实证据与边界记录在 `DEVELOPMENT-PROGRESS.md` 2026-12-31 条目。
 
 ## 后果与边界
 

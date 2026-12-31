@@ -210,7 +210,8 @@ docker compose -f deploy/compose/compose.dev.yml down --rmi local   # 同时删�
 > **DBA 只卡 RELOAD 时**：在数据源上打开「快照加锁 → 不加锁（免 RELOAD）」，
 > 平台会生成 `debezium.snapshot.locking.mode: none`，此时不再需要 `RELOAD`/`FLUSH_TABLES`
 > （代价：初始快照不保证时间点一致，见 ADR-0055）。
-> 数据源页面的「测试连接」会逐条列出缺哪个权限、binlog 哪项不合格、要不要重启，并给出可执行的 GRANT 语句。
+> 数据源页面的「测试连接」会逐条列出缺哪个权限、binlog 哪项不合格、要不要重启，并给出
+> **完整授权 SQL**（`grantScript`，全局基线覆盖该 MySQL 所有库）；DBA 执行一次后重新测试连接即可。
 
 ### 6.5.2 本地 PoC 栈
 
@@ -589,16 +590,29 @@ Suppressed: Referenced column plan_finish_Time is not present in original table.
 |---|---|---|
 | `全局授权 ON *.*` | 最省事，全部可见 | 不用 |
 | `库级授权 ON db.*` | 覆盖整库 | 不用 |
-| **`仅表级授权（N 张表；新增表需补授权）`** | 只覆盖已列出的表 | 现有表能用；**新增同步表前必须补 GRANT** |
-| `SHOW GRANTS 未列出` | 真的没有 | 需要补授权 |
+| **`仅表级授权（N 张表；新增表需补授权）`** | 只覆盖已列出的表 | 现有表能用；页面会生成完整全局授权 SQL，新增表/其它库前执行它 |
+| `库级授权 ON db.*` | 只覆盖默认库 | 当前库能用；页面会生成完整全局授权 SQL，其它库前执行它 |
+| `SHOW GRANTS 未列出` | 真的没有 | 按完整授权 SQL 补授权 |
 
 要点：
 
 - `db.table` 形式的**表级授权算有效授权**（0.2.7 起；此前会被误报为"缺失"）；
 - `SHOW DATABASES` 不是逐条授予的权限，MySQL 语义是"列出有权限的库"，
-  有全局或库级/表级授权即可见；
+  有全局或库级/表级授权即可见；完整脚本会显式授予全局 `SHOW DATABASES`，保证覆盖所有库，
+  不再使用“仍看不到库再补 SHOW DATABASES”的旧兜底；
+- 实测（MySQL 8.0.46）：仅全局 `REPLICATION SLAVE` / `REPLICATION CLIENT` 并不会让
+  `SHOW DATABASES` 看到无权限库；看不到其它库时应执行完整脚本的全局 `SHOW DATABASES` 授权；
 - `RELOAD` 是**全局权限，无法按库/表授予**——它缺失只能：给 RELOAD/FLUSH_TABLES，
   或在数据源上开「快照不加锁」（见 §6.6.12 与 ADR）。
+- 完整授权 SQL（`grantScript`）只在 `CURRENT_USER()` 可读且（必需权限缺失/未知或缺少全局 SELECT）时生成；
+  当前默认库的表级/库级 SELECT 仍判为已具备，但页面会提示范围不足并给出完整脚本。
+  脚本固定授予全局 `SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT ON *.*`；
+  快照加锁时另含 `RELOAD`（注释给出 `FLUSH_TABLES` 二选一替代），快照不加锁时两者都不含。
+- 平台**不会自动执行 GRANT**；只提供可复制的单段脚本，DBA 执行后回到数据源重新测试。
+- 完整脚本采用全局 SELECT，会读取该 MySQL 上所有业务库，范围大于按库最小权限；
+  需要严格最小权限的现场应由 DBA 审批并另行设计库清单，不能把全局脚本当作“最小权限”。
+- binlog 问题（`log_bin` / `binlog_format` 等）与授权脚本分开处理；全局基线已满足但仅 binlog 阻断时
+  不会生成 GRANT 脚本。
 
 ### 6.6.16 「复核并生成计划」提示超时，再点就报 409「该任务已有待确认的修复」
 
@@ -2010,3 +2024,42 @@ MySQL 8.0.46、Doris 3.1.4-rc02、Flink 1.20.1、Flink CDC 3.7.0-1.20；T06 额�
 - 复合主键/多列键按 D4 集合一一映射支持（T06 真机覆盖）；`INT/BIGINT/DECIMAL(p,s)/VARCHAR(n)` 之外的
   日期时间、浮点、布尔、TEXT/JSON、枚举等拒绝。
 - 生产默认 `dataark.flink-sql.enabled=false`；开启需另行审批并复核镜像/容量/备份。
+
+## 6.19 ETL 运行时功能开关（CDC 任务）
+
+> 正式规格见 [ETL-RUNTIME-FEATURE-SWITCH-SPEC](ETL-RUNTIME-FEATURE-SWITCH-SPEC.md) 与
+> [ADR-0066](ADR/ADR-0066-runtime-feature-switch.md)。ETL 与 Flink SQL 是两个独立开关。
+
+### 6.19.1 默认值与开关位置
+
+- 默认值来自 `dataark.etl.enabled`（默认 `false`）；环境变量 / yml 只作为默认值。
+- 管理员在**运维中心 → 功能开关**打开或关闭「ETL 数据转换（CDC 任务）」
+  （key=`etl`），下一次请求立即生效、无需重启，写审计 `FEATURE_SWITCH_UPDATE`；
+  非 ADMIN 只读。
+- 与默认值相同的写入会删除 `feature_switch` 覆盖行，恢复跟随配置文件。
+- L4 校验器装配不依赖启动开关；启动时 ETL 关闭、页面随后打开，仍会使用真实 L4 校验器
+  （或依赖缺失时如实 `L4_UNAVAILABLE`）。`dataark.etl.l4-mode=required` 下不得绕过。
+
+### 6.19.2 关闭语义（不是运行期 kill switch）
+
+关闭 `etl` 后：
+
+- `/api/v1/etl/**` 返回 `403 ETL_DISABLED`，提示指向运维中心「功能开关」；
+- 新建或修改带 ETL 配置的任务被拒绝；
+- **当前版本已启用 ETL 的任务禁止修改**：即使请求体去掉 ETL，`PUT /api/v1/tasks/{id}` 也返回
+  `403 ETL_DISABLED`，当前版本号与任务内容不变；任务编辑弹窗显示明确说明并禁用保存；
+- 非 ETL 的 CDC 任务创建/编辑不受影响；
+- 已保存 ETL 任务的列表/详情/版本/运行记录仍可读，停止/取消/删除仍按既有生命周期规则；
+- 不自动终止已运行作业；不新增对提交、恢复、切换、队列推进、补数/核对的开关闸门。
+
+重新开启后，已存在的 ETL 任务可再次修改并生成新版本。若产品需要“关闭后已有 ETL 任务也不能启动
+或继续补数”，必须另立规格，逐一覆盖提交、排队、恢复、切换、补数与核对入口。
+
+### 6.19.3 常见问题
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `403 ETL_DISABLED`（能力清单/试算/转换） | 运行时开关 `etl` 关闭 | 管理员在运维中心 → 功能开关开启；无需改配置重启 |
+| 编辑已有 ETL 任务提示“ETL 当前关闭……”且保存禁用 | 当前版本已启用 ETL，关闭状态下禁止修改 | 由管理员开启 `etl` 后重试；不要用旧前端或接口提交去 ETL 版本 |
+| 开启后仍 `L4_UNAVAILABLE` | 未配置/缺少 Flink CDC 依赖或首次编译失败 | 核对 `DATAARK_ENGINE_FLINK_CDC_HOME` / Flink 目录；这是依赖不可用，不是开关未生效 |
+| `dataark.etl.enabled=true` 但页面仍显示关闭 | 存在库覆盖把 `etl` 关了 | 在功能开关页恢复默认，或检查 `feature_switch` 的 `etl` 覆盖行 |

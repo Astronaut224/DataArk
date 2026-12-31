@@ -182,6 +182,14 @@ public class TaskService {
     public TaskView update(String id, SaveTaskRequest request) {
         TaskRecord existing = taskRepository.findById(id)
                 .orElseThrow(() -> ApiException.notFound("任务不存在: " + id));
+        // 关闭 ETL 时保护已有 ETL 任务：即使请求体去掉了 ETL 配置，也不能静默生成
+        // 一份“去 ETL”的新版本（ADR-0066 运行时开关的关闭语义，规格 #25 D4）。
+        if (etlGate != null && !etlGate.enabled()) {
+            TaskVersionRecord current = taskRepository.findVersion(id, existing.currentVersion()).orElse(null);
+            if (current != null && readDocument(current).etlEnabled()) {
+                throw new com.dataark.server.task.etl.EtlGate.EtlDisabledException();
+            }
+        }
 
         Validated validated = validate(request, id, existing.serverId(), true);
         if (!validated.problems().isEmpty()) {

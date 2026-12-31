@@ -48,6 +48,7 @@ class MysqlCdcReadinessTest {
         assertThat(readiness.blockers()).isEmpty();
         assertThat(readiness.privileges()).allMatch(check -> check.state() == PrivilegeCheck.GrantState.GRANTED);
         assertThat(readiness.grantStatements()).isEmpty();
+        assertThat(readiness.grantScript()).isEmpty();
         assertThat(readiness.needsAttention()).isFalse();
     }
 
@@ -69,6 +70,7 @@ class MysqlCdcReadinessTest {
                     assertThat(check.evidence()).contains("实测可用").contains("角色授权");
                 });
         assertThat(readiness.grantStatements()).isEmpty();
+        assertThat(readiness.grantScript()).isEmpty();
     }
 
     @Test
@@ -82,11 +84,12 @@ class MysqlCdcReadinessTest {
 
         assertThat(readiness.blockers()).anyMatch(text -> text.contains("REPLICATION CLIENT"));
         assertThat(readiness.grantStatements()).anyMatch(text -> text.contains("REPLICATION CLIENT"));
+        assertThat(readiness.grantScript()).contains("REPLICATION CLIENT").contains("ON *.*");
     }
 
     @Test
-    @DisplayName("缺权限时生成的 GRANT 语句带真实账号，且 SELECT 按库范围给出")
-    void grantStatementsUseRealAccountAndScope() {
+    @DisplayName("缺权限时生成的完整基线带真实账号，SELECT 不再收缩到默认库")
+    void grantStatementsUseRealAccountAndGlobalBaseline() {
         ServerFacts facts = new ServerFacts(
                 "reader@10.0.%",
                 List.of("GRANT USAGE ON *.* TO `reader`@`10.0.%`"),
@@ -97,14 +100,24 @@ class MysqlCdcReadinessTest {
 
         CdcReadiness readiness = MysqlCdcReadiness.evaluate(facts, "demo", false);
 
+        assertThat(readiness.grantStatements()).hasSize(2);
+        assertThat(readiness.grantStatements()).allSatisfy(statement ->
+                assertThat(statement).startsWith("GRANT ").endsWith(";")
+                        .contains("ON *.*").contains("`reader`@`10.0.%`"));
         assertThat(readiness.grantStatements()).anySatisfy(statement ->
                 assertThat(statement)
-                        .contains("ON *.*")
-                        .contains("`reader`@`10.0.%`")
+                        .contains("SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT")
                         .contains("REPLICATION CLIENT")
                         .contains("REPLICATION SLAVE"));
         assertThat(readiness.grantStatements()).anySatisfy(statement ->
-                assertThat(statement).contains("GRANT SELECT ON `demo`.*"));
+                assertThat(statement).contains("GRANT RELOAD ON *.*"));
+        assertThat(readiness.grantStatements()).noneMatch(statement ->
+                statement.contains("`demo`.*"));
+        assertThat(readiness.grantScript())
+                .contains("CURRENT_USER()")
+                .contains("`reader`@`10.0.%`")
+                .contains("SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT")
+                .contains("GRANT RELOAD ON *.*");
     }
 
     @Test
@@ -119,6 +132,7 @@ class MysqlCdcReadinessTest {
                 .orElseThrow();
         assertThat(reload.required()).isFalse();
         assertThat(reload.isProblem()).isFalse();
+        assertThat(readiness.grantScript()).isEmpty();
         assertThat(readiness.notes()).anyMatch(text -> text.contains("快照不加锁")).anyMatch(
                 text -> text.contains("时间点一致"));
     }
@@ -135,7 +149,11 @@ class MysqlCdcReadinessTest {
         assertThat(reload.required()).isTrue();
         assertThat(reload.state()).isEqualTo(PrivilegeCheck.GrantState.MISSING);
         assertThat(readiness.grantStatements()).anyMatch(text -> text.contains("GRANT RELOAD ON *.*"));
-        assertThat(readiness.grantStatements()).anyMatch(text -> text.contains("GRANT FLUSH_TABLES ON *.*"));
+        assertThat(readiness.grantStatements()).noneMatch(text -> text.contains("FLUSH_TABLES"));
+        assertThat(readiness.grantScript())
+                .contains("GRANT RELOAD ON *.*")
+                .contains("GRANT FLUSH_TABLES ON *.*")
+                .contains("二选一");
         assertThat(readiness.notes()).anyMatch(text -> text.contains("快照不加锁"));
     }
 
@@ -153,6 +171,8 @@ class MysqlCdcReadinessTest {
                     assertThat(check.state()).isEqualTo(PrivilegeCheck.GrantState.GRANTED);
                     assertThat(check.evidence()).contains("FLUSH_TABLES");
                 });
+        assertThat(readiness.grantScript()).isEmpty();
+        assertThat(readiness.grantStatements()).isEmpty();
     }
 
     @Test
@@ -165,6 +185,8 @@ class MysqlCdcReadinessTest {
         assertThat(readiness.privileges())
                 .allMatch(check -> check.state() == PrivilegeCheck.GrantState.GRANTED);
         assertThat(readiness.blockers()).isEmpty();
+        assertThat(readiness.grantScript()).isEmpty();
+        assertThat(readiness.grantStatements()).isEmpty();
     }
 
     @Test
@@ -179,6 +201,12 @@ class MysqlCdcReadinessTest {
                 .filteredOn(check -> MysqlCdcReadiness.PRIV_SELECT.equals(check.privilege()))
                 .singleElement()
                 .satisfies(check -> assertThat(check.state()).isEqualTo(PrivilegeCheck.GrantState.GRANTED));
+
+        assertThat(readiness.grantStatements()).anySatisfy(statement ->
+                assertThat(statement).contains("SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT")
+                        .contains("ON *.*"));
+        assertThat(readiness.grantStatements()).noneMatch(statement -> statement.contains("`demo`.*"));
+        assertThat(readiness.notes()).anyMatch(text -> text.contains("库级授权") && text.contains("默认库"));
     }
 
     @Test
@@ -211,6 +239,9 @@ class MysqlCdcReadinessTest {
 
         // RELOAD 仍然是真的缺：它是全局权限，无法按库/表授予
         assertThat(readiness.blockers()).anyMatch(text -> text.contains("RELOAD"));
+        assertThat(readiness.grantStatements()).anySatisfy(statement ->
+                assertThat(statement).contains("SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT"));
+        assertThat(readiness.grantStatements()).noneMatch(statement -> statement.contains("`demo`.*"));
     }
 
     @Test
@@ -311,7 +342,152 @@ class MysqlCdcReadinessTest {
         assertThat(readiness.binlogChecks())
                 .allMatch(check -> check.severity() == BinlogCheck.Severity.UNKNOWN);
         assertThat(readiness.grantStatements()).isEmpty();
-        assertThat(readiness.notes()).anyMatch(text -> text.contains("无法生成 GRANT"));
+        assertThat(readiness.grantScript()).isEmpty();
+        assertThat(readiness.notes()).anyMatch(text ->
+                text.contains("无法生成") && text.contains("GRANT 脚本"));
+    }
+
+    @Test
+    @DisplayName("仅表级 SELECT 且其它必需权限齐全：单项仍判 GRANTED，但生成完整全局基线")
+    void tableLevelSelectStillGeneratesFullGlobalBaseline() {
+        ServerFacts facts = new ServerFacts(
+                "reporter@%",
+                List.of("GRANT REPLICATION SLAVE, REPLICATION CLIENT, RELOAD ON *.* TO `reporter`@`%`",
+                        "GRANT SELECT ON `demo`.`t_order_process` TO `reporter`@`%`"),
+                goodVariables(),
+                Map.of(ServerFacts.MASTER_STATUS, CapabilityProbe.OK,
+                        ServerFacts.BINLOG_EVENTS, CapabilityProbe.OK),
+                Map.of());
+
+        CdcReadiness readiness = MysqlCdcReadiness.evaluate(facts, "demo", false);
+
+        assertThat(readiness.privileges())
+                .allMatch(check -> check.state() == PrivilegeCheck.GrantState.GRANTED);
+        assertThat(readiness.blockers()).isEmpty();
+        assertThat(readiness.grantScript()).isNotBlank()
+                .contains("SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT")
+                .contains("`reporter`@`%`");
+        assertThat(readiness.grantStatements()).hasSize(2);
+        assertThat(readiness.grantStatements()).noneMatch(statement -> statement.contains("`demo`.*"));
+        assertThat(readiness.notes()).anyMatch(text -> text.contains("表级授权"));
+    }
+
+    @Test
+    @DisplayName("仅库级 SELECT 且其它必需权限齐全：生成覆盖全部库的完整基线，不输出默认库范围")
+    void databaseLevelSelectStillGeneratesFullGlobalBaseline() {
+        ServerFacts facts = new ServerFacts(
+                "reporter@%",
+                List.of("GRANT REPLICATION SLAVE, REPLICATION CLIENT, RELOAD ON *.* TO `reporter`@`%`",
+                        "GRANT SELECT ON `demo`.* TO `reporter`@`%`"),
+                goodVariables(),
+                Map.of(ServerFacts.MASTER_STATUS, CapabilityProbe.OK,
+                        ServerFacts.BINLOG_EVENTS, CapabilityProbe.OK),
+                Map.of());
+
+        CdcReadiness readiness = MysqlCdcReadiness.evaluate(facts, "demo", false);
+
+        assertThat(readiness.privileges())
+                .allMatch(check -> check.state() == PrivilegeCheck.GrantState.GRANTED);
+        assertThat(readiness.blockers()).isEmpty();
+        assertThat(readiness.grantScript()).contains("SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT");
+        assertThat(readiness.grantStatements()).noneMatch(statement -> statement.contains("`demo`.*"));
+        assertThat(readiness.notes()).anyMatch(text -> text.contains("库级授权"));
+    }
+
+    @Test
+    @DisplayName("只有 binlog 阻断、全局基线已满足：不生成 GRANT 脚本")
+    void binlogOnlyBlockerDoesNotGenerateGrantScript() {
+        Map<String, String> variables = new java.util.LinkedHashMap<>(goodVariables());
+        variables.put("log_bin", "OFF");
+        ServerFacts facts = facts(List.of(FULL_GRANTS), variables);
+
+        CdcReadiness readiness = evaluate(facts);
+
+        assertThat(readiness.blockers()).anyMatch(text -> text.contains("log_bin=OFF"));
+        assertThat(readiness.grantStatements()).isEmpty();
+        assertThat(readiness.grantScript()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("SHOW GRANTS 不可读但 CURRENT_USER 可读：仍生成完整基线并提示 DBA 核对")
+    void showGrantsUnreadableStillGeneratesFullBaseline() {
+        ServerFacts facts = new ServerFacts(
+                "reader@%", List.of(), goodVariables(),
+                Map.of(ServerFacts.MASTER_STATUS, CapabilityProbe.OK,
+                        ServerFacts.BINLOG_EVENTS, CapabilityProbe.OK),
+                Map.of());
+
+        CdcReadiness readiness = MysqlCdcReadiness.evaluate(facts, "demo", false);
+
+        assertThat(readiness.grantScript()).isNotBlank()
+                .contains("SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT")
+                .contains("GRANT RELOAD ON *.*");
+        assertThat(readiness.notes()).anyMatch(text -> text.contains("完整授权脚本"));
+    }
+
+    @Test
+    @DisplayName("CURRENT_USER() 为空：即使缺权限也不生成脚本，并说明原因")
+    void missingCurrentUserGeneratesNoScript() {
+        ServerFacts facts = new ServerFacts(
+                null, List.of("GRANT USAGE ON *.* TO `reader`@`%`"), goodVariables(),
+                Map.of(ServerFacts.MASTER_STATUS, CapabilityProbe.DENIED,
+                        ServerFacts.BINLOG_EVENTS, CapabilityProbe.DENIED),
+                Map.of());
+
+        CdcReadiness readiness = MysqlCdcReadiness.evaluate(facts, "demo", false);
+
+        assertThat(readiness.grantScript()).isEmpty();
+        assertThat(readiness.grantStatements()).isEmpty();
+        assertThat(readiness.notes()).anyMatch(text -> text.contains("CURRENT_USER()"));
+    }
+
+    @Test
+    @DisplayName("快照不加锁：即使生成脚本也不含 RELOAD / FLUSH_TABLES，并说明不加锁代价")
+    void snapshotLockingNoneScriptExcludesReloadAndFlushTables() {
+        ServerFacts facts = new ServerFacts(
+                "reporter@%",
+                List.of("GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO `reporter`@`%`",
+                        "GRANT SELECT ON `demo`.`t_order_process` TO `reporter`@`%`"),
+                goodVariables(),
+                Map.of(ServerFacts.MASTER_STATUS, CapabilityProbe.OK,
+                        ServerFacts.BINLOG_EVENTS, CapabilityProbe.OK),
+                Map.of());
+
+        CdcReadiness readiness = MysqlCdcReadiness.evaluate(facts, "demo", true);
+
+        assertThat(readiness.grantScript()).isNotBlank()
+                .contains("SELECT, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT")
+                .doesNotContain("RELOAD")
+                .doesNotContain("FLUSH_TABLES");
+        assertThat(readiness.grantStatements()).hasSize(1);
+        assertThat(readiness.grantStatements()).noneMatch(statement ->
+                statement.contains("RELOAD") || statement.contains("FLUSH_TABLES"));
+        assertThat(readiness.notes()).anyMatch(text -> text.contains("快照不加锁"));
+    }
+
+    @Test
+    @DisplayName("脚本确定性且不含密码 / GRANT OPTION / CREATE USER")
+    void scriptIsDeterministicAndSafe() {
+        ServerFacts facts = new ServerFacts(
+                "reader@10.0.%",
+                List.of("GRANT SELECT, SHOW DATABASES ON *.* TO `reader`@`10.0.%`"),
+                goodVariables(),
+                Map.of(ServerFacts.MASTER_STATUS, CapabilityProbe.DENIED,
+                        ServerFacts.BINLOG_EVENTS, CapabilityProbe.DENIED),
+                Map.of());
+
+        CdcReadiness first = MysqlCdcReadiness.evaluate(facts, "demo", false);
+        CdcReadiness second = MysqlCdcReadiness.evaluate(facts, "demo", false);
+
+        assertThat(first.grantScript()).isEqualTo(second.grantScript());
+        assertThat(first.grantStatements()).isEqualTo(second.grantStatements());
+        assertThat(first.grantScript())
+                .doesNotContain("WITH GRANT OPTION")
+                .doesNotContain("CREATE USER")
+                .doesNotContain("password")
+                .doesNotContain("p@ss");
+        assertThat(first.grantStatements()).allMatch(statement ->
+                statement.startsWith("GRANT ") && !statement.startsWith("--"));
     }
 
     @Test

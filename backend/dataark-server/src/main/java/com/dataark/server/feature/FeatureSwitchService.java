@@ -2,6 +2,7 @@ package com.dataark.server.feature;
 
 import com.dataark.server.common.audit.AuditLogRepository;
 import com.dataark.server.feature.dto.FeatureSwitchView;
+import com.dataark.server.task.etl.EtlProperties;
 import com.dataark.server.task.flinksql.FlinkSqlProperties;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -39,13 +40,16 @@ public class FeatureSwitchService {
 
     private final FeatureSwitchRepository repository;
     private final FlinkSqlProperties flinkSqlProperties;
+    private final EtlProperties etlProperties;
     private final AuditLogRepository auditLogRepository;
 
     public FeatureSwitchService(FeatureSwitchRepository repository,
                                 FlinkSqlProperties flinkSqlProperties,
+                                EtlProperties etlProperties,
                                 AuditLogRepository auditLogRepository) {
         this.repository = repository;
         this.flinkSqlProperties = flinkSqlProperties;
+        this.etlProperties = etlProperties;
         this.auditLogRepository = auditLogRepository;
     }
 
@@ -87,6 +91,7 @@ public class FeatureSwitchService {
     boolean defaultEnabled(FeatureKey feature) {
         return switch (feature) {
             case FLINK_SQL -> flinkSqlProperties.active();
+            case ETL -> etlProperties.etlEnabled();
         };
     }
 

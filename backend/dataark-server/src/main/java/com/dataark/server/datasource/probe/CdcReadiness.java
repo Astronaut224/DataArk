@@ -11,7 +11,8 @@ import java.util.List;
  *
  * @param privileges     每条权限的判定
  * @param binlogChecks   每条 binlog 配置的判定
- * @param grantStatements 可直接复制执行的 GRANT 语句（按缺失项生成，已给全就不生成）
+ * @param grantStatements 完整全局基线的可执行 GRANT 语句（不含注释；已满足基线或账号不可读时为空）
+ * @param grantScript     完整授权脚本文本（含说明注释与全部可执行语句；不为 null，未生成时为空串）
  * @param blockers       阻断项的可读描述（缺必需权限、binlog 阻塞项）
  * @param notes          非阻断但有价值的说明（如「快照不加锁，RELOAD 已不再要求」）
  */
@@ -19,6 +20,7 @@ public record CdcReadiness(
         List<PrivilegeCheck> privileges,
         List<BinlogCheck> binlogChecks,
         List<String> grantStatements,
+        String grantScript,
         List<String> blockers,
         List<String> notes) {
 
@@ -26,6 +28,7 @@ public record CdcReadiness(
         privileges = privileges == null ? List.of() : List.copyOf(privileges);
         binlogChecks = binlogChecks == null ? List.of() : List.copyOf(binlogChecks);
         grantStatements = grantStatements == null ? List.of() : List.copyOf(grantStatements);
+        grantScript = grantScript == null ? "" : grantScript;
         blockers = blockers == null ? List.of() : List.copyOf(blockers);
         notes = notes == null ? List.of() : List.copyOf(notes);
     }
